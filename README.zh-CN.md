@@ -4,7 +4,7 @@
 
 # Engram
 
-一个记得住你的研究助手。它直接跑在你的终端里（TUI/CLI）：提一个问题，深度研究答案，可生成报告；隔天再回来，它还记得你们在聊什么，服务重启过、快缓存清空过，都没关系。所有客户端均通过统一的 Gateway-First FastAPI 执行面运行，内置 Bearer 鉴权与本地无感生命周期托管。
+跑在终端里的研究助手。你可以直接向它提问、做多轮资料检索并生成 Markdown 报告；隔天重新打开服务或重启终端，它依然记得之前的对话和研究记录。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-7c6ff0?style=for-the-badge)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-45c4b8?style=for-the-badge)](https://www.python.org/)
@@ -14,103 +14,149 @@
 [![Postgres](https://img.shields.io/badge/Postgres-memory-4169E1?style=for-the-badge)](https://www.postgresql.org/)
 [![Docker](https://img.shields.io/badge/Docker-compose-2496ED?style=for-the-badge)](https://www.docker.com/)
 
-简体中文 · [English](README.md) · [日本語](README.ja.md)
+简体中文 · [English](README.md)
 
 </div>
 
 ---
 
-## 功能特性
+## 能做什么
 
-- **实时对话** —— 推理和搜索的过程、答案文本，边发生边显示，不用对着加载图标干等
-- **研究模式** —— 一个问题变成一份流式报告，随时回来翻看
-- **长期记忆** —— 会话经得起重启；快缓存清空了也不丢东西
-- **就在终端里** —— 自带全屏 TUI（`engram`）、滚动 CLI（`engram cli`）与脚本模式（`engram run`）
-- **Gateway-First 统一执行面** —— FastAPI 网关统一承载执行、SSE 断线续传（`Last-Event-ID`）、会话、记忆、MCP 与 Skill（Swagger 见 `/docs`）
+- **边查边看**：搜索过程、工具调用和回答内容实时流式输出在终端里。
+- **深度研究报告**：把复杂问题拆解检索，整理成可随时回看的 Markdown 报告。
+- **跨会话记忆**：默认把记忆存在本地 Markdown 文件里，零外部数据库也能跑，需要多端持久化时再接 Redis 和 Postgres。
+- **三种使用方式**：全屏交互界面 `engram`、传统滚动命令行 `engram cli`，以及单次命令 `engram run "问题"`。
 
-## Demo
+## 3 分钟快速上手
 
-## 安装
+准备条件只需要两样东西：**Python 3.12+** 和一个 **DeepSeek API Key**（其他 OpenAI 兼容接口也可以）。
 
-需要 Python 3.12+ 和一个 DeepSeek API key（任何 OpenAI 兼容服务也行）。
+### 1. 安装
 
 ```bash
 git clone https://github.com/Jeson-Chan/Engram-Agent.git
 cd Engram-Agent
-pip install -e ".[dev]"
+pip install -e .
 ```
 
-## 快速开始
+> 普通使用只需运行 `pip install -e .`。如果你打算改代码或跑测试，再安装 `pip install -e ".[dev]"`。
 
-```powershell
-engram init
-engram doctor
-engram
-```
-
-首次本地启动会引导填写 API key（或先运行 `engram init`）。`engram`（TUI）、`engram cli` 与 `engram run` 全部经由 FastAPI 网关执行：本地模式下 `GatewaySupervisor` 会自动拉起并托管本机回环网关（`127.0.0.1:8000`），用户完全无感，并自动生成 256-bit Bearer Token。`engram doctor` 可做可选体检（能力矩阵 + 连通性）。
-
-连接远端网关（非回环地址，无需本地 `.env`）：
+### 2. 初始化配置
 
 ```bash
-export ENGRAM_GATEWAY_AUTH_TOKEN=your-secret-token
-engram --gateway-url https://gateway.example.com:8000
+engram init
 ```
 
-驾驶舱里：
+按提示填入 API Key（和可选的搜索 Key），它会在当前目录生成 `.env`。也可以随时运行 `engram doctor` 检查本地环境与连通性。
+
+### 3. 开始使用
+
+```bash
+# 打开全屏终端界面（首次启动没有 .env 时也会引导配置）
+engram
+
+# 或者直接跑一次问题
+engram run "帮我对比 Python 主流异步 Web 框架"
+```
+
+本地模式下客户端会自动拉起并在退出时回收本机后台网关，只开一个终端窗口就能用。
+
+### 常用快捷键（全屏界面）
 
 | 快捷键 | 作用 |
-|---|---|
-| `Ctrl+K` | 会话切换 / 新建会话 |
-| `Ctrl+O` | Run 时间线（运行历史 + 持久事件） |
-| `Ctrl+G` | Memory 面板（热/冷/遗忘计数） |
-| `Ctrl+U` | Inspector（模型/模式/能力 + 运行环境） |
-| `Esc` | 关闭任何弹层 |
+| --- | --- |
+| `Ctrl+K` | 切换或新建会话 |
+| `Ctrl+O` | 查看历史运行记录与事件 |
+| `Ctrl+G` | 打开 Memory 记忆面板 |
+| `Ctrl+U` | 查看当前模型、工具与运行状态 |
+| `Ctrl+B` | 编辑本机 `.env` 基础配置 |
+| `Esc` | 关闭当前弹窗 |
 
-## 网关（统一执行面）
+---
 
-TUI、CLI 与单次研究均经由 FastAPI 网关（`engram/backend/app/gateway/`）执行，提供执行与控制端点（`/sessions/{id}/chat`、`/research`、`/cancel`、`/steer`、`/report`、`/messages`、支持 `Last-Event-ID` 断线续传的 SSE `/runs/{run_id}/stream`）、会话与状态（`/status`、`/capabilities`）、`/mcp/servers`、`/skills` 与 `/memory`（支持 `DELETE /memory/traces` 热冷层一致硬删除）。
+## Docker 一键启动
 
-**安全边界：** 非回环监听地址与容器环境遵循 **Fail-closed** 策略——除 `GET /health` 外所有端点均强制校验 `Authorization: Bearer <token>`（未设或 mismatch 一律返回 `401`）。
+如果你想直接带 Redis 和 Postgres 跑完整版，可以先通过 `engram init` 配好 `.env`，再设置一个访问令牌并启动容器：
 
-### 本地后端（自动托管或手动启动）
-
-日常直接运行 `engram` / `engram cli` / `engram run` 即可，由 `GatewaySupervisor` 自动托管回环网关。如需独立手动启动网关（Swagger 见 `/docs`）：
-
-```bash
-python -m engram.backend.app.gateway --port 8000
-```
-
-默认 Markdown 单层记忆；要分层可配 Redis/PG（TUI 里 `/guide` 有引导步骤）。`.env` 配置改动则需重启网关进程。
-
-### Docker 启动后端
-
-容器默认监听 `0.0.0.0:8000`（Fail-closed 鉴权），启动前需设置 `ENGRAM_GATEWAY_AUTH_TOKEN`：
+**Linux / macOS (Bash)**：
 
 ```bash
 export ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token
 docker compose up -d
 ```
 
-宿主机 TUI/CLI 连接容器网关：
+**Windows (PowerShell)**：
+
+```powershell
+$env:ENGRAM_GATEWAY_AUTH_TOKEN = "replace-with-strong-token"
+docker compose up -d
+```
+
+容器启动后会一起运行 Gateway（`8000` 端口）、Postgres、Redis 和后台记忆整理服务。接下来可以通过下面任一方式接入：
 
 ```bash
+# 方式一：宿主机终端直接连容器里的网关
 engram --gateway-url http://127.0.0.1:8000
+
+# 方式二：直接用容器里的终端界面
+docker compose run --rm agent
 ```
 
-记忆分层（Redis 热层 / Postgres 冷层）由 compose 注入，`.env` 无需配 DSN。如有配置改动，需重建容器：
+改了 `.env` 里的配置后执行 `docker compose up -d --build` 重新构建即可生效。Compose 会自动注入容器内的 Redis 和 Postgres 连接地址，不需要你在 `.env` 里手写数据库连接串。
+
+---
+
+## 进阶用法与安全说明
+
+<details>
+<summary>连接远端网关与手动启动服务</summary>
+
+1. **连接远端已经部署好的网关**（不需要在本地建 `.env`）：
 
 ```bash
-docker compose up -d --build
+export ENGRAM_GATEWAY_AUTH_TOKEN=your-secret-token
+engram --gateway-url https://gateway.example.com:8000
 ```
 
-分层 DSN 永远 compose 优先于 `.env`。
+2. **本机独立启动 FastAPI 网关**（启动后可访问 `http://127.0.0.1:8000/docs` 查看接口文档）：
 
-## 安全边界与已知限制
+```bash
+python -m engram.backend.app.gateway --port 8000
+```
 
-- **Local 沙箱安全策略：** `LocalSandboxProvider` 默认启用 `LocalSecurityGuard`（Fail-closed 命令白名单与工作区路径限制，拦截任意解释器、变量展开与越权路径）。需要完整任意 shell 隔离执行时建议使用 `DockerSandboxProvider`。
-- **MCP 凭据脱敏：** MCP 配置落盘（`.engram/mcp_servers.yaml`）、日志与回传 LLM 的报错均自动脱敏密钥字段。
-- **内置联网搜索：** `web_search`（DuckDuckGo）需要出网访问 DuckDuckGo；受限网络下返回空结果。研究链路可依靠沙箱工具与预置记忆运行。
+更完整的客户端命令、MCP 工具配置和运行参数说明见 [使用手册（中文）](docs/usage.zh-CN.md)。
+
+</details>
+
+<details>
+<summary>安全策略与已知限制</summary>
+
+- **非回环地址强制鉴权**：容器环境或监听非回环地址时，除 `GET /health` 外所有接口都会校验 `Authorization: Bearer <token>`，未配置或令牌不匹配一律返回 `401`。
+- **本地沙箱命令白名单**：默认本地沙箱通过 `LocalSecurityGuard` 限制可执行命令与工作区路径，拦截任意解释器执行和越权访问。需要完整隔离 shell 时建议切换 `DockerSandboxProvider`。
+- **MCP 凭据脱敏**：MCP 配置落盘（`.engram/mcp_servers.yaml`）、日志记录和返回给模型的错误详情都会自动隐藏敏感密钥字段。
+- **内置联网搜索**：默认内置搜索依赖网络可达性，在受限离线环境下会自动回退，仅依靠本地工具与已有记忆作答。
+
+</details>
+
+---
+
+## 项目目录
+
+```text
+Engram/
+├── engram/              # 核心后端代码、Agent 运行时、FastAPI 网关与 TUI/CLI
+├── docs/                # 使用文档、配置参考与事件契约
+├── Dockerfile           # 容器镜像构建文件
+├── docker-compose.yml   # Gateway + Postgres + Redis + Consolidation Worker 编排
+├── pyproject.toml       # Python 依赖与代码检查配置
+└── .env.example         # 环境变量示例模板
+```
+
+## 相关文档
+
+- [使用手册（中文）](docs/usage.zh-CN.md) | [Usage Guide (English)](docs/usage.md)
+- [环境变量与配置参考](docs/configuration.md)
+- [SSE 事件流契约](docs/event-semantics.md)
 
 ## 许可证
 
