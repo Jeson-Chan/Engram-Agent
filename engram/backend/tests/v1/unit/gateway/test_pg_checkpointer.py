@@ -196,3 +196,34 @@ def test_state_recovers_across_saver_instances() -> None:
     except TypeError:  # py<3.12 without loop_factory kw
         snap = asyncio.run(_run())
     assert snap.values.get("value") == "aX"  # 写入的状态原样读回
+
+
+def test_event_loop_reexport_identity() -> None:
+    """agents.runtime.event_loop 与 app.gateway.entry 导出符号身份一致。"""
+    from engram.backend.agents.runtime import event_loop
+    from engram.backend.app.gateway import entry
+
+    assert entry.IncompatibleLoopError is event_loop.IncompatibleLoopError
+    assert entry.ensure_compatible_loop_policy is event_loop.ensure_compatible_loop_policy
+    assert entry._is_proactor_loop is event_loop._is_proactor_loop
+    assert entry.assert_loop_compatible_for_pg is event_loop.assert_loop_compatible_for_pg
+    assert entry._LOOP_HINT is event_loop._LOOP_HINT
+
+
+def test_event_loop_win32_proactor_fails_fast() -> None:
+    """win32 + ProactorEventLoop 快速失败行为通过两套导入路径保持一致。"""
+    from engram.backend.agents.runtime.event_loop import (
+        IncompatibleLoopError as RuntimeIncompatibleLoopError,
+        assert_loop_compatible_for_pg as runtime_assert,
+    )
+    from engram.backend.app.gateway.entry import (
+        IncompatibleLoopError as EntryIncompatibleLoopError,
+        assert_loop_compatible_for_pg as entry_assert,
+    )
+
+    fake_proactor = type("ProactorEventLoop", (), {})()
+    with pytest.raises(RuntimeIncompatibleLoopError, match="SelectorEventLoop"):
+        runtime_assert(loop=fake_proactor, platform="win32")
+    with pytest.raises(EntryIncompatibleLoopError, match="SelectorEventLoop"):
+        entry_assert(loop=fake_proactor, platform="win32")
+

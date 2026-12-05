@@ -84,7 +84,9 @@ def test_env_example_is_minimal():
         "ENGRAM_MEMORY_PHASE2_ENABLED",
         "ENGRAM_SKILL_ENABLED",
         "ENGRAM_MULTIAGENT_ENABLED",
+        "ENGRAM_SANDBOX_ALLOW_HOST_BASH",
         "ENGRAM_GATEWAY_URL",
+        "ENGRAM_GATEWAY_AUTH_TOKEN",
     }
     # 未注释键：默认 provider 三字段 + 权力授予开关（行为不变）
     active = {

@@ -1,25 +1,32 @@
 # Engram docker-compose — 一键启动深度研究 Agent
 #
 # 用法:
-#   docker compose up -d                       # 默认：网关(8000，只读 API) + postgres + redis + 巩固 worker
-#   docker compose run --rm agent              # TUI 交互（首次会启动配置向导）
+#   docker compose up -d                       # 默认：Gateway-First 网关(8000) + postgres + redis + 巩固 worker
+#   docker compose run --rm agent              # 容器内 TUI 交互（经由 http://gateway:8000 连接）
 #   docker compose run --rm agent cli          # 传统 CLI 滚动模式
 #   docker compose run --rm agent run "问题"   # 单次研究
+#   engram --gateway-url http://127.0.0.1:8000 # 宿主机 TUI/CLI 直接连接容器网关
 #
 # 配置:
 #   1. 推荐先在宿主机运行 `engram init` 生成 .env（密钥 + MCP/沙箱授权开关）
-#   2. compose 用户无需在 .env 配置任何 DSN：
+#   2. 容器环境遵循 Fail-closed 鉴权策略：
+#      - gateway 监听 0.0.0.0:8000（非回环地址），必须设置强随机 ENGRAM_GATEWAY_AUTH_TOKEN；
+#      - 未设置非空 Token 时，除 GET /health 外所有端点均返回 401（不硬编码默认密码）。
+#      - 可在 .env 写入 ENGRAM_GATEWAY_AUTH_TOKEN=... 或启动时通过环境变量传入。
+#   3. compose 用户无需在 .env 配置任何 DSN：
 #      ENGRAM_CHECKPOINT_DSN / ENGRAM_REDIS_URL / ENGRAM_MEMORY_PG_DSN
 #      均由各服务的 environment: 注入（容器内地址 postgres / redis）。
-#   3. 也可在宿主机项目根手工创建 .env，通过 env_file 注入密钥
+#   4. 宿主机连接示例（无需本地重复拉起网关）：
+#      export ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token
+#      engram --gateway-url http://127.0.0.1:8000
 #
 # 数据持久化:
 #   .engram/ → /app/.engram（DB、日志、artifact、memory、MCP 配置）
 #   skills/  → /app/skills（用户上传 skill）
 #
-# 网关只读 API:
-#   gateway 提供 TUI 面板数据源端点（/sessions、/memory、/runs、/status），
-#   Swagger 见 http://localhost:8000/docs；TUI 通过 ENGRAM_GATEWAY_URL 指向它。
+# 网关服务（Gateway-First）:
+#   gateway 统一承载 chat/research SSE 流、steer/cancel、sessions/runs、memory、MCP、
+#   skills 与 /status、/docs（Swagger 见 http://127.0.0.1:8000/docs）。
 #
 # Sandbox:
 #   容器内默认 Local sandbox（ENGRAM_SANDBOX_EXECUTOR=local）。
@@ -39,6 +46,9 @@ services:
       - path: .env        # 宿主机 .env（不存在则忽略）
         required: false
     environment:
+      # Gateway-First 执行面连接（容器内直连 gateway 服务，遵循 Fail-closed Bearer 鉴权）
+      - ENGRAM_GATEWAY_URL=http://gateway:8000
+      - ENGRAM_GATEWAY_AUTH_TOKEN=${ENGRAM_GATEWAY_AUTH_TOKEN:-}
       # 容器内默认开启 memory + multiagent（可被 .env 覆盖）
       - ENGRAM_MEMORY_USE=default
       - ENGRAM_MEMORY_PHASE2_ENABLED=true
@@ -50,6 +60,8 @@ services:
       # 记忆冷层（issue 07）——Postgres 全量沉淀；冷热齐备走 TieredMemoryStore
       - ENGRAM_MEMORY_PG_DSN=postgresql://engram:engram@postgres:5432/engram
     depends_on:
+      gateway:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       redis:
@@ -64,8 +76,8 @@ services:
     # 覆盖示例: docker compose run --rm agent cli
     #           docker compose run --rm agent run "研究问题"
 
-  # 网关服务（FastAPI 只读 API + Swagger）：监听 8000。
-  # TUI 面板数据源（会话/记忆/运行历史只读端点）+ curl/面试演示入口。
+  # 网关服务（Gateway-First FastAPI 执行面 + Swagger）：监听 8000。
+  # 统一承载对话/研究 SSE 流、steer/cancel、会话/记忆/MCP/Skill 端点与 /docs。
   gateway:
     build: .
     image: engram:latest

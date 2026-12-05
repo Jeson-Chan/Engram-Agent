@@ -5,7 +5,7 @@
 > 校验（CI）：`python -m engram.backend.app.cli.config_scanner --check`
 
 下表列出代码实际读取的全部环境变量。`.env.example` 只保留密钥与权力授予开关；
-其余变量都有安全默认值，通常无需填写。Docker compose 路径下 DSN 与 Web 开关由
+其余变量都有安全默认值，通常无需填写。Docker compose 路径下 DSN 与网关参数由
 `docker-compose.yml` 注入，用户 `.env` 中不需要出现。
 
 | 变量 | 默认值 | 读取模块 | 用途 |
@@ -28,20 +28,20 @@
 | `DEEPSEEK_ENABLED` | true | `engram/backend/agents/config/provider_config.py` | 单独禁用 deepseek（false=禁用） |
 | `DEEPSEEK_MODEL` | deepseek-v4-flash | `engram/backend/agents/config/provider_profile.py` | deepseek 默认模型 |
 | `ENGRAM_CHECKPOINT_DSN` | （空） | `engram/backend/agents/runtime/pg_checkpointer.py`<br>`engram/backend/agents/runtime/run_store.py`<br>`engram/backend/app/cli/probes.py` | LangGraph 会话状态持久层 DSN（compose 注入） |
-| `ENGRAM_CHECKPOINT_SQLITE_PATH` | （空） | `engram/backend/agents/runtime/sqlite_checkpointer.py`<br>`engram/backend/app/gateway/main.py` | Engram 运行时配置 |
-| `ENGRAM_CONSOLIDATION_CLAIM_MIN_IDLE_MS` | — | `engram/backend/agents/memory/consolidation_worker.py` | Engram 运行时配置 |
-| `ENGRAM_CONSOLIDATION_MAX_RETRIES` | — | `engram/backend/agents/memory/consolidation_worker.py` | Engram 运行时配置 |
-| `ENGRAM_DOCKER` | （空） | `engram/backend/app/cli/probes.py`<br>`engram/backend/app/gateway/auth.py` | Engram 运行时配置 |
-| `ENGRAM_GATEWAY_AUTH_TOKEN` | （空） | `engram/backend/app/client/gateway_supervisor.py`<br>`engram/backend/app/gateway/auth.py`<br>`engram/backend/app/gateway/entry.py` | Engram 运行时配置 |
+| `ENGRAM_CHECKPOINT_SQLITE_PATH` | （空） | `engram/backend/agents/runtime/sqlite_checkpointer.py`<br>`engram/backend/app/gateway/main.py` | LangGraph 会话状态 SQLite 落盘路径（未配 PG DSN 时默认 .engram/checkpoints.db） |
+| `ENGRAM_CONSOLIDATION_CLAIM_MIN_IDLE_MS` | — | `engram/backend/agents/memory/consolidation_worker.py` | 记忆巩固 Redis Stream 孤儿消息认领最小空闲毫秒数（默认 30000） |
+| `ENGRAM_CONSOLIDATION_MAX_RETRIES` | — | `engram/backend/agents/memory/consolidation_worker.py` | 记忆巩固单条消息最大重试次数（超限转入失败审计流，默认 3） |
+| `ENGRAM_DOCKER` | （空） | `engram/backend/app/cli/probes.py`<br>`engram/backend/app/gateway/auth.py` | 容器运行环境标记（1=强制按非回环 Fail-closed 鉴权与容器探测） |
+| `ENGRAM_GATEWAY_AUTH_TOKEN` | （空） | `engram/backend/app/client/gateway_supervisor.py`<br>`engram/backend/app/gateway/auth.py`<br>`engram/backend/app/gateway/entry.py` | 网关 Bearer 鉴权 Token（非回环/容器 Fail-closed 必填；本机托管自动生成） |
 | `ENGRAM_GATEWAY_DB` | （空） | `engram/backend/agents/runtime/run_store.py`<br>`engram/backend/app/gateway/main.py`<br>`engram/backend/app/gateway/session_store.py` | 网关会话库路径（SQLite） |
-| `ENGRAM_GATEWAY_HOST` | （空） | `engram/backend/app/gateway/__main__.py`<br>`engram/backend/app/gateway/auth.py`<br>`engram/backend/app/gateway/entry.py` | Engram 运行时配置 |
-| `ENGRAM_GATEWAY_INSTANCE_ID` | （空） | `engram/backend/app/gateway/entry.py` | Engram 运行时配置 |
-| `ENGRAM_GATEWAY_PORT` | （空） | `engram/backend/app/gateway/__main__.py`<br>`engram/backend/app/gateway/entry.py` | Engram 运行时配置 |
-| `ENGRAM_GATEWAY_URL` | http://127.0.0.1:8000 / （空） | `engram/backend/app/cli/main.py`<br>`engram/backend/app/client/gateway_supervisor.py`<br>`engram/backend/app/tui/cockpit.py` | Engram 运行时配置 |
+| `ENGRAM_GATEWAY_HOST` | （空） | `engram/backend/app/gateway/__main__.py`<br>`engram/backend/app/gateway/auth.py`<br>`engram/backend/app/gateway/entry.py` | 网关监听地址（本机默认 127.0.0.1；非回环自动强制鉴权） |
+| `ENGRAM_GATEWAY_INSTANCE_ID` | （空） | `engram/backend/app/gateway/entry.py` | 网关实例 ID（健康探针与托管复用校验用，默认自动生成） |
+| `ENGRAM_GATEWAY_PORT` | （空） | `engram/backend/app/gateway/__main__.py`<br>`engram/backend/app/gateway/entry.py` | 网关监听端口（默认 8000） |
+| `ENGRAM_GATEWAY_URL` | http://127.0.0.1:8000 / （空） | `engram/backend/app/cli/main.py`<br>`engram/backend/app/client/gateway_supervisor.py`<br>`engram/backend/app/tui/cockpit.py` | 网关执行面地址（本地默认 http://127.0.0.1:8000 并自动托管；设为远端 URL 时连接远端网关） |
 | `ENGRAM_INTERNAL_LLM_TIMEOUT` | 60 | `engram/backend/agents/middlewares/reflection_middleware.py` | 内部辅助 LLM 调用超时（秒） |
 | `ENGRAM_LLM_MAX_RETRIES` | 1 | `engram/backend/agents/config/provider_config.py` | LLM SDK 重试次数 |
 | `ENGRAM_LLM_REQUEST_TIMEOUT` | 120 | `engram/backend/agents/config/provider_config.py` | LLM 单请求超时（秒） |
-| `ENGRAM_LOG_LEVEL` | INFO | `engram/backend/agents/memory/consolidation_worker.py` | Engram 运行时配置 |
+| `ENGRAM_LOG_LEVEL` | INFO | `engram/backend/agents/memory/consolidation_worker.py` | 后台巩固 worker 日志级别（默认 INFO） |
 | `ENGRAM_LOOP_DETECTION_ENABLED` | true | `engram/backend/agents/leader/factory.py` | 搜索循环保护总开关 |
 | `ENGRAM_MCP_CONFIG_PATH` | .engram/mcp_servers.yaml / （表达式） | `engram/backend/agents/mcp/__init__.py`<br>`engram/backend/agents/mcp/config.py`<br>`engram/backend/app/cli/probes.py` | MCP server 配置文件路径 |
 | `ENGRAM_MCP_ENABLED` | false | `engram/backend/agents/mcp/__init__.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/tui/settings_screen.py` | MCP 总开关（权力授予，默认关闭） |
@@ -79,14 +79,14 @@
 | `ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS` | — | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
 | `ENGRAM_MULTIAGENT_TIMEOUT` | 600 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
 | `ENGRAM_PG_DSN` | — | `engram/backend/agents/runtime/pg_checkpointer.py`<br>`engram/backend/agents/runtime/run_store.py` | 网关 Postgres DSN |
-| `ENGRAM_PROVIDER` | （空） | `engram/backend/app/gateway/execution_api.py`<br>`engram/backend/app/gateway/views.py` | Engram 运行时配置 |
+| `ENGRAM_PROVIDER` | （空） | `engram/backend/app/gateway/execution_api.py`<br>`engram/backend/app/gateway/views.py` | 默认 LLM Provider 覆盖（请求仅传 model 时使用） |
 | `ENGRAM_REDIS_URL` | （空） | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/cli/probes.py`<br>`engram/backend/app/demo/seed.py`<br>`engram/backend/app/tui/guide_screen.py` | 记忆热层 Redis URL（compose 注入） |
 | `ENGRAM_RUNS_PG_DSN` | （空） | `engram/backend/agents/runtime/run_store.py`<br>`engram/backend/app/demo/seed.py`<br>`engram/backend/app/gateway/main.py` | Run 记录 Postgres DSN |
 | `ENGRAM_SANDBOX_ALLOW_HOST_BASH` | true | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/cli/doctor.py` | Local 沙箱是否允许宿主机 bash |
-| `ENGRAM_SANDBOX_BIND_HOST` | 127.0.0.1 | `engram/backend/agents/sandbox/docker/local_container_backend.py` | 沙箱配置 |
+| `ENGRAM_SANDBOX_BIND_HOST` | 127.0.0.1 | `engram/backend/agents/sandbox/docker/local_container_backend.py` | Docker 沙箱端口映射宿主机绑定地址（默认 127.0.0.1） |
 | `ENGRAM_SANDBOX_CONTAINER_PREFIX` | engram-sandbox | `engram/backend/agents/config/loader.py` | 沙箱容器名前缀 |
 | `ENGRAM_SANDBOX_EXECUTOR` | local | `engram/backend/agents/config/loader.py` | 沙箱执行环境（local / wsl） |
-| `ENGRAM_SANDBOX_HOST` | localhost | `engram/backend/agents/sandbox/docker/local_container_backend.py` | 沙箱配置 |
+| `ENGRAM_SANDBOX_HOST` | localhost | `engram/backend/agents/sandbox/docker/local_container_backend.py` | Docker 沙箱访问主机名（默认 localhost；WSL/容器场景可覆盖） |
 | `ENGRAM_SANDBOX_IDLE_TIMEOUT` | 600 | `engram/backend/agents/config/loader.py` | 沙箱空闲销毁秒数（0=不销毁） |
 | `ENGRAM_SANDBOX_IMAGE` | all-in-one-sandbox:latest | `engram/backend/agents/config/loader.py` | Docker 沙箱镜像 |
 | `ENGRAM_SANDBOX_PORT` | 18000 | `engram/backend/agents/config/loader.py` | 沙箱容器起始端口（占用时递增） |
@@ -130,7 +130,7 @@
 | `GEMINI_BASE_URL` | https://generativelanguage.googleapis.com/v1beta | `engram/backend/agents/config/provider_profile.py` | gemini API 端点 |
 | `GEMINI_ENABLED` | true | `engram/backend/agents/config/provider_config.py` | 单独禁用 gemini（false=禁用） |
 | `GEMINI_MODEL` | gemini-2.0-flash | `engram/backend/agents/config/provider_profile.py` | gemini 默认模型 |
-| `GITHUB_TOKEN` | — | `engram/backend/agents/skill/hub/sources/github_source.py` | 见读取模块 |
+| `GITHUB_TOKEN` | — | `engram/backend/agents/skill/hub/sources/github_source.py` | GitHub Skill Hub API 访问令牌（可选，提升限额或访问私有仓库） |
 | `GOOGLE_API_KEY` | — | `engram/backend/agents/multiagent/redaction.py` | API 密钥 |
 | `GROQ_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | API 密钥 |
 | `KIMI_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | API 密钥 |
@@ -141,7 +141,7 @@
 | `OPENAI_ENABLED` | true | `engram/backend/agents/config/provider_config.py` | 单独禁用 openai（false=禁用） |
 | `OPENAI_MODEL` | gpt-4.1-mini | `engram/backend/agents/config/provider_profile.py` | openai 默认模型 |
 | `OPENROUTER_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | API 密钥 |
-| `PI_CODING_AGENT_DIR` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | 见读取模块 |
+| `PI_CODING_AGENT_DIR` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | Pi specialist 配置与凭证目录覆盖 |
 | `QWEN_API_KEY` | — | `engram/backend/agents/config/provider_profile.py` | qwen API 密钥 |
 | `QWEN_BASE_URL` | https://dashscope.aliyuncs.com/compatible-mode/v1 | `engram/backend/agents/config/provider_profile.py` | qwen API 端点 |
 | `QWEN_ENABLED` | true | `engram/backend/agents/config/provider_config.py` | 单独禁用 qwen（false=禁用） |

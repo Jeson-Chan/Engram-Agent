@@ -17,59 +17,22 @@ ProactorEventLoop，psycopg 异步驱动拒绝该循环，配置 PG DSN 的网�
 
 from __future__ import annotations
 
-import asyncio
-import sys
-
-
-_LOOP_HINT = (
-    "psycopg async requires SelectorEventLoop on Windows. "
-    "Start the gateway with `python -m engram.backend.app.gateway` "
-    "(it forces WindowsSelectorEventLoopPolicy), or set the policy "
-    "yourself before creating the loop: "
-    "asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())"
+from engram.backend.agents.runtime.event_loop import (
+    _LOOP_HINT,
+    IncompatibleLoopError,
+    _is_proactor_loop,
+    assert_loop_compatible_for_pg,
+    ensure_compatible_loop_policy,
 )
 
-
-class IncompatibleLoopError(RuntimeError):
-    """事件循环与异步 PG 驱动不兼容（Windows Proactor + psycopg）。"""
-
-
-def ensure_compatible_loop_policy() -> None:
-    """win32 → WindowsSelectorEventLoopPolicy；其它平台 no-op。
-
-    必须在事件循环创建之前调用（进程启动阶段）。幂等。
-    """
-    if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-
-
-def _is_proactor_loop(loop: asyncio.AbstractEventLoop) -> bool:
-    return type(loop).__name__ == "ProactorEventLoop"
-
-
-def assert_loop_compatible_for_pg(
-    loop: asyncio.AbstractEventLoop | None = None,
-    platform: str | None = None,
-) -> None:
-    """启动自检：win32 + ProactorEventLoop + PG 场景快速失败。
-
-    loop None → 取当前运行/默认循环；platform None → sys.platform。
-    兼容（非 win32 / Selector 循环）→ 直接返回。
-    """
-    if loop is None:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = asyncio.get_event_loop_policy().get_event_loop() \
-                if hasattr(asyncio.get_event_loop_policy(), "get_event_loop") else None
-    if loop is None:
-        return
-    plat = platform if platform is not None else sys.platform
-    if plat == "win32" and _is_proactor_loop(loop):
-        raise IncompatibleLoopError(
-            f"event loop {type(loop).__name__} is incompatible with async "
-            f"postgres drivers on win32. {_LOOP_HINT}"
-        )
+__all__ = [
+    "IncompatibleLoopError",
+    "ensure_compatible_loop_policy",
+    "assert_loop_compatible_for_pg",
+    "run_gateway",
+    "_is_proactor_loop",
+    "_LOOP_HINT",
+]
 
 
 def run_gateway(

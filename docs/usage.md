@@ -45,8 +45,8 @@
 ### 1. Clone
 
 ```bash
-git clone <repo-url>
-cd Engram
+git clone https://github.com/Jeson-Chan/Engram-Agent.git
+cd Engram-Agent
 ```
 
 ### 2. Virtual Environment
@@ -100,7 +100,7 @@ You should see the Engram ASCII logo and welcome screen.
 ## Configuration
 
 The complete, always-current variable list — name, default, reading module,
-purpose — is generated from the code into **[docs/configuration.md](docs/configuration.md)**.
+purpose — is generated from the code into **[configuration.md](configuration.md)**.
 CI fails if the document or `.env.example` drifts from the code.
 
 ```bash
@@ -144,6 +144,15 @@ on but the file is absent.
 ---
 
 ## Launch Modes
+
+All launch modes (`engram`, `engram cli`, `engram run`) use the **Gateway-First** execution surface (`engram/backend/app/gateway/`):
+- **Local mode** (loopback URL, default `http://127.0.0.1:8000`): `GatewaySupervisor` transparently starts, health-checks, and manages a loopback gateway with an auto-generated 256-bit Bearer token (`.engram/gateway.runtime.json`), shutting it down when all clients exit.
+- **Remote / Container mode** (`--gateway-url <url>` or `ENGRAM_GATEWAY_URL` pointing to a non-loopback or containerized gateway): connects directly with `ENGRAM_GATEWAY_AUTH_TOKEN` (`Authorization: Bearer <token>`), without requiring a local `.env` or triggering the first-run wizard. Non-loopback and container gateways enforce **fail-closed** auth (returning `401` on all endpoints except `GET /health` when the token is missing or invalid).
+
+Core gateway endpoints:
+- Execution & SSE: `POST /sessions/{id}/chat`, `/research`, `/cancel`, `/steer`, `/report`, `GET /sessions/{id}/messages`, `GET /runs/{run_id}/report`, `GET /runs/{run_id}/stream` (SSE with `Last-Event-ID` resume)
+- Sessions & Status: `/sessions`, `/sessions/{id}/runs`, `/runs/{run_id}/events`, `/status`, `/capabilities`, `/health`
+- MCP, Skills & Memory: `/mcp/servers` (`GET`/`POST`), `DELETE /mcp/servers/{name}`, `POST /mcp/reload`, `/skills`, `/skills/info`, `/skills/{name}/info`, `/skills/evolve`, `/memory/stats`, `/memory/traces` (`GET`/`DELETE`)
 
 ### 1. TUI Full-Screen (default)
 
@@ -197,6 +206,7 @@ engram run "question" --no-artifact
 | `--run-id <id>` | Run ID |
 | `--logs-root <path>` | Logs root directory |
 | `--no-artifact` | Don't save artifact |
+| `--gateway-url <url>` | Target gateway URL (defaults to `ENGRAM_GATEWAY_URL` or `http://127.0.0.1:8000`) |
 
 ---
 
@@ -390,7 +400,7 @@ ENGRAM_MEMORY_USE=default
    - **With Redis (`ENGRAM_REDIS_URL` configured)**: tasks are published to a Redis Stream consumer group (`consolidation_worker`) with `XPENDING`/`XCLAIM` crash recovery (`reclaim_pending`) and dead-letter auditing (`{stream_key}:dlq`) after retry exhaustion.
    - **Without Redis (in-process `MemoryWorker`)**: tasks run in an in-memory daemon thread queue. Graceful process exit drains queued tasks via `shutdown(timeout=...)`, **but an abnormal process crash loses unconsumed in-memory consolidation tasks**. Configure `ENGRAM_REDIS_URL` when crash-resilient consolidation is required.
 3. **Persistence** — All traces stored in `.engram/memory/traces.md` (YAML frontmatter + content, `<!-- trace: {id} -->` separators).
-4. **Decay** — Ebbinghaus formula computed lazily at retrieve time (no background tasks). Forgotten traces marked `metadata.forgotten=True`, filtered by retriever (not deleted).
+4. **Decay & Deletion** — Ebbinghaus formula computed lazily at retrieve time (no background tasks). Forgotten traces are marked `metadata.forgotten=True` and filtered by retriever; explicit hard deletion via `DELETE /memory/traces` (`trace_id`, `user_id`+`thread_id`, or `user_id`, with `preview=true` dry-run) removes matching records consistently across hot (Redis), cold (Postgres), and Markdown layers.
 
 ### Observability
 
@@ -454,11 +464,13 @@ Specialists and subagents share the lead agent's Docker sandbox:
 
 ### Local Sandbox
 
-Host process execution, no container isolation. For development:
+Host process execution guarded by `LocalSecurityGuard` (fail-closed command allowlist and workspace path containment; arbitrary interpreters, shell variable expansion, and directory escapes are blocked). For development or constrained read/write checks:
 
 ```env
 ENGRAM_SANDBOX_USE=engram.backend.agents.sandbox.local.local_sandbox_provider:LocalSandboxProvider
 ```
+
+> Full arbitrary shell execution requires `DockerSandboxProvider` container isolation. Disable host bash explicitly with `ENGRAM_SANDBOX_ALLOW_HOST_BASH=false` if needed.
 
 ### Docker Sandbox
 
@@ -538,11 +550,13 @@ tool_metadata:
     source: mcp
 ```
 
-### Reload After Changes
+### Reload & Credential Sanitization
 
 ```
 /mcp reload
 ```
+
+`/mcp` and `/mcp reload` manage servers through the gateway (`/mcp/servers`, `/mcp/reload`). `CredentialSanitizer` automatically redacts sensitive headers, environment variables, and CLI arguments before persisting `.engram/mcp_servers.yaml`, writing logs, or returning errors to the LLM.
 
 ---
 
@@ -591,14 +605,20 @@ Engram ships with a Dockerfile + docker-compose for one-command deployment.
 ```bash
 # 1. Copy config
 cp .env.example .env
-# Edit .env — fill in DEEPSEEK_API_KEY=sk-xxx
+# Edit .env — fill in DEEPSEEK_API_KEY=sk-xxx and ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token
 
-# 2. Build + run (TUI interactive)
-docker compose run --rm engram
+# 2. Start Gateway + Postgres + Redis + Consolidation Worker
+docker compose up -d
 
-# 3. Or single research
-docker compose run --rm engram run "Analyze AI agent trends 2026"
+# 3. Connect from host TUI/CLI (fail-closed Bearer auth uses ENGRAM_GATEWAY_AUTH_TOKEN)
+engram --gateway-url http://127.0.0.1:8000
+
+# 4. Or run an interactive agent container directly
+docker compose run --rm agent
+docker compose run --rm agent run "Analyze AI agent trends 2026"
 ```
+
+> Note: `gateway` binds `0.0.0.0:8000` inside the container under fail-closed auth; if `ENGRAM_GATEWAY_AUTH_TOKEN` is empty, every endpoint except `GET /health` returns `401`.
 
 ### What's Inside the Image
 
@@ -636,20 +656,23 @@ ENGRAM_SANDBOX_EXECUTOR=local
 ### Common Commands
 
 ```bash
-# TUI mode (default)
-docker compose run --rm engram
+# Start gateway + postgres + redis + consolidation worker
+docker compose up -d
+
+# TUI mode (containerized agent service)
+docker compose run --rm agent
 
 # CLI scrolling mode
-docker compose run --rm engram cli
+docker compose run --rm agent cli
 
 # Single research
-docker compose run --rm engram run "your question"
+docker compose run --rm agent run "your question"
 
 # Expert mode
-docker compose run --rm engram --expert
+docker compose run --rm agent --expert
 
 # Rebuild after code changes
-docker compose build
+docker compose up -d --build
 ```
 
 ---
@@ -850,10 +873,7 @@ Hold `Shift` and drag to bypass Textual's mouse capture and use terminal-native 
 | `Esc` | Close any overlay (works even while an input has focus) / interrupt a run |
 | `Ctrl+C` | Quit |
 
-Panels read the gateway read-only API (`ENGRAM_GATEWAY_URL`, default
-`http://127.0.0.1:8000`); when the gateway is offline they show an explicit
-offline state and the in-process conversation stream is unaffected. `/help`
-prints the same table — keep them in sync when bindings change.
+All TUI conversation streams, steer injections (`/sessions/{id}/steer`), cancellations (`Esc` → `/sessions/{id}/cancel`), MCP operations, and cockpit panels run through the unified Gateway (`--gateway-url` / `ENGRAM_GATEWAY_URL`, default `http://127.0.0.1:8000` managed by `GatewaySupervisor` in local mode, or Bearer-authenticated via `ENGRAM_GATEWAY_AUTH_TOKEN` in remote mode). `/help` prints the same shortcut table — keep them in sync when bindings change.
 
 ---
 

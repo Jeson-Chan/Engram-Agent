@@ -45,8 +45,8 @@
 ### 1. 克隆仓库
 
 ```bash
-git clone <repo-url>
-cd Engram
+git clone https://github.com/Jeson-Chan/Engram-Agent.git
+cd Engram-Agent
 ```
 
 ### 2. 创建虚拟环境
@@ -142,6 +142,15 @@ Server 声明在 `.engram/mcp_servers.yaml`（见 [MCP 工具配置](#mcp-工具
 
 ## 启动方式
 
+所有启动模式（`engram`、`engram cli`、`engram run`）均通过 **Gateway-First** 统一执行面（`engram/backend/app/gateway/`）运行：
+- **本地模式**（回环地址，默认 `http://127.0.0.1:8000`）：`GatewaySupervisor` 自动拉起、健康探测并托管本地网关与 256-bit Bearer Token（`.engram/gateway.runtime.json`），所有客户端退出后自动回收。
+- **远端 / 容器模式**（通过 `--gateway-url <url>` 或 `ENGRAM_GATEWAY_URL` 指向非回环/容器网关）：配合 `ENGRAM_GATEWAY_AUTH_TOKEN`（`Authorization: Bearer <token>`）直连网关，无需本地 `.env` 也不会触发首启向导。非回环与容器网关默认遵循 **Fail-closed** 鉴权策略（未配置或 Token 不匹配时，除 `GET /health` 外均返回 `401`）。
+
+核心网关端点：
+- 执行与 SSE 流：`POST /sessions/{id}/chat`、`/research`、`/cancel`、`/steer`、`/report`、`GET /sessions/{id}/messages`、`GET /runs/{run_id}/report`、`GET /runs/{run_id}/stream`（支持 `Last-Event-ID` 断线续传）
+- 会话与状态：`/sessions`、`/sessions/{id}/runs`、`/runs/{run_id}/events`、`/status`、`/capabilities`、`/health`
+- MCP、Skill 与记忆：`/mcp/servers`（`GET`/`POST`）、`DELETE /mcp/servers/{name}`、`POST /mcp/reload`、`/skills`、`/skills/info`、`/skills/{name}/info`、`/skills/evolve`、`/memory/stats`、`/memory/traces`（`GET`/`DELETE`）
+
 ### 1. TUI 全屏应用（默认）
 
 ```bash
@@ -169,6 +178,7 @@ engram run "分析 2026 年 AI Agent 框架发展趋势"
 engram run "问题" --thread-id my-thread --run-id my-run
 engram run "快速问答" --no-expert
 engram run "问题" --no-artifact
+engram run "问题" --gateway-url http://127.0.0.1:8000
 ```
 
 ---
@@ -327,7 +337,7 @@ ENGRAM_MEMORY_USE=default
    - **配置 Redis（`ENGRAM_REDIS_URL`）时**：任务写入 Redis Stream 消费组（`consolidation_worker`），消费者异常崩溃重启后自动认领未 ACK 任务（`reclaim_pending`），超最大重试上限后写入死信审计流并 ACK。
    - **未配置 Redis（进程内 `MemoryWorker` 内存队列）时**：正常退出时通过 `shutdown(timeout=...)` 排空队列中既有任务；**若进程发生非正常崩溃，内存队列中尚未消费的巩固任务会丢失**（明确数据丢失窗口承诺）。需要崩溃恢复保证时请配置 `ENGRAM_REDIS_URL`。
 3. **持久化** — 所有 trace 存储在 `.engram/memory/traces.md`（YAML frontmatter + 正文）。
-4. **衰减** — 艾宾浩斯公式在检索时懒计算（无后台任务）。遗忘的 trace 标记 `metadata.forgotten=True`，retriever 过滤（不删除）。
+4. **衰减与一致删除** — 艾宾浩斯公式在检索时懒计算（无后台任务）；遗忘的 trace 标记 `metadata.forgotten=True` 并由 retriever 过滤。通过 `DELETE /memory/traces`（按 `trace_id`、`user_id`+`thread_id` 或 `user_id`，支持 `preview=true` 预检）可对热层（Redis）、冷层（Postgres）与 Markdown 真值源执行一致硬删除。
 
 ---
 
@@ -358,7 +368,17 @@ Pi 支持多 provider — 你现有的 DeepSeek key 直接可用：
 
 ```env
 ENGRAM_MULTIAGENT_PI_PROVIDER=deepseek
-ENGRAM_MULTIAGENT_PI_API_KEYMiddleware.abefore_model 从 state["sandbox"] 恢复 ContextVar — 复用父 sandbox_id
+ENGRAM_MULTIAGENT_PI_API_KEY=sk-your-deepseek-key
+```
+
+安装 pi CLI：`npm install -g @earendil-works/pi-coding-agent --ignore-scripts`
+
+如果未显式设置 provider/api_key，Engram 会自动检测 `DEEPSEEK_API_KEY`。
+
+### 共享 Sandbox
+
+Specialist 与 Subagent 共享 Lead Agent 的 Docker 沙箱：
+- **Subagent**：`SandboxMiddleware.abefore_model` 从 `state["sandbox"]` 恢复 ContextVar — 复用父 `sandbox_id`
 - **Specialist**：MCP 命令包含 `--sandbox-url` — specialist 通过 HTTP 连接 lead 的 Docker 容器
 
 ---
@@ -366,6 +386,8 @@ ENGRAM_MULTIAGENT_PI_API_KEYMiddleware.abefore_model 从 state["sandbox"] 恢复
 ## Sandbox 沙箱
 
 ### Local 沙箱
+
+宿主机进程执行，默认由 `LocalSecurityGuard` 强制执行 Fail-closed 命令白名单与工作区路径收敛（拦截任意解释器、变量展开与越权目录访问）。需要完整任意 shell 隔离执行时建议使用 `DockerSandboxProvider`；也可显式设置 `ENGRAM_SANDBOX_ALLOW_HOST_BASH=false` 禁止宿主机 bash。
 
 ```env
 ENGRAM_SANDBOX_USE=engram.backend.agents.sandbox.local.local_sandbox_provider:LocalSandboxProvider
@@ -421,7 +443,7 @@ core_tools:
   - browse_page
 ```
 
-修改后执行 `/mcp reload` 重新加载。
+修改后执行 `/mcp reload` 经由网关（`/mcp/servers`、`/mcp/reload`）重新加载。`CredentialSanitizer` 会在 `.engram/mcp_servers.yaml` 落盘、审计日志与回传 LLM 的报错中自动脱敏敏感凭证。
 
 ---
 
@@ -468,14 +490,20 @@ Engram 提供 Dockerfile + docker-compose，一键部署。
 ```bash
 # 1. 复制配置
 cp .env.example .env
-# 编辑 .env — 填入 DEEPSEEK_API_KEY=sk-xxx
+# 编辑 .env — 填入 DEEPSEEK_API_KEY=sk-xxx 与 ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token
 
-# 2. 构建并运行（TUI 交互）
-docker compose run --rm engram
+# 2. 启动 Gateway + Postgres + Redis + 巩固 worker
+docker compose up -d
 
-# 3. 或单次研究
-docker compose run --rm engram run "分析 2026 年 AI agent 趋势"
+# 3. 宿主机 TUI/CLI 连接容器网关（使用 ENGRAM_GATEWAY_AUTH_TOKEN 进行 Bearer 鉴权）
+engram --gateway-url http://127.0.0.1:8000
+
+# 4. 或直接启动交互式 agent 容器
+docker compose run --rm agent
+docker compose run --rm agent run "分析 2026 年 AI agent 趋势"
 ```
+
+> 注意：`gateway` 服务在容器内绑定 `0.0.0.0:8000` 并遵循 Fail-closed 鉴权；若未设置 `ENGRAM_GATEWAY_AUTH_TOKEN`，除 `GET /health` 外所有请求均返回 `401`。
 
 ### 镜像内容
 
@@ -663,6 +691,7 @@ ENGRAM_SANDBOX_WSL_DISTRO=Ubuntu
 
 - **欢迎页**：居中 Logo + 输入框，首次输入后切换到对话页
 - **对话页**：左侧对话区 + 底部输入框 + 状态行，宽屏显示右侧信息面板
+- **Gateway-First 交互**：对话流、运行中 steer 注入（`/sessions/{id}/steer`）、`Esc` 中断取消（`/sessions/{id}/cancel`）、MCP 管理与驾驶舱面板（`Ctrl+K` / `Ctrl+O` / `Ctrl+G` / `Ctrl+U` / `Ctrl+N` / `Ctrl+B`）全部经由网关执行
 - **Thought 折叠**：`+ Thought: 120ms`，`/expand` 展开全文，`/thinking off` 关闭
 - **复制**：按住 `Shift` 拖动选取
 

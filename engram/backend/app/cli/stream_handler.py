@@ -1,10 +1,12 @@
 """stream_handler — StreamEvent → rich 渲染。
 
-消费 EngramStreamClient 产出的 StreamEvent，用 rich Console 实时渲染：
+消费由 Gateway SSE 经 ``AsyncGatewayClient`` / ``GatewayClient`` 映射产出的
+``StreamEvent``（参见 ``app/schemas/stream_events.py``），用 rich Console 实时渲染：
 - thinking：暗灰色逐 token（style="dim"）
 - answer：正常色逐 token，done 后 Markdown 整体渲染
 - tool_start：Spinner + 工具名 + 参数摘要
 - tool_end：停 Spinner，折叠摘要 ✓ tool → N results
+- steer_injected / sandbox_update：运行中引导与沙箱状态提示
 - error：红色
 - done：换行 + 分隔线
 """

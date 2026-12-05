@@ -4,7 +4,7 @@
 
 # Engram
 
-一个记得住你的研究助手。它直接跑在你的终端里（TUI）：提一个问题，深度研究答案，可生成报告；隔天再回来，它还记得你们在聊什么，服务重启过、快缓存清空过，都没关系。可选网关提供数据源展示。
+一个记得住你的研究助手。它直接跑在你的终端里（TUI/CLI）：提一个问题，深度研究答案，可生成报告；隔天再回来，它还记得你们在聊什么，服务重启过、快缓存清空过，都没关系。所有客户端均通过统一的 Gateway-First FastAPI 执行面运行，内置 Bearer 鉴权与本地无感生命周期托管。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-7c6ff0?style=for-the-badge)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-45c4b8?style=for-the-badge)](https://www.python.org/)
@@ -25,8 +25,8 @@
 - **实时对话** —— 推理和搜索的过程、答案文本，边发生边显示，不用对着加载图标干等
 - **研究模式** —— 一个问题变成一份流式报告，随时回来翻看
 - **长期记忆** —— 会话经得起重启；快缓存清空了也不丢东西
-- **就在终端里** —— 自带全屏 TUI 和 CLI（`engram`）
-- **可选只读 API** —— 小型 FastAPI 网关为 TUI 面板提供数据（Swagger 见 `/docs`）
+- **就在终端里** —— 自带全屏 TUI（`engram`）、滚动 CLI（`engram cli`）与脚本模式（`engram run`）
+- **Gateway-First 统一执行面** —— FastAPI 网关统一承载执行、SSE 断线续传（`Last-Event-ID`）、会话、记忆、MCP 与 Skill（Swagger 见 `/docs`）
 
 ## Demo
 
@@ -48,9 +48,14 @@ engram doctor
 engram
 ```
 
-首次启动会问 API key（或先运行 `engram init`）。就这么多——TUI 自包含：
-对话、记忆、Skill 全在进程内跑，不需要任何后端或 Docker。`engram doctor`
-可做可选体检（能力矩阵 + 连通性）。
+首次本地启动会引导填写 API key（或先运行 `engram init`）。`engram`（TUI）、`engram cli` 与 `engram run` 全部经由 FastAPI 网关执行：本地模式下 `GatewaySupervisor` 会自动拉起并托管本机回环网关（`127.0.0.1:8000`），用户完全无感，并自动生成 256-bit Bearer Token。`engram doctor` 可做可选体检（能力矩阵 + 连通性）。
+
+连接远端或容器化网关（远端模式无需本地 `.env`）：
+
+```bash
+export ENGRAM_GATEWAY_AUTH_TOKEN=your-secret-token
+engram --gateway-url http://127.0.0.1:8000
+```
 
 驾驶舱里：
 
@@ -62,31 +67,38 @@ engram
 | `Ctrl+U` | Inspector（模型/模式/能力 + 运行环境） |
 | `Esc` | 关闭任何弹层 |
 
-## 网关（只读 API）
+## 网关（统一执行面）
 
-网关是可选的 FastAPI 服务：为 TUI 面板（会话 / 记忆 / 运行历史）提供数据，
-可以选一种启动方式：
+TUI、CLI 与单次研究均经由 FastAPI 网关（`engram/backend/app/gateway/`）执行，提供执行与控制端点（`/sessions/{id}/chat`、`/research`、`/cancel`、`/steer`、`/report`、`/messages`、支持 `Last-Event-ID` 断线续传的 SSE `/runs/{run_id}/stream`）、会话与状态（`/status`、`/capabilities`）、`/mcp/servers`、`/skills` 与 `/memory`（支持 `DELETE /memory/traces` 热冷层一致硬删除）。
 
-### 本地启动后端（venv）
+**安全边界：** 非回环监听地址与容器环境遵循 **Fail-closed** 策略——除 `GET /health` 外所有端点均强制校验 `Authorization: Bearer <token>`（未设或 mismatch 一律返回 `401`）。
 
-跑在你的 Python 环境里。默认 Markdown 单层记忆；要分层可配 Redis/PG
-（TUI 里 `/guide` 有引导步骤）。`.env` 配置改动则需重启网关进程。
+### 本地后端（自动托管或手动启动）
+
+日常直接运行 `engram` / `engram cli` / `engram run` 即可，由 `GatewaySupervisor` 自动托管回环网关。如需独立手动启动网关（Swagger 见 `/docs`）：
 
 ```bash
 python -m engram.backend.app.gateway --port 8000
 ```
 
-默认 `http://127.0.0.1:8000`；
-Swagger 见 `/docs`。
+默认 Markdown 单层记忆；要分层可配 Redis/PG（TUI 里 `/guide` 有引导步骤）。`.env` 配置改动则需重启网关进程。
 
-### docker 启动后端
+### Docker 启动后端
+
+容器默认监听 `0.0.0.0:8000`（Fail-closed 鉴权），启动前需设置 `ENGRAM_GATEWAY_AUTH_TOKEN`：
 
 ```bash
+export ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token
 docker compose up -d
 ```
 
-记忆分层（Redis 热层 / Postgres 冷层）由 compose 注入，`.env` 无需配 DSN。
-如有配置改动，需重建容器
+宿主机 TUI/CLI 连接容器网关：
+
+```bash
+engram --gateway-url http://127.0.0.1:8000
+```
+
+记忆分层（Redis 热层 / Postgres 冷层）由 compose 注入，`.env` 无需配 DSN。如有配置改动，需重建容器：
 
 ```bash
 docker compose up -d --build
@@ -94,10 +106,11 @@ docker compose up -d --build
 
 分层 DSN 永远 compose 优先于 `.env`。
 
-## 已知限制
+## 安全边界与已知限制
 
-- 内置 `web_search`（DuckDuckGo）需要出网访问 DuckDuckGo；受限网络下返回空结果。研究链路不依赖它——使用本地沙箱与预置记忆。
-- Docker sandbox 为可选项；未安装 `agent-sandbox` 时网关使用 `LocalSandboxProvider`。
+- **Local 沙箱安全策略：** `LocalSandboxProvider` 默认启用 `LocalSecurityGuard`（Fail-closed 命令白名单与工作区路径限制，拦截任意解释器、变量展开与越权路径）。需要完整任意 shell 隔离执行时建议使用 `DockerSandboxProvider`。
+- **MCP 凭据脱敏：** MCP 配置落盘（`.engram/mcp_servers.yaml`）、日志与回传 LLM 的报错均自动脱敏密钥字段。
+- **内置联网搜索：** `web_search`（DuckDuckGo）需要出网访问 DuckDuckGo；受限网络下返回空结果。研究链路可依靠沙箱工具与预置记忆运行。
 
 ## 许可证
 

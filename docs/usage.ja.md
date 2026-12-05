@@ -45,8 +45,8 @@
 ### 1. クローン
 
 ```bash
-git clone <repo-url>
-cd Engram
+git clone https://github.com/Jeson-Chan/Engram-Agent.git
+cd Engram-Agent
 ```
 
 ### 2. 仮想環境
@@ -145,6 +145,15 @@ Server は `.engram/mcp_servers.yaml` で宣言します（[MCPツール設定](
 
 ## 起動モード
 
+すべての起動モード（`engram`・`engram cli`・`engram run`）は **Gateway-First** 統一実行基盤（`engram/backend/app/gateway/`）経由で動作します：
+- **ローカルモード**（ループバック URL、デフォルト `http://127.0.0.1:8000`）：`GatewaySupervisor` がローカルゲートウェイと 256-bit Bearer トークン（`.engram/gateway.runtime.json`）を自動起動・ヘルスチェック・管理し、全クライアント終了時に停止します。
+- **リモート / コンテナモード**（`--gateway-url <url>` または `ENGRAM_GATEWAY_URL`）：`ENGRAM_GATEWAY_AUTH_TOKEN`（`Authorization: Bearer <token>`）で直接接続し、ローカル `.env` や初回ウィザードは不要です。非ループバックおよびコンテナ環境では **Fail-closed** 認証が強制され、トークン未設定または不一致の場合は `GET /health` 以外すべて `401` を返します。
+
+主なゲートウェイエンドポイント：
+- 実行・SSE：`POST /sessions/{id}/chat`・`/research`・`/cancel`・`/steer`・`/report`、`GET /sessions/{id}/messages`、`GET /runs/{run_id}/report`、`GET /runs/{run_id}/stream`（`Last-Event-ID` 再開対応）
+- セッション・ステータス：`/sessions`・`/sessions/{id}/runs`・`/runs/{run_id}/events`・`/status`・`/capabilities`・`/health`
+- MCP・Skill・記憶：`/mcp/servers`（`GET`/`POST`）・`DELETE /mcp/servers/{name}`・`POST /mcp/reload`・`/skills`・`/skills/info`・`/skills/{name}/info`・`/skills/evolve`・`/memory/stats`・`/memory/traces`（`GET`/`DELETE`）
+
 ### 1. TUIフルスクリーン（デフォルト）
 
 ```bash
@@ -172,6 +181,7 @@ engram run "2026年のAIエージェントフレームワーク動向を分析"
 engram run "質問" --thread-id my-thread --run-id my-run
 engram run "簡単な質問" --no-expert
 engram run "質問" --no-artifact
+engram run "質問" --gateway-url http://127.0.0.1:8000
 ```
 
 ---
@@ -325,9 +335,11 @@ ENGRAM_MEMORY_USE=default
 ### 仕組み
 
 1. **リコール（L4）** — 各 `before_model` で、MemoryMiddleware が BM25 で関連記憶を検索し、per-call HumanMessage として注入（プロンプトキャッシュを保護）。
-2. **統合（L5）** — Nターンごとに、MemoryConsolidationMiddleware が非ブロッキングでタスクを MemoryWorker（デーモンスレッド）に送信。ワーカーが LLM でエピソード記憶を抽出 → encode → 候補 ≥ N → LLM で統合 → consolidate。
+2. **統合（L5）** — Nターンごとに、MemoryConsolidationMiddleware が非ブロッキングで統合キューにタスクを送信：
+   - **Redis（`ENGRAM_REDIS_URL`）設定時**：Redis Stream コンシューマーグループ（`consolidation_worker`）へ発行し、クラッシュ再起動後の自動回収（`reclaim_pending`）と最大リトライ超過時のデッドレター監査に対応します。
+   - **Redis 未設定時（プロセス内 `MemoryWorker`）**：正常終了時は `shutdown(timeout=...)` で排出し、異常終了時はメモリ内未処理タスクが失われます。耐障害性が必要な場合は `ENGRAM_REDIS_URL` を設定してください。
 3. **永続化** — 全トレースは `.engram/memory/traces.md` に保存。
-4. **忘却** — エビングハウス式を取得時に遅延計算（バックグラウンドタスクなし）。忘却トレースは `metadata.forgotten=True` でマーク、retriever がフィルタ（削除なし）。
+4. **忘却・整合削除** — エビングハウス式を取得時に遅延計算（忘却トレースは `metadata.forgotten=True` でマークし retriever が除外）。`DELETE /memory/traces`（`trace_id`、`user_id`+`thread_id`、または `user_id`、`preview=true` 対応）によりホット（Redis）・コールド（Postgres）・Markdown 層を一貫して削除できます。
 
 ---
 
@@ -373,6 +385,8 @@ Pi CLI インストール: `npm install -g @earendil-works/pi-coding-agent --ign
 ## Sandbox
 
 ### Local Sandbox
+
+ホストプロセス実行ですが、`LocalSecurityGuard` による Fail-closed コマンド許可リストとワークスペースパス制限が適用され、任意インタプリタ・シェル変数展開・ディレクトリ脱出は遮断されます。完全な任意シェル実行の隔離には `DockerSandboxProvider` を使用してください（必要に応じて `ENGRAM_SANDBOX_ALLOW_HOST_BASH=false` でホスト bash を無効化できます）。
 
 ```env
 ENGRAM_SANDBOX_USE=engram.backend.agents.sandbox.local.local_sandbox_provider:LocalSandboxProvider
@@ -428,7 +442,7 @@ core_tools:
   - browse_page
 ```
 
-変更後`/mcp reload`でリロード。
+変更後 `/mcp reload` でゲートウェイ（`/mcp/servers`・`/mcp/reload`）経由でリロードします。`CredentialSanitizer` が `.engram/mcp_servers.yaml` 保存時・ログ出力・LLM へのエラー返却前に機密認証情報を自動マスキングします。
 
 ---
 
@@ -475,14 +489,20 @@ Engram は Dockerfile + docker-compose でワンコマンドデプロイに対�
 ```bash
 # 1. 設定コピー
 cp .env.example .env
-# .env 編集 — DEEPSEEK_API_KEY=sk-xxx を入力
+# .env 編集 — DEEPSEEK_API_KEY=sk-xxx と ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token を入力
 
-# 2. ビルド + 実行（TUI 対話）
-docker compose run --rm engram
+# 2. Gateway + Postgres + Redis + 統合ワーカーを起動
+docker compose up -d
 
-# 3. または単発リサーチ
-docker compose run --rm engram run "AIエージェントトレンド 2026"
+# 3. ホストの TUI/CLI から接続（ENGRAM_GATEWAY_AUTH_TOKEN による Bearer 認証）
+engram --gateway-url http://127.0.0.1:8000
+
+# 4. またはコンテナ内の対話型 agent を直接起動
+docker compose run --rm agent
+docker compose run --rm agent run "AIエージェントトレンド 2026"
 ```
+
+> 注意：`gateway` コンテナは Fail-closed 認証で `0.0.0.0:8000` を待受けるため、`ENGRAM_GATEWAY_AUTH_TOKEN` が未設定の場合 `GET /health` 以外はすべて `401` を返します。
 
 ### イメージ内容
 
@@ -645,6 +665,7 @@ ENGRAM_SANDBOX_WSL_DISTRO=Ubuntu
 
 - **ウェルカム画面**：中央ロゴ + 入力ボックス、最初の入力で会話画面に切替
 - **会話画面**：左側会話エリア + 下部入力ボックス + ステータスバー、ワイド画面では右側情報パネル
+- **Gateway-First 操作**：会話ストリーム・実行中の steer 注入（`/sessions/{id}/steer`）・`Esc` によるキャンセル（`/sessions/{id}/cancel`）・MCP パネルおよびコックピットショートカット（`Ctrl+K` / `Ctrl+O` / `Ctrl+G` / `Ctrl+U` / `Ctrl+N` / `Ctrl+B`）はすべてゲートウェイ経由で実行
 - **Thought折りたたみ**：`+ Thought: 120ms`、`/expand`で全文展開、`/thinking off`で非表示
 - **コピー**：`Shift`を押しながらドラッグで選択
 
