@@ -183,6 +183,28 @@ try {
     const steerJson = await okSteer.json();
     assert(steerJson.queued === true, `expected steer queued=true, got ${JSON.stringify(steerJson)}`);
 
+    // Report endpoint: unauth -> 401, missing session -> 404, valid session -> 200
+    const uRep = await fetch(`${config.gatewayUrl}/sessions/${sessionId}/report`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert(uRep.status === 401, `expected unauth /report -> 401, got ${uRep.status}`);
+    const rep404 = await fetch(`${config.gatewayUrl}/sessions/no-such-session/report`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({}),
+    });
+    assert(rep404.status === 404, `expected missing session /report -> 404, got ${rep404.status}`);
+    const repOk = await fetch(`${config.gatewayUrl}/sessions/${sessionId}/report`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ topic: 'smoke report' }),
+    });
+    assert(repOk.status === 200, `expected valid /report -> 200, got ${repOk.status}`);
+    const repJson = await repOk.json();
+    assert(typeof repJson.final_report === 'string', `missing final_report in ${JSON.stringify(repJson)}`);
+
     // MCP & Skills read endpoints return 200 without leaking gateway token
     const mcpRes = await fetch(`${config.gatewayUrl}/mcp/servers`, { headers: authHeaders });
     assert(mcpRes.status === 200, `expected /mcp/servers -> 200, got ${mcpRes.status}`);
