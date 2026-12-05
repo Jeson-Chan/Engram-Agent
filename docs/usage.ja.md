@@ -137,7 +137,7 @@ ENGRAM_SANDBOX_USE=engram.backend.agents.sandbox.docker.docker_sandbox_provider:
 ENGRAM_MCP_ENABLED=true
 ```
 
-Server は `.engram/mcp_servers.yaml` で宣言します（[MCPツール設定](#mcpツール設定)参照）。
+Server は `.engram/mcp_servers.yaml` で宣言します（[MCPツール](#mcpツール)参照）。
 スイッチがオンでファイルが無い場合、`engram doctor` は MCP を `broken` と表示し
 不足パスを示します。
 
@@ -147,7 +147,7 @@ Server は `.engram/mcp_servers.yaml` で宣言します（[MCPツール設定](
 
 すべての起動モード（`engram`・`engram cli`・`engram run`）は **Gateway-First** 統一実行基盤（`engram/backend/app/gateway/`）経由で動作します：
 - **ローカルモード**（ループバック URL、デフォルト `http://127.0.0.1:8000`）：`GatewaySupervisor` がローカルゲートウェイと 256-bit Bearer トークン（`.engram/gateway.runtime.json`）を自動起動・ヘルスチェック・管理し、全クライアント終了時に停止します。
-- **リモート / コンテナモード**（`--gateway-url <url>` または `ENGRAM_GATEWAY_URL`）：`ENGRAM_GATEWAY_AUTH_TOKEN`（`Authorization: Bearer <token>`）で直接接続し、ローカル `.env` や初回ウィザードは不要です。非ループバックおよびコンテナ環境では **Fail-closed** 認証が強制され、トークン未設定または不一致の場合は `GET /health` 以外すべて `401` を返します。
+- **リモートモード**（`--gateway-url <url>` または `ENGRAM_GATEWAY_URL` に非ループバック先、例：`https://gateway.example.com:8000` やコンテナ内 `http://gateway:8000` を指定）：`ENGRAM_GATEWAY_AUTH_TOKEN`（`Authorization: Bearer <token>`）で直接接続し、ローカル `.env` や初回ウィザードは不要です（ホストから `127.0.0.1:8000` にマップしたコンテナゲートウェイへ接続する場合はループバック扱いとして外部ゲートウェイを再利用します）。非ループバックおよびコンテナ環境では **Fail-closed** 認証が強制され、トークン未設定または不一致の場合は `GET /health` 以外すべて `401` を返します。
 
 主なゲートウェイエンドポイント：
 - 実行・SSE：`POST /sessions/{id}/chat`・`/research`・`/cancel`・`/steer`・`/report`、`GET /sessions/{id}/messages`、`GET /runs/{run_id}/report`、`GET /runs/{run_id}/stream`（`Last-Event-ID` 再開対応）
@@ -336,7 +336,7 @@ ENGRAM_MEMORY_USE=default
 
 1. **リコール（L4）** — 各 `before_model` で、MemoryMiddleware が BM25 で関連記憶を検索し、per-call HumanMessage として注入（プロンプトキャッシュを保護）。
 2. **統合（L5）** — Nターンごとに、MemoryConsolidationMiddleware が非ブロッキングで統合キューにタスクを送信：
-   - **Redis（`ENGRAM_REDIS_URL`）設定時**：Redis Stream コンシューマーグループ（`consolidation_worker`）へ発行し、クラッシュ再起動後の自動回収（`reclaim_pending`）と最大リトライ超過時のデッドレター監査に対応します。
+   - **Redis（`ENGRAM_REDIS_URL`）設定時**：Redis Stream コンシューマーグループ（`consolidators`、`consolidation_worker` が消費）へ発行し、クラッシュ再起動後の自動回収（`reclaim_pending`）と最大リトライ超過時のデッドレター監査に対応します。
    - **Redis 未設定時（プロセス内 `MemoryWorker`）**：正常終了時は `shutdown(timeout=...)` で排出し、異常終了時はメモリ内未処理タスクが失われます。耐障害性が必要な場合は `ENGRAM_REDIS_URL` を設定してください。
 3. **永続化** — 全トレースは `.engram/memory/traces.md` に保存。
 4. **忘却・整合削除** — エビングハウス式を取得時に遅延計算（忘却トレースは `metadata.forgotten=True` でマークし retriever が除外）。`DELETE /memory/traces`（`trace_id`、`user_id`+`thread_id`、または `user_id`、`preview=true` 対応）によりホット（Redis）・コールド（Postgres）・Markdown 層を一貫して削除できます。
@@ -665,7 +665,7 @@ ENGRAM_SANDBOX_WSL_DISTRO=Ubuntu
 
 - **ウェルカム画面**：中央ロゴ + 入力ボックス、最初の入力で会話画面に切替
 - **会話画面**：左側会話エリア + 下部入力ボックス + ステータスバー、ワイド画面では右側情報パネル
-- **Gateway-First 操作**：会話ストリーム・実行中の steer 注入（`/sessions/{id}/steer`）・`Esc` によるキャンセル（`/sessions/{id}/cancel`）・MCP パネルおよびコックピットショートカット（`Ctrl+K` / `Ctrl+O` / `Ctrl+G` / `Ctrl+U` / `Ctrl+N` / `Ctrl+B`）はすべてゲートウェイ経由で実行
+- **Gateway-First 操作**：会話ストリーム・実行中の steer 注入（`/sessions/{id}/steer`）・`Esc` によるキャンセル（`/sessions/{id}/cancel`）・MCP パネルおよびコックピットショートカット（`Ctrl+K` / `Ctrl+O` / `Ctrl+G` / `Ctrl+U` / `Ctrl+N`）はすべてゲートウェイ経由で実行されます（`Ctrl+B` 設定画面と `/guide` はホスト側のローカル `.env` 専用で、リモートゲートウェイには書き込みません）
 - **Thought折りたたみ**：`+ Thought: 120ms`、`/expand`で全文展開、`/thinking off`で非表示
 - **コピー**：`Shift`を押しながらドラッグで選択
 

@@ -50,11 +50,11 @@ engram
 
 ローカルの初回起動時に API キーを尋ねます（先に `engram init` でも可）。`engram`（TUI）・`engram cli`・`engram run` はすべて FastAPI ゲートウェイ経由で実行されます。ローカルモードでは `GatewaySupervisor` がループバックゲートウェイ（`127.0.0.1:8000`）と 256-bit Bearer トークンを自動管理します。`engram doctor` で任意ヘルスチェック（能力マトリクス + 接続性）を実行できます。
 
-リモートまたはコンテナゲートウェイへ接続する場合（ローカル `.env` 不要）：
+リモートゲートウェイへ接続する場合（非ループバック URL、ローカル `.env` 不要）：
 
 ```bash
 export ENGRAM_GATEWAY_AUTH_TOKEN=your-secret-token
-engram --gateway-url http://127.0.0.1:8000
+engram --gateway-url https://gateway.example.com:8000
 ```
 
 コックピット内：

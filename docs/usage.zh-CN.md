@@ -144,7 +144,7 @@ Server 声明在 `.engram/mcp_servers.yaml`（见 [MCP 工具配置](#mcp-工具
 
 所有启动模式（`engram`、`engram cli`、`engram run`）均通过 **Gateway-First** 统一执行面（`engram/backend/app/gateway/`）运行：
 - **本地模式**（回环地址，默认 `http://127.0.0.1:8000`）：`GatewaySupervisor` 自动拉起、健康探测并托管本地网关与 256-bit Bearer Token（`.engram/gateway.runtime.json`），所有客户端退出后自动回收。
-- **远端 / 容器模式**（通过 `--gateway-url <url>` 或 `ENGRAM_GATEWAY_URL` 指向非回环/容器网关）：配合 `ENGRAM_GATEWAY_AUTH_TOKEN`（`Authorization: Bearer <token>`）直连网关，无需本地 `.env` 也不会触发首启向导。非回环与容器网关默认遵循 **Fail-closed** 鉴权策略（未配置或 Token 不匹配时，除 `GET /health` 外均返回 `401`）。
+- **远端模式**（通过 `--gateway-url <url>` 或 `ENGRAM_GATEWAY_URL` 指向非回环地址，如 `https://gateway.example.com:8000` 或容器内 `http://gateway:8000`）：配合 `ENGRAM_GATEWAY_AUTH_TOKEN`（`Authorization: Bearer <token>`）直连网关，跳过本地 `.env` 与首启向导。（若从宿主机连接映射在本机 `127.0.0.1:8000` 的容器网关，仍按回环地址复用该外部网关并携带 `ENGRAM_GATEWAY_AUTH_TOKEN`。）非回环与容器网关默认遵循 **Fail-closed** 鉴权策略（未配置或 Token 不匹配时，除 `GET /health` 外均返回 `401`）。
 
 核心网关端点：
 - 执行与 SSE 流：`POST /sessions/{id}/chat`、`/research`、`/cancel`、`/steer`、`/report`、`GET /sessions/{id}/messages`、`GET /runs/{run_id}/report`、`GET /runs/{run_id}/stream`（支持 `Last-Event-ID` 断线续传）
@@ -334,7 +334,7 @@ ENGRAM_MEMORY_USE=default
 
 1. **召回（L4）** — 每次 `before_model`，MemoryMiddleware 通过 BM25 检索相关记忆，注入为 per-call HumanMessage（保护 prompt caching）。
 2. **沉淀（L5）** — 每 N 轮，MemoryConsolidationMiddleware 非阻塞提交任务至巩固队列：
-   - **配置 Redis（`ENGRAM_REDIS_URL`）时**：任务写入 Redis Stream 消费组（`consolidation_worker`），消费者异常崩溃重启后自动认领未 ACK 任务（`reclaim_pending`），超最大重试上限后写入死信审计流并 ACK。
+   - **配置 Redis（`ENGRAM_REDIS_URL`）时**：任务写入 Redis Stream 消费组（`consolidators`，由 `consolidation_worker` 消费），消费者异常崩溃重启后自动认领未 ACK 任务（`reclaim_pending`），超最大重试上限后写入死信审计流并 ACK。
    - **未配置 Redis（进程内 `MemoryWorker` 内存队列）时**：正常退出时通过 `shutdown(timeout=...)` 排空队列中既有任务；**若进程发生非正常崩溃，内存队列中尚未消费的巩固任务会丢失**（明确数据丢失窗口承诺）。需要崩溃恢复保证时请配置 `ENGRAM_REDIS_URL`。
 3. **持久化** — 所有 trace 存储在 `.engram/memory/traces.md`（YAML frontmatter + 正文）。
 4. **衰减与一致删除** — 艾宾浩斯公式在检索时懒计算（无后台任务）；遗忘的 trace 标记 `metadata.forgotten=True` 并由 retriever 过滤。通过 `DELETE /memory/traces`（按 `trace_id`、`user_id`+`thread_id` 或 `user_id`，支持 `preview=true` 预检）可对热层（Redis）、冷层（Postgres）与 Markdown 真值源执行一致硬删除。
@@ -691,7 +691,7 @@ ENGRAM_SANDBOX_WSL_DISTRO=Ubuntu
 
 - **欢迎页**：居中 Logo + 输入框，首次输入后切换到对话页
 - **对话页**：左侧对话区 + 底部输入框 + 状态行，宽屏显示右侧信息面板
-- **Gateway-First 交互**：对话流、运行中 steer 注入（`/sessions/{id}/steer`）、`Esc` 中断取消（`/sessions/{id}/cancel`）、MCP 管理与驾驶舱面板（`Ctrl+K` / `Ctrl+O` / `Ctrl+G` / `Ctrl+U` / `Ctrl+N` / `Ctrl+B`）全部经由网关执行
+- **Gateway-First 交互**：对话流、运行中 steer 注入（`/sessions/{id}/steer`）、`Esc` 中断取消（`/sessions/{id}/cancel`）、MCP 面板与驾驶舱面板（`Ctrl+K` / `Ctrl+O` / `Ctrl+G` / `Ctrl+U` / `Ctrl+N`）全部经由网关执行；`Ctrl+B` 设置面板与 `/guide` 明确限定为宿主机本地 `.env` 工具，不向远端网关写入配置
 - **Thought 折叠**：`+ Thought: 120ms`，`/expand` 展开全文，`/thinking off` 关闭
 - **复制**：按住 `Shift` 拖动选取
 

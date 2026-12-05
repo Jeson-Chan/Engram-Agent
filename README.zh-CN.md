@@ -50,11 +50,11 @@ engram
 
 首次本地启动会引导填写 API key（或先运行 `engram init`）。`engram`（TUI）、`engram cli` 与 `engram run` 全部经由 FastAPI 网关执行：本地模式下 `GatewaySupervisor` 会自动拉起并托管本机回环网关（`127.0.0.1:8000`），用户完全无感，并自动生成 256-bit Bearer Token。`engram doctor` 可做可选体检（能力矩阵 + 连通性）。
 
-连接远端或容器化网关（远端模式无需本地 `.env`）：
+连接远端网关（非回环地址，无需本地 `.env`）：
 
 ```bash
 export ENGRAM_GATEWAY_AUTH_TOKEN=your-secret-token
-engram --gateway-url http://127.0.0.1:8000
+engram --gateway-url https://gateway.example.com:8000
 ```
 
 驾驶舱里：

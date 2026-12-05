@@ -50,11 +50,11 @@ engram
 
 The first local launch asks for an API key (or run `engram init`). `engram` (TUI), `engram cli`, and `engram run` all execute via the FastAPI gateway: in local mode `GatewaySupervisor` transparently starts and manages a loopback gateway (`127.0.0.1:8000`) with an auto-generated 256-bit Bearer token. `engram doctor` gives an optional health check (capability matrix + connectivity).
 
-To connect to a remote or containerized gateway (no local `.env` required):
+To connect to a remote gateway (non-loopback URL; no local `.env` required):
 
 ```bash
 export ENGRAM_GATEWAY_AUTH_TOKEN=your-secret-token
-engram --gateway-url http://127.0.0.1:8000
+engram --gateway-url https://gateway.example.com:8000
 ```
 
 Inside the cockpit:

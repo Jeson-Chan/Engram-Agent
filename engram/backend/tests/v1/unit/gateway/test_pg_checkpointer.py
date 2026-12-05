@@ -227,3 +227,23 @@ def test_event_loop_win32_proactor_fails_fast() -> None:
     with pytest.raises(EntryIncompatibleLoopError, match="SelectorEventLoop"):
         entry_assert(loop=fake_proactor, platform="win32")
 
+
+def test_event_loop_no_loop_in_worker_thread_returns_safely() -> None:
+    """Python 3.12+ 非主线程无事件循环时 assert_loop_compatible_for_pg 不抛 RuntimeError。"""
+    import threading
+
+    from engram.backend.agents.runtime.event_loop import assert_loop_compatible_for_pg
+
+    errors: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            assert_loop_compatible_for_pg(platform="win32")
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=_worker)
+    thread.start()
+    thread.join(timeout=5)
+    assert not errors
+

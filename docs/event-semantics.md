@@ -23,6 +23,7 @@ data: {"seq": 7, "run_id": "run_abc123", "type": "answer", "content": "...", "to
 
 | type | 语义 | 关键字段 | 出现于 |
 |---|---|---|---|
+| `run_started` | run 启动元信息（`seq=1`） | `session_id`、`thread_id`、`events_path`、`expert_mode`、`provider`、`model` | chat/research 首帧 |
 | `thinking` | 推理 token 增量（reasoning delta） | `content` | chat/research（即对话流） |
 | `answer` | 回答 token 增量，界面按 delta 追加渲染 | `content`、`msg_id` | chat/research（即对话流） |
 | `tool_start` | 工具调用开始 | `tool_name`、`tool_args` | chat/research（即对话流） |
@@ -31,13 +32,13 @@ data: {"seq": 7, "run_id": "run_abc123", "type": "answer", "content": "...", "to
 | `budget_update` | 上下文预算快照 | `budget: {total, fraction, window}` | chat/research（即对话流） |
 | `sandbox_update` | 沙箱活动（文件/bash） | `content` | 有沙箱工具时 |
 | `steer_injected` | 运行中通过 `POST /sessions/{id}/steer` 注入的引导指令已生效 | `content` | 触发运行中 steer 时 |
-| `error` | 流内错误（脱敏异常类型/原因） | `content` | chat/research（即对话流） |
+| `error` | 流内错误或顶层未捕获异常终态（脱敏异常类型/原因） | `content` 或 `error`（客户端统一归一化到 `content`） | chat/research（即对话流） |
 | `cancelled` | run 已被用户/网关取消并锁定不可逆终态（`POST /sessions/{id}/cancel`） | `reason`（可选） | run 被取消终止时 |
-| `done` | 流正常终止标志；客户端不得仅凭连接关闭判定完成 | `content: ""` | 正常或 `error` 收尾的最后一帧 |
+| `done` | 流正常终止标志；客户端不得仅凭连接关闭判定完成 | `content`（正常网关终态可含 `final_report`、`events_path`、`report_path`；契约基础帧为 `""`） | 正常收尾的最后一帧 |
 | `buffer_truncated` | 控制帧：续传位点早于缓冲下界，要求回查快照 | `min_available_seq`、`action: "reload_from_snapshot"` | `Last-Event-ID` / `after_seq` 缺口超限 |
 
 终态语义：
-- 正常完成以 `done` 收尾；流内异常先发 `error` 再发 `done`；用户或客户端中断取消时通过 per-run 终态原子锁锁定 `cancelled` 并发出 `cancelled` 终态事件（先入终态者胜出，不被后续收尾覆写）。
+- 正常完成以 `done` 收尾；流内非致命异常事件（由流层产出）先发 `error` 再发 `done`，而网关顶层未捕获异常直接以终态 `error` 帧（携带 `error` 字段并由 `AsyncGatewayClient` 归一化为 `content`）关闭流、不再追加 `done`；用户或客户端中断取消时通过 per-run 终态原子锁锁定 `cancelled` 并发出 `cancelled` 终态事件（先入终态者胜出，不被后续收尾覆写）。
 - 客户端不得以底层 TCP/HTTP 连接关闭判定运行完成；必须显式收到 `done`、`error` 或 `cancelled` 终态事件。
 
 ## 3. 断线续传与降级回查（Gateway-First）
@@ -48,7 +49,7 @@ Gateway 为每个活跃及近期完成的 run 维护内存环形事件缓冲（`
 - 当 `after_seq >= min_available_seq - 1` 时，网关先顺序补发缓冲中 `seq > after_seq` 的事件（at-least-once，客户端按 `seq` 幂等去重），再无缝衔接实时流直至终态。
 - 当请求位点早于缓冲区已被裁剪的下界（`after_seq < min_available_seq - 1`），或网关重启导致内存缓冲丢失时：
   - 网关首帧发送控制帧 `event: buffer_truncated`（携带 `run_id`、`requested_after_seq`、`min_available_seq`、`action: "reload_from_snapshot"`）；
-  - 客户端收到 `buffer_truncated` 后不得静默拼接或盲目按旧游标继续续传，必须回查持久层快照（`GET /sessions/{session_id}`、`GET /sessions/{session_id}/messages`、`GET /runs/{run_id}`）重建一致视图并明确提示用户；
+  - 客户端收到 `buffer_truncated` 后不得静默拼接或盲目按旧游标继续续传，必须回查持久层快照（`GET /sessions/{session_id}`、`GET /sessions/{session_id}/messages`、`GET /sessions/{session_id}/runs`、`GET /runs/{run_id}/events` 或 `GET /runs/{run_id}/report`）重建一致视图并明确提示用户；
   - 历史/外部 SSE 规范中的 `X-Engram-Events-Dropped: true` 与 `error`（`content: "resume gap exceeded buffer capacity"`）语义在 Gateway-First 协议中统一由上述 `buffer_truncated` + `reload_from_snapshot` 机制承载。
 
 ## 4. 示例帧（机器可读）

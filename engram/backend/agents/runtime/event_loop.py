@@ -54,7 +54,13 @@ def assert_loop_compatible_for_pg(
             loop = asyncio.get_running_loop()
         except RuntimeError:
             policy = asyncio.get_event_loop_policy()
-            loop = policy.get_event_loop() if hasattr(policy, "get_event_loop") else None
+            if hasattr(policy, "get_event_loop"):
+                try:
+                    loop = policy.get_event_loop()
+                except RuntimeError:
+                    loop = None
+            else:
+                loop = None
     if loop is None:
         return
     plat = platform if platform is not None else sys.platform

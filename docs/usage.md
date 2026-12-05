@@ -147,7 +147,7 @@ on but the file is absent.
 
 All launch modes (`engram`, `engram cli`, `engram run`) use the **Gateway-First** execution surface (`engram/backend/app/gateway/`):
 - **Local mode** (loopback URL, default `http://127.0.0.1:8000`): `GatewaySupervisor` transparently starts, health-checks, and manages a loopback gateway with an auto-generated 256-bit Bearer token (`.engram/gateway.runtime.json`), shutting it down when all clients exit.
-- **Remote / Container mode** (`--gateway-url <url>` or `ENGRAM_GATEWAY_URL` pointing to a non-loopback or containerized gateway): connects directly with `ENGRAM_GATEWAY_AUTH_TOKEN` (`Authorization: Bearer <token>`), without requiring a local `.env` or triggering the first-run wizard. Non-loopback and container gateways enforce **fail-closed** auth (returning `401` on all endpoints except `GET /health` when the token is missing or invalid).
+- **Remote mode** (`--gateway-url <url>` or `ENGRAM_GATEWAY_URL` pointing to a non-loopback host, e.g. `https://gateway.example.com:8000` or in-container `http://gateway:8000`): connects directly with `ENGRAM_GATEWAY_AUTH_TOKEN` (`Authorization: Bearer <token>`), skipping local `.env` and the first-run wizard. (When connecting from the host to a local container mapped on `127.0.0.1:8000`, the loopback URL still reuses the running container gateway with `ENGRAM_GATEWAY_AUTH_TOKEN`.) Non-loopback and container gateways enforce **fail-closed** auth (returning `401` on all endpoints except `GET /health` when the token is missing or invalid).
 
 Core gateway endpoints:
 - Execution & SSE: `POST /sessions/{id}/chat`, `/research`, `/cancel`, `/steer`, `/report`, `GET /sessions/{id}/messages`, `GET /runs/{run_id}/report`, `GET /runs/{run_id}/stream` (SSE with `Last-Event-ID` resume)
@@ -397,7 +397,7 @@ ENGRAM_MEMORY_USE=default
 
 1. **Recall (L4)** — Every `before_model`, `MemoryMiddleware` retrieves relevant memories via BM25, injects them as a per-call `HumanMessage` (protects prompt caching), and writes `recalled_memories` index to state.
 2. **Consolidation (L5)** — Every N turns, `MemoryConsolidationMiddleware` non-blocking submits a task to the consolidation queue:
-   - **With Redis (`ENGRAM_REDIS_URL` configured)**: tasks are published to a Redis Stream consumer group (`consolidation_worker`) with `XPENDING`/`XCLAIM` crash recovery (`reclaim_pending`) and dead-letter auditing (`{stream_key}:dlq`) after retry exhaustion.
+   - **With Redis (`ENGRAM_REDIS_URL` configured)**: tasks are published to a Redis Stream consumer group (`consolidators`, consumed by `consolidation_worker`) with `XPENDING`/`XCLAIM` crash recovery (`reclaim_pending`) and dead-letter auditing (`{stream_key}:dlq`) after retry exhaustion.
    - **Without Redis (in-process `MemoryWorker`)**: tasks run in an in-memory daemon thread queue. Graceful process exit drains queued tasks via `shutdown(timeout=...)`, **but an abnormal process crash loses unconsumed in-memory consolidation tasks**. Configure `ENGRAM_REDIS_URL` when crash-resilient consolidation is required.
 3. **Persistence** — All traces stored in `.engram/memory/traces.md` (YAML frontmatter + content, `<!-- trace: {id} -->` separators).
 4. **Decay & Deletion** — Ebbinghaus formula computed lazily at retrieve time (no background tasks). Forgotten traces are marked `metadata.forgotten=True` and filtered by retriever; explicit hard deletion via `DELETE /memory/traces` (`trace_id`, `user_id`+`thread_id`, or `user_id`, with `preview=true` dry-run) removes matching records consistently across hot (Redis), cold (Postgres), and Markdown layers.
@@ -668,8 +668,8 @@ docker compose run --rm agent cli
 # Single research
 docker compose run --rm agent run "your question"
 
-# Expert mode
-docker compose run --rm agent --expert
+# Expert mode (single research)
+docker compose run --rm agent run "your question" --expert
 
 # Rebuild after code changes
 docker compose up -d --build
