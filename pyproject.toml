@@ -140,3 +140,18 @@ source_modules = [
     "engram.backend.app.gateway.stream_knobs",
 ]
 forbidden_modules = ["redis", "psycopg", "psycopg_pool"]
+
+[[tool.importlinter.contracts]]
+name = "Gateway-first clients (TUI and CLI entrypoints) must not import bootstrap or stream_service"
+type = "forbidden"
+source_modules = [
+    "engram.backend.app.tui.app",
+    "engram.backend.app.tui.cockpit",
+    "engram.backend.app.tui.mcp_panel",
+    "engram.backend.app.cli.main",
+    "engram.backend.app.cli.commands",
+]
+forbidden_modules = [
+    "engram.backend.app.bootstrap",
+    "engram.backend.app.services.stream_service",
+]

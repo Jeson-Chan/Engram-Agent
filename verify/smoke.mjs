@@ -136,6 +136,11 @@ try {
   await step('status_and_memory', async () => {
     const statusRes = await fetch(`${config.gatewayUrl}/status`, { headers: authHeaders });
     assert(statusRes.status === 200, `expected /status 200, got ${statusRes.status}`);
+    const statusBody = await statusRes.json();
+    assert(typeof statusBody.context_window === 'number' && statusBody.context_window > 0, `invalid context_window in /status`);
+    assert(typeof statusBody.default_max_loop_steps === 'number' && statusBody.default_max_loop_steps > 0, `invalid default_max_loop_steps in /status`);
+    assert(typeof statusBody.mcp_tool_count === 'number', `missing mcp_tool_count in /status`);
+    assert(Array.isArray(statusBody.tools), `missing tools array in /status`);
 
     const memRes = await fetch(`${config.gatewayUrl}/memory/stats`, { headers: authHeaders });
     if (process.env.VERIFY_ENABLE_MEMORY === '1') {
@@ -145,7 +150,51 @@ try {
       const body = await memRes.json();
       assert(String(body.detail ?? '').includes('ENGRAM_MEMORY_USE'), `missing hint in ${JSON.stringify(body)}`);
     }
-    return { status_http: statusRes.status, memory_http: memRes.status };
+    return { status_http: statusRes.status, memory_http: memRes.status, context_window: statusBody.context_window };
+  });
+
+  await step('steer_and_mcp_skills', async () => {
+    // Auth boundary on new Phase 4 endpoints
+    const u1 = await fetch(`${config.gatewayUrl}/sessions/${sessionId}/steer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'unauth' }),
+    });
+    assert(u1.status === 401, `expected unauth /steer -> 401, got ${u1.status}`);
+    const u2 = await fetch(`${config.gatewayUrl}/mcp/servers`);
+    assert(u2.status === 401, `expected unauth /mcp/servers -> 401, got ${u2.status}`);
+    const u3 = await fetch(`${config.gatewayUrl}/skills`);
+    assert(u3.status === 401, `expected unauth /skills -> 401, got ${u3.status}`);
+
+    // Blank steer rejected (422); valid steer queued (200)
+    const blankSteer = await fetch(`${config.gatewayUrl}/sessions/${sessionId}/steer`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ message: '   ' }),
+    });
+    assert(blankSteer.status === 422, `expected blank /steer -> 422, got ${blankSteer.status}`);
+
+    const okSteer = await fetch(`${config.gatewayUrl}/sessions/${sessionId}/steer`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ message: 'smoke steer check' }),
+    });
+    assert(okSteer.status === 200, `expected valid /steer -> 200, got ${okSteer.status}`);
+    const steerJson = await okSteer.json();
+    assert(steerJson.queued === true, `expected steer queued=true, got ${JSON.stringify(steerJson)}`);
+
+    // MCP & Skills read endpoints return 200 without leaking gateway token
+    const mcpRes = await fetch(`${config.gatewayUrl}/mcp/servers`, { headers: authHeaders });
+    assert(mcpRes.status === 200, `expected /mcp/servers -> 200, got ${mcpRes.status}`);
+    const mcpText = await mcpRes.text();
+    assert(!mcpText.includes(config.gatewayToken), '/mcp/servers leaked gateway token');
+
+    const skillRes = await fetch(`${config.gatewayUrl}/skills`, { headers: authHeaders });
+    assert(skillRes.status === 200, `expected /skills -> 200, got ${skillRes.status}`);
+    const skillInfoRes = await fetch(`${config.gatewayUrl}/skills/info`, { headers: authHeaders });
+    assert(skillInfoRes.status === 200, `expected /skills/info -> 200, got ${skillInfoRes.status}`);
+
+    return { steer_queued: true, mcp_http: mcpRes.status, skills_http: skillRes.status };
   });
 
   await step('server_errors', async () => {
