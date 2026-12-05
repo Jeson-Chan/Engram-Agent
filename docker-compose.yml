@@ -1,0 +1,161 @@
+# Engram docker-compose — 一键启动深度研究 Agent
+#
+# 用法:
+#   docker compose up -d                       # 默认：网关(8000，只读 API) + postgres + redis + 巩固 worker
+#   docker compose run --rm agent              # TUI 交互（首次会启动配置向导）
+#   docker compose run --rm agent cli          # 传统 CLI 滚动模式
+#   docker compose run --rm agent run "问题"   # 单次研究
+#
+# 配置:
+#   1. 推荐先在宿主机运行 `engram init` 生成 .env（密钥 + MCP/沙箱授权开关）
+#   2. compose 用户无需在 .env 配置任何 DSN：
+#      ENGRAM_CHECKPOINT_DSN / ENGRAM_REDIS_URL / ENGRAM_MEMORY_PG_DSN
+#      均由各服务的 environment: 注入（容器内地址 postgres / redis）。
+#   3. 也可在宿主机项目根手工创建 .env，通过 env_file 注入密钥
+#
+# 数据持久化:
+#   .engram/ → /app/.engram（DB、日志、artifact、memory、MCP 配置）
+#   skills/  → /app/skills（用户上传 skill）
+#
+# 网关只读 API:
+#   gateway 提供 TUI 面板数据源端点（/sessions、/memory、/runs、/status），
+#   Swagger 见 http://localhost:8000/docs；TUI 通过 ENGRAM_GATEWAY_URL 指向它。
+#
+# Sandbox:
+#   容器内默认 Local sandbox（ENGRAM_SANDBOX_EXECUTOR=local）。
+#   如需 Docker 隔离 sandbox，取消下方 docker.sock 挂载注释 + 改 .env:
+#     ENGRAM_SANDBOX_USE=engram.backend.agents.sandbox.docker.docker_sandbox_provider:DockerSandboxProvider
+#     ENGRAM_SANDBOX_EXECUTOR=local
+
+services:
+  agent:
+    build: .
+    image: engram:latest
+    container_name: engram-agent
+    profiles: ["tui"]   # 按需启动：docker compose run --rm agent
+    stdin_open: true      # 交互式输入
+    tty: true             # 终端色彩 + TUI 全屏
+    env_file:
+      - path: .env        # 宿主机 .env（不存在则忽略）
+        required: false
+    environment:
+      # 容器内默认开启 memory + multiagent（可被 .env 覆盖）
+      - ENGRAM_MEMORY_USE=default
+      - ENGRAM_MEMORY_PHASE2_ENABLED=true
+      - ENGRAM_MULTIAGENT_ENABLED=true
+      # LangGraph 会话状态持久层（issue 05）——指向 compose 内 postgres
+      - ENGRAM_CHECKPOINT_DSN=postgresql://engram:engram@postgres:5432/engram
+      # 记忆热层（issue 06）——指向 compose 内 redis；不设则回退 Markdown 存储
+      - ENGRAM_REDIS_URL=redis://redis:6379/0
+      # 记忆冷层（issue 07）——Postgres 全量沉淀；冷热齐备走 TieredMemoryStore
+      - ENGRAM_MEMORY_PG_DSN=postgresql://engram:engram@postgres:5432/engram
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./.engram:/app/.engram   # 运行时数据持久化（DB/logs/memory/artifacts）
+      - ./skills:/app/skills     # 用户 skill 持久化
+      - ./.env:/app/.env         # .env 持久化（Ctrl+B 面板可写回）
+      # Docker sandbox 模式：挂载宿主机 docker.sock（Linux/Mac）
+      # - /var/run/docker.sock:/var/run/docker.sock
+    # 默认无 command，走 ENTRYPOINT 的 engram（TUI 模式）
+    # 覆盖示例: docker compose run --rm agent cli
+    #           docker compose run --rm agent run "研究问题"
+
+  # 网关服务（FastAPI 只读 API + Swagger）：监听 8000。
+  # TUI 面板数据源（会话/记忆/运行历史只读端点）+ curl/面试演示入口。
+  gateway:
+    build: .
+    image: engram:latest
+    container_name: engram-gateway
+    # 使用受控网关入口（与 ENGRAM_GATEWAY_HOST / ENGRAM_GATEWAY_AUTH_TOKEN 同一配置源，
+    # 非回环未配 Token 时强制 Fail-closed 返回 401）
+    entrypoint: ["python", "-m"]
+    command: ["engram.backend.app.gateway"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - ENGRAM_GATEWAY_HOST=0.0.0.0
+      - ENGRAM_GATEWAY_PORT=8000
+      - ENGRAM_GATEWAY_AUTH_TOKEN=${ENGRAM_GATEWAY_AUTH_TOKEN:-}
+      - ENGRAM_MEMORY_USE=default
+      - ENGRAM_MEMORY_PHASE2_ENABLED=true
+      - ENGRAM_MULTIAGENT_ENABLED=true
+      # 会话状态持久层（issue 05）
+      - ENGRAM_CHECKPOINT_DSN=postgresql://engram:engram@postgres:5432/engram
+      # 记忆热层（issue 06）
+      - ENGRAM_REDIS_URL=redis://redis:6379/0
+      # 记忆冷层（issue 07）
+      - ENGRAM_MEMORY_PG_DSN=postgresql://engram:engram@postgres:5432/engram
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./.engram:/app/.engram   # 运行时数据（checkpointer 外的 journal/artifacts/memory）
+      - ./skills:/app/skills
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  # Postgres — LangGraph checkpointer 持久层（issue 05）。
+  # agent 通过 ENGRAM_CHECKPOINT_DSN 注入连接；重启后同一会话状态读回。
+  postgres:
+    image: postgres:16-alpine
+    container_name: engram-postgres
+    environment:
+      - POSTGRES_USER=engram
+      - POSTGRES_PASSWORD=engram
+      - POSTGRES_DB=engram
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./.engram/pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U engram -d engram"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  # Redis — 记忆热层（issue 06）：L3 存储分区键 + TTL 淘汰，redis-cli 可见键与倒计时。
+  # 持久化到卷可跨容器重建保留（appendonly）；热层本义是可淘汰，卷丢失≠数据事故。
+  redis:
+    image: redis:7-alpine
+    container_name: engram-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - ./.engram/redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  # 巩固 worker 独立进程（issue 08）：消费 Redis Stream 巩固事件。
+  # 与 agent 内联消费者同组（负载分摊）；网关重启不打断巩固。
+  # 按需启动：docker compose up consolidation-worker
+  consolidation-worker:
+    build: .
+    image: engram:latest
+    container_name: engram-consolidation-worker
+    # 同上：覆写 ENTRYPOINT，直接跑 python -m
+    entrypoint: ["python", "-m"]
+    command: ["engram.backend.agents.memory.consolidation_worker"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - ENGRAM_REDIS_URL=redis://redis:6379/0
+      - ENGRAM_MEMORY_USE=default
+      - ENGRAM_MEMORY_PG_DSN=postgresql://engram:engram@postgres:5432/engram
+    depends_on:
+      redis:
+        condition: service_healthy

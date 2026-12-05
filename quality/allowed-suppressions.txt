@@ -1,0 +1,4 @@
+# Sanctioned suppression or test-skip exceptions (protected file; requires PR review).
+# Format: exact matching line (or unique substring) plus a comment explaining why.
+# Example:
+# # Platform-only Docker container integration tests require live all-in-one-sandbox image

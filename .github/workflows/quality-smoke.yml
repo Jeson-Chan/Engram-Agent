@@ -1,0 +1,66 @@
+name: quality-smoke
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-smoke-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: engram
+          POSTGRES_PASSWORD: engram
+          POSTGRES_DB: engram
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      ENGRAM_TEST_PG_DSN: postgresql://engram:engram@127.0.0.1:5432/engram
+      ENGRAM_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+      VERIFY_ENABLE_MEMORY: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install Python dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Run isolated verify stack and smoke flow
+        run: |
+          node verify/app.mjs up
+          status=0
+          node verify/smoke.mjs || status=$?
+          node verify/app.mjs errors || status=$?
+          node verify/app.mjs down
+          exit $status
+      - name: Upload smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-smoke-artifacts
+          path: |
+            verify/.state/artifacts/smoke-result.json
+            verify/.state/logs/

@@ -1,0 +1,12 @@
+# Trust Pyramid: LF line endings for gate scripts, hooks, rules and configs on Windows too
+# (core.autocrlf=true would check them out as CRLF, and bash cannot run CRLF scripts).
+*.sh          text eol=lf
+/.githooks/*  text eol=lf
+/scripts/**   text=auto eol=lf
+/lint/**      text=auto eol=lf
+/quality/**   text=auto eol=lf
+/verify/**    text=auto eol=lf
+/.github/**   text=auto eol=lf
+/.agents/**   text=auto eol=lf
+/.claude/**   text=auto eol=lf
+/.codex/**    text=auto eol=lf

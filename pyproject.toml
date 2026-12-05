@@ -1,0 +1,142 @@
+[project]
+name = "engram"
+version = "0.1.0"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = [
+    "langchain>=1.2.3",
+    "langchain-openai>=1.1.7",
+    "langchain-deepseek>=1.0.1",
+    "openai>=1.0.0",
+    "pydantic>=2.12.5",
+    "python-dotenv>=1.0.0",
+    "langchain-mcp-adapters>=0.1.0",
+    "rich>=13.0.0",
+    "prompt_toolkit>=3.0.0",
+    "textual>=0.40.0",
+    "ddgs>=9.0.0",
+    # web_search 主后端（Tavily API；DDG 匿名为 fallback）
+    "tavily-python>=0.5.0",
+    "pyyaml>=6.0",
+    # === Service layer: gateway + memory tiers (wired in by later issues) ===
+    "fastapi>=0.162.0",
+    "uvicorn>=0.54.0",
+    "SQLAlchemy>=2.1.8",
+    "redis>=5.0.0",
+    # LangGraph session-state persistence (PG & SQLite async checkpointer)
+    "langgraph-checkpoint-postgres>=3.2.0",
+    "langgraph-checkpoint-sqlite>=2.0.0",
+    "aiosqlite>=0.20.0",
+    "httpx>=0.27.0",
+    # psycopg[binary]: pure-python psycopg needs system libpq (absent on slim images)
+    "psycopg[binary]>=3.3",
+]
+
+[project.scripts]
+engram = "engram.backend.app.cli.main:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["engram*"]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4.4",
+    "pytest-timeout>=2.3.1",
+    # in-memory redis double for the hot-tier store tests
+    "fakeredis>=2.30",
+    # Trust Pyramid Layer 2 static analysis tools
+    "ruff>=0.16.0",
+    "mypy>=1.14.0",
+    "import-linter>=2.3",
+]
+docker = [
+    "agent-sandbox>=0.0.19",
+]
+anthropic = [
+    "langchain-anthropic>=0.3.0",
+]
+gemini = [
+    "langchain-google-genai>=2.0.0",
+]
+ollama = [
+    "langchain-ollama>=0.3.0",
+]
+providers = [
+    "langchain-anthropic>=0.3.0",
+    "langchain-google-genai>=2.0.0",
+    "langchain-ollama>=0.3.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=7.4.4",
+    "pytest-timeout>=2.3.1",
+    # in-memory redis double for the hot-tier store tests
+    "fakeredis>=2.30",
+    "ruff>=0.16.0",
+    "mypy>=1.14.0",
+    "import-linter>=2.3",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+exclude = ["lint/fixtures"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "W"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+exclude = ["^lint/fixtures/"]
+
+[tool.importlinter]
+root_package = "engram"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Agents layer must not import Gateway/CLI/TUI app presentation"
+type = "forbidden"
+source_modules = ["engram.backend.agents"]
+forbidden_modules = [
+    "engram.backend.app.gateway",
+    "engram.backend.app.tui",
+    "engram.backend.app.cli",
+]
+ignore_imports = [
+    # Legacy reverse import tracked in quality/rule-candidates.md (move helper down to agents.runtime)
+    "engram.backend.agents.runtime.pg_checkpointer -> engram.backend.app.gateway.entry",
+]
+
+[[tool.importlinter.contracts]]
+name = "Memory schema and strategies must not directly import Postgres or FastAPI"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "engram.backend.agents.memory.schema",
+    "engram.backend.agents.memory.strategies",
+]
+forbidden_modules = ["psycopg", "psycopg_pool", "fastapi"]
+
+[[tool.importlinter.contracts]]
+name = "Gateway route modules must not directly import Redis or Postgres drivers"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "engram.backend.app.gateway.memory_api",
+    "engram.backend.app.gateway.execution_api",
+    "engram.backend.app.gateway.status_api",
+    "engram.backend.app.gateway.views",
+    "engram.backend.app.gateway.auth",
+    "engram.backend.app.gateway.stream_buffer",
+    "engram.backend.app.gateway.stream_knobs",
+]
+forbidden_modules = ["redis", "psycopg", "psycopg_pool"]

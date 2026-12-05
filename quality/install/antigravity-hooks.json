@@ -1,0 +1,34 @@
+{
+  "trust-pyramid-session": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ../scripts/agy-session-start.mjs",
+        "timeout": 15
+      }
+    ]
+  },
+  "trust-pyramid-stop": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ../scripts/agy-stop-gate.mjs",
+        "timeout": 120
+      }
+    ]
+  },
+  "trust-pyramid-protect": {
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../scripts/agy-protect-gate.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
