@@ -110,6 +110,7 @@ class RuntimeStatus(BaseModel):
     tools: list[dict[str, Any]] = Field(default_factory=list)
     startup_warnings: list[str] = Field(default_factory=list)
     default_max_loop_steps: int = 20
+    reasoning_effort_supported: bool | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -308,21 +309,36 @@ def runtime_status_from_runtime(runtime: Any) -> RuntimeStatus:
             if name in seen_tools:
                 continue
             seen_tools.add(name)
-            desc = (getattr(tool, "description", None) or "").strip()
-            first_line = desc.splitlines()[0][:120] if desc else ""
             tools.append({
                 "name": name,
-                "description": first_line,
                 "source": "mcp" if (hasattr(tool, "metadata") and is_mcp_tool(tool)) else "builtin",
             })
     except Exception as exc:
         logger.debug("get_available_tools fallback to empty: %s", type(exc).__name__)
 
+    from engram.backend.agents.mcp.guards.credential_sanitizer import CredentialSanitizer
+
+    sanitizer = CredentialSanitizer()
     startup_warnings = [
-        str(w) for w in (getattr(runtime, "startup_warnings", ()) or ()) if str(w).strip()
+        sanitizer.sanitize_text(str(w))
+        for w in (getattr(runtime, "startup_warnings", ()) or ())
+        if str(w).strip()
     ]
     raw_steps = getattr(runtime_cfg, "max_loop_steps", None) if runtime_cfg is not None else None
     default_max_loop_steps = int(raw_steps) if isinstance(raw_steps, int) and raw_steps > 0 else 20
+
+    reasoning_effort_supported: bool | None = None
+    if reg is not None and hasattr(reg, "get_model"):
+        try:
+            from engram.backend.agents.config.reasoning_effort import (
+                effort_kwargs,
+                provider_kind_for_model,
+            )
+
+            kind = provider_kind_for_model(reg.get_model("researcher"))
+            reasoning_effort_supported = bool(effort_kwargs(kind, "low"))
+        except Exception as exc:
+            logger.debug("reasoning_effort_supported probe skipped: %s", type(exc).__name__)
 
     return RuntimeStatus(
         model=getattr(runtime, "researcher_model_name", None),
@@ -338,4 +354,5 @@ def runtime_status_from_runtime(runtime: Any) -> RuntimeStatus:
         tools=tools,
         startup_warnings=startup_warnings,
         default_max_loop_steps=default_max_loop_steps,
+        reasoning_effort_supported=reasoning_effort_supported,
     )

@@ -189,7 +189,10 @@ class AppRuntime:
         return AppRuntime(
             config=new_config,
             capability_registry=self.capability_registry,
-            run_manager=RunManager(new_config, run_store=self.run_manager.run_store),
+            run_manager=RunManager(
+                new_config,
+                run_store=getattr(self.run_manager, "run_store", None),
+            ),
             researcher_model_name=self.researcher_model_name,
             thread_id=self.thread_id,
             thread_dir=self.thread_dir,

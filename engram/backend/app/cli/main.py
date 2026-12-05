@@ -91,10 +91,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_parser.add_argument("--run-id", default=None)
     run_parser.add_argument("--logs-root", default=None)
     run_parser.add_argument("--no-artifact", action="store_true")
-    run_parser.add_argument("--gateway-url", default=None, help="target gateway URL (defaults to ENGRAM_GATEWAY_URL or http://127.0.0.1:8000)")
+    run_parser.add_argument(
+        "--gateway-url",
+        default=argparse.SUPPRESS,
+        help="target gateway URL (defaults to ENGRAM_GATEWAY_URL or http://127.0.0.1:8000)",
+    )
 
     cli_parser = subparsers.add_parser("cli", help="traditional scrolling CLI (prompt_toolkit + rich)")
-    cli_parser.add_argument("--gateway-url", default=None, help="target gateway URL")
+    cli_parser.add_argument("--gateway-url", default=argparse.SUPPRESS, help="target gateway URL")
 
     args = parser.parse_args(argv)
 
@@ -507,11 +511,35 @@ async def _run_chat_async(
                             events_path = str(frame.data["events_path"])
                         continue
                     if frame.event == "buffer_truncated":
+                        renderer._stop_spinner()
                         con.print(
-                            "\n[yellow]⚠ 事件流缓冲已裁剪，请通过 /thread 或网关消息接口查看最新结果。[/yellow]\n"
+                            "\n[yellow]⚠ 事件流缓冲已裁剪，正在从网关消息与 Run 快照刷新最新状态...[/yellow]"
                         )
+                        try:
+                            runs = await async_client.get_runs(session_id)
+                            if runs:
+                                latest = runs[-1]
+                                con.print(
+                                    f"[dim]最新 Run：{latest.get('run_id', '?')} ({latest.get('status', '?')})[/dim]"
+                                )
+                            msgs = await async_client.get_messages(session_id)
+                            last_ai = next(
+                                (
+                                    m
+                                    for m in reversed(msgs)
+                                    if str(m.get("role", "")).lower() in ("assistant", "ai")
+                                    and m.get("content")
+                                ),
+                                None,
+                            )
+                            if last_ai is not None:
+                                con.print(Markdown(str(last_ai["content"])))
+                        except Exception as snap_exc:
+                            con.print(f"[dim]快照刷新失败：{snap_exc}[/dim]")
+                        con.print()
                         break
                     if frame.event == "cancelled":
+                        renderer._stop_spinner()
                         con.print("\n[yellow]⚠ Run cancelled[/yellow]\n")
                         break
                     if frame.event == "done" and frame.data.get("events_path"):

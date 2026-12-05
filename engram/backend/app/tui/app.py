@@ -739,6 +739,8 @@ class EngramTUI(CompletionHost, App):
             self.cli_state["skills"] = list(data.get("skills") or [])
             self.cli_state["available_models"] = list(data.get("models") or [])
             self.cli_state["tools"] = list(data.get("tools") or [])
+            if "reasoning_effort_supported" in data:
+                self.cli_state["reasoning_effort_supported"] = data["reasoning_effort_supported"]
             self._startup_warnings = [str(w) for w in (data.get("startup_warnings") or [])]
             self._emit_startup_warnings()
             try:
@@ -779,7 +781,17 @@ class EngramTUI(CompletionHost, App):
             self.push_screen(McpPanel(self._gateway), self._on_mcp_panel_closed)
 
     def _on_mcp_panel_closed(self, _result: Any = None) -> None:
-        self._sync_mcp_ui_state()
+        self._refresh_mcp_state_worker()
+
+    @work(thread=True, exclusive=True, group="mcp_sync")
+    def _refresh_mcp_state_worker(self) -> None:
+        data = self._gateway.list_mcp_servers() if self._gateway else None
+        if isinstance(data, dict):
+            self.call_from_thread(
+                self._sync_mcp_ui_state,
+                servers=list(data.get("servers") or []),
+                mcp_tool_count=int(data.get("mcp_tool_count", 0) or 0),
+            )
 
     # ---- 研究驾驶舱（tui-research-cockpit） ----
 
@@ -908,11 +920,11 @@ class EngramTUI(CompletionHost, App):
             ))
 
     def action_memory_panel(self) -> None:
-        """Ctrl+M：Memory 面板（网关只读 API）。"""
+        """Ctrl+G：Memory 面板（绑定当前用户分区 self._user_id）。"""
         if isinstance(self.screen, MemoryPanel):
             self.pop_screen()
         else:
-            self.push_screen(MemoryPanel(self._gateway, "default-user"))
+            self.push_screen(MemoryPanel(self._gateway, self._user_id))
 
     def action_inspector(self) -> None:
         """Ctrl+U：Inspector（模型/模式/能力 + Context 预算）。"""
@@ -1008,11 +1020,14 @@ class EngramTUI(CompletionHost, App):
             self._queue_steer(text)
             return
 
-        # 首次输入：从欢迎态切换到对话态
+        # 首次输入：从欢迎态切换到对话态（异步注册会话，不阻塞 Textual 事件循环）
         if self._first_input:
             self._enter_conversation_mode()
-            # 注册进网关注册表（方案 A）：欢迎页首条消息产生真实对话的 thread
-            self._register_gateway_session()
+            if not text.startswith("/"):
+                try:
+                    await self._ensure_gateway_session_async()
+                except Exception:
+                    pass
 
         # / 命令
         if text.startswith("/"):
@@ -1198,9 +1213,19 @@ class EngramTUI(CompletionHost, App):
                     continue
                 if frame.event == "buffer_truncated":
                     conv.write(Text(
-                        "⚠ 事件流缓冲已裁剪，正在从网关消息快照刷新最新状态...",
+                        "⚠ 事件流缓冲已裁剪，正在从网关消息与 Run 快照刷新最新状态...",
                         style=theme.ACCENT_WARN,
                     ))
+                    try:
+                        runs = await client.get_runs(sid)
+                        if runs:
+                            latest = runs[-1]
+                            conv.write(Text(
+                                f"最新 Run：{latest.get('run_id', '?')} ({latest.get('status', '?')})",
+                                style="dim",
+                            ))
+                    except Exception:
+                        pass
                     self._load_thread_history()
                     break
                 if frame.event == "cancelled":

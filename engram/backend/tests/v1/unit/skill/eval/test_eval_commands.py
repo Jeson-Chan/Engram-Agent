@@ -1,15 +1,19 @@
-"""/skill info [name] 命令单测 — 合并原 health + history + eval-history。"""
+"""/skill info [name] 命令单测（Phase 4 Gateway-First）— 经由 Gateway /skills/info 聚合健康/演化/评估。"""
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi.testclient import TestClient
 
 from engram.backend.agents.skill import SkillManager
 from engram.backend.agents.skill.config import SkillConfig
 from engram.backend.agents.skill.eval.types import SkillJudgment
 from engram.backend.agents.skill.evolution.types import EvolutionRecord
+from engram.backend.app.client.gateway_client import GatewayClient
+from engram.backend.app.gateway.main import create_app
 
 
 @pytest.fixture()
@@ -30,23 +34,29 @@ def mgr(tmp_path: Path) -> SkillManager:
 
 
 class _Ctx:
-    def __init__(self, arg: str, runtime):
+    def __init__(self, arg: str, gateway):
         self.arg = arg
-        self.runtime = runtime
+        self.gateway = gateway
         self.console = MagicMock()
-        self.state = {}
+        self.state: dict = {}
 
 
-def _runtime_with_mgr(mgr):
-    rt = MagicMock()
-    rt.skill_manager = mgr
-    return rt
+def _gateway_for_mgr(mgr: SkillManager | None, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
+    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
+    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
+    rt = SimpleNamespace(skill_manager=mgr)
+    app = create_app(runtime_factory=lambda: rt, bind_host="127.0.0.1", auth_token="tok")
+    return app
 
 
-def test_info_specific_skill_aggregates_health_evolution_and_judgments(mgr: SkillManager):
+def test_info_specific_skill_aggregates_health_evolution_and_judgments(
+    mgr: SkillManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from engram.backend.app.cli.commands import _cmd_skill
 
     rec = mgr.store.get_active("test-skill")
+    assert rec is not None
     mgr.store.record_evolution(EvolutionRecord(
         evolution_id="e1",
         skill_name="test-skill",
@@ -71,8 +81,11 @@ def test_info_specific_skill_aggregates_health_evolution_and_judgments(mgr: Skil
         timestamp="2026-07-21T10:00:00Z",
     ))
 
-    ctx = _Ctx("info test-skill", _runtime_with_mgr(mgr))
-    _cmd_skill(ctx)
+    app = _gateway_for_mgr(mgr, monkeypatch)
+    with TestClient(app) as tc:
+        gw = GatewayClient("http://testserver", token="tok", client=tc)
+        ctx = _Ctx("info test-skill", gw)
+        _cmd_skill(ctx)
     output = " ".join(str(c) for c in ctx.console.print.call_args_list)
     assert "test-skill" in output
     assert "Recent evolutions" in output
@@ -80,30 +93,37 @@ def test_info_specific_skill_aggregates_health_evolution_and_judgments(mgr: Skil
     assert "t1" in output
 
 
-def test_info_all_skills(mgr: SkillManager):
+def test_info_all_skills(mgr: SkillManager, monkeypatch: pytest.MonkeyPatch) -> None:
     from engram.backend.app.cli.commands import _cmd_skill
 
-    ctx = _Ctx("info", _runtime_with_mgr(mgr))
-    _cmd_skill(ctx)
+    app = _gateway_for_mgr(mgr, monkeypatch)
+    with TestClient(app) as tc:
+        gw = GatewayClient("http://testserver", token="tok", client=tc)
+        ctx = _Ctx("info", gw)
+        _cmd_skill(ctx)
     output = " ".join(str(c) for c in ctx.console.print.call_args_list)
     assert "test-skill" in output
 
 
-def test_info_skill_not_found(mgr: SkillManager):
+def test_info_skill_not_found(mgr: SkillManager, monkeypatch: pytest.MonkeyPatch) -> None:
     from engram.backend.app.cli.commands import _cmd_skill
 
-    ctx = _Ctx("info nonexistent", _runtime_with_mgr(mgr))
-    _cmd_skill(ctx)
+    app = _gateway_for_mgr(mgr, monkeypatch)
+    with TestClient(app) as tc:
+        gw = GatewayClient("http://testserver", token="tok", client=tc)
+        ctx = _Ctx("info nonexistent", gw)
+        _cmd_skill(ctx)
     output = " ".join(str(c) for c in ctx.console.print.call_args_list)
     assert "not found" in output.lower()
 
 
-def test_info_no_skill_manager():
+def test_info_no_skill_manager(monkeypatch: pytest.MonkeyPatch) -> None:
     from engram.backend.app.cli.commands import _cmd_skill
 
-    rt = MagicMock()
-    rt.skill_manager = None
-    ctx = _Ctx("info", rt)
-    _cmd_skill(ctx)
+    app = _gateway_for_mgr(None, monkeypatch)
+    with TestClient(app) as tc:
+        gw = GatewayClient("http://testserver", token="tok", client=tc)
+        ctx = _Ctx("info", gw)
+        _cmd_skill(ctx)
     output = " ".join(str(c) for c in ctx.console.print.call_args_list)
     assert "not enabled" in output.lower()

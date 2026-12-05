@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -21,6 +22,11 @@ _VALID_TERMINAL_SSE_EVENTS = frozenset({"done", "error", "cancelled"})
 _SNAPSHOT_REQUIRED_SSE_EVENT = "buffer_truncated"
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[4]
+
+
+def _seg(value: str) -> str:
+    """Percent-encode a single URL path segment so `../` cannot traverse routes."""
+    return quote(str(value), safe="")
 
 
 class GatewayClientError(RuntimeError):
@@ -231,7 +237,7 @@ class GatewayClient:
     def get_messages(self, session_id: str) -> list[dict[str, Any]]:
         try:
             resp = self._client.get(
-                f"/sessions/{session_id}/messages", headers=self._headers()
+                f"/sessions/{_seg(session_id)}/messages", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"get_messages failed: {exc}") from exc
@@ -241,7 +247,7 @@ class GatewayClient:
     def get_runs(self, session_id: str) -> list[dict[str, Any]]:
         try:
             resp = self._client.get(
-                f"/sessions/{session_id}/runs", headers=self._headers()
+                f"/sessions/{_seg(session_id)}/runs", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"get_runs failed: {exc}") from exc
@@ -251,7 +257,7 @@ class GatewayClient:
     def cancel(self, session_id: str) -> dict[str, Any]:
         try:
             resp = self._client.post(
-                f"/sessions/{session_id}/cancel", headers=self._headers()
+                f"/sessions/{_seg(session_id)}/cancel", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"cancel failed: {exc}") from exc
@@ -261,7 +267,7 @@ class GatewayClient:
     def patch_session(self, session_id: str, *, title: str) -> dict[str, Any]:
         try:
             resp = self._client.patch(
-                f"/sessions/{session_id}",
+                f"/sessions/{_seg(session_id)}",
                 json={"title": title},
                 headers=self._headers(),
             )
@@ -273,7 +279,7 @@ class GatewayClient:
     def delete_session(self, session_id: str) -> bool:
         try:
             resp = self._client.delete(
-                f"/sessions/{session_id}", headers=self._headers()
+                f"/sessions/{_seg(session_id)}", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"delete_session failed: {exc}") from exc
@@ -301,7 +307,7 @@ class GatewayClient:
     def run_events(self, run_id: str, *, limit: int = 300) -> dict[str, Any]:
         try:
             resp = self._client.get(
-                f"/runs/{run_id}/events",
+                f"/runs/{_seg(run_id)}/events",
                 params={"limit": limit},
                 headers=self._headers(),
             )
@@ -368,7 +374,7 @@ class GatewayClient:
     def steer(self, session_id: str, *, message: str) -> dict[str, Any]:
         try:
             resp = self._client.post(
-                f"/sessions/{session_id}/steer",
+                f"/sessions/{_seg(session_id)}/steer",
                 json={"message": message},
                 headers=self._headers(),
             )
@@ -385,7 +391,7 @@ class GatewayClient:
             body["topic"] = topic
         try:
             resp = self._client.post(
-                f"/sessions/{session_id}/report",
+                f"/sessions/{_seg(session_id)}/report",
                 json=body,
                 headers=self._headers(),
             )
@@ -415,7 +421,7 @@ class GatewayClient:
     def remove_mcp_server(self, name: str) -> dict[str, Any]:
         try:
             resp = self._client.delete(
-                f"/mcp/servers/{name}", headers=self._headers()
+                f"/mcp/servers/{_seg(name)}", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"remove_mcp_server failed: {exc}") from exc
@@ -450,7 +456,7 @@ class GatewayClient:
     def get_skill_info(self, name: str) -> dict[str, Any]:
         try:
             resp = self._client.get(
-                f"/skills/{name}/info", headers=self._headers()
+                f"/skills/{_seg(name)}/info", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"get_skill_info failed: {exc}") from exc
@@ -481,7 +487,7 @@ class GatewayClient:
     def download_events_raw(self, run_id: str) -> str:
         try:
             resp = self._client.get(
-                f"/runs/{run_id}/events/raw", headers=self._headers()
+                f"/runs/{_seg(run_id)}/events/raw", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"download_events_raw failed: {exc}") from exc
@@ -491,7 +497,7 @@ class GatewayClient:
     def download_report(self, run_id: str) -> str | None:
         try:
             resp = self._client.get(
-                f"/runs/{run_id}/report", headers=self._headers()
+                f"/runs/{_seg(run_id)}/report", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"download_report failed: {exc}") from exc
@@ -538,7 +544,7 @@ class GatewayClient:
         try:
             with self._client.stream(
                 "POST",
-                f"/sessions/{session_id}/{endpoint}",
+                f"/sessions/{_seg(session_id)}/{_seg(endpoint)}",
                 json=payload,
                 headers=self._headers({"Accept": "text/event-stream"}),
             ) as resp:
@@ -788,7 +794,7 @@ class AsyncGatewayClient:
     async def get_messages(self, session_id: str) -> list[dict[str, Any]]:
         try:
             resp = await self._client.get(
-                f"/sessions/{session_id}/messages", headers=self._headers()
+                f"/sessions/{_seg(session_id)}/messages", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"get_messages failed: {exc}") from exc
@@ -798,7 +804,7 @@ class AsyncGatewayClient:
     async def get_runs(self, session_id: str) -> list[dict[str, Any]]:
         try:
             resp = await self._client.get(
-                f"/sessions/{session_id}/runs", headers=self._headers()
+                f"/sessions/{_seg(session_id)}/runs", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"get_runs failed: {exc}") from exc
@@ -808,7 +814,7 @@ class AsyncGatewayClient:
     async def cancel(self, session_id: str) -> dict[str, Any]:
         try:
             resp = await self._client.post(
-                f"/sessions/{session_id}/cancel", headers=self._headers()
+                f"/sessions/{_seg(session_id)}/cancel", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"cancel failed: {exc}") from exc
@@ -818,7 +824,7 @@ class AsyncGatewayClient:
     async def patch_session(self, session_id: str, *, title: str) -> dict[str, Any]:
         try:
             resp = await self._client.patch(
-                f"/sessions/{session_id}",
+                f"/sessions/{_seg(session_id)}",
                 json={"title": title},
                 headers=self._headers(),
             )
@@ -830,7 +836,7 @@ class AsyncGatewayClient:
     async def delete_session(self, session_id: str) -> bool:
         try:
             resp = await self._client.delete(
-                f"/sessions/{session_id}", headers=self._headers()
+                f"/sessions/{_seg(session_id)}", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"delete_session failed: {exc}") from exc
@@ -858,7 +864,7 @@ class AsyncGatewayClient:
     async def run_events(self, run_id: str, *, limit: int = 300) -> dict[str, Any]:
         try:
             resp = await self._client.get(
-                f"/runs/{run_id}/events",
+                f"/runs/{_seg(run_id)}/events",
                 params={"limit": limit},
                 headers=self._headers(),
             )
@@ -925,7 +931,7 @@ class AsyncGatewayClient:
     async def steer(self, session_id: str, *, message: str) -> dict[str, Any]:
         try:
             resp = await self._client.post(
-                f"/sessions/{session_id}/steer",
+                f"/sessions/{_seg(session_id)}/steer",
                 json={"message": message},
                 headers=self._headers(),
             )
@@ -942,7 +948,7 @@ class AsyncGatewayClient:
             body["topic"] = topic
         try:
             resp = await self._client.post(
-                f"/sessions/{session_id}/report",
+                f"/sessions/{_seg(session_id)}/report",
                 json=body,
                 headers=self._headers(),
             )
@@ -972,7 +978,7 @@ class AsyncGatewayClient:
     async def remove_mcp_server(self, name: str) -> dict[str, Any]:
         try:
             resp = await self._client.delete(
-                f"/mcp/servers/{name}", headers=self._headers()
+                f"/mcp/servers/{_seg(name)}", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"remove_mcp_server failed: {exc}") from exc
@@ -1007,7 +1013,7 @@ class AsyncGatewayClient:
     async def get_skill_info(self, name: str) -> dict[str, Any]:
         try:
             resp = await self._client.get(
-                f"/skills/{name}/info", headers=self._headers()
+                f"/skills/{_seg(name)}/info", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"get_skill_info failed: {exc}") from exc
@@ -1038,7 +1044,7 @@ class AsyncGatewayClient:
     async def download_events_raw(self, run_id: str) -> str:
         try:
             resp = await self._client.get(
-                f"/runs/{run_id}/events/raw", headers=self._headers()
+                f"/runs/{_seg(run_id)}/events/raw", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"download_events_raw failed: {exc}") from exc
@@ -1048,7 +1054,7 @@ class AsyncGatewayClient:
     async def download_report(self, run_id: str) -> str | None:
         try:
             resp = await self._client.get(
-                f"/runs/{run_id}/report", headers=self._headers()
+                f"/runs/{_seg(run_id)}/report", headers=self._headers()
             )
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"download_report failed: {exc}") from exc
@@ -1072,7 +1078,7 @@ class AsyncGatewayClient:
         try:
             async with self._client.stream(
                 "GET",
-                f"/runs/{run_id}/stream",
+                f"/runs/{_seg(run_id)}/stream",
                 params=params,
                 headers=headers,
             ) as resp:
@@ -1128,7 +1134,7 @@ class AsyncGatewayClient:
         try:
             async with self._client.stream(
                 "POST",
-                f"/sessions/{session_id}/{endpoint}",
+                f"/sessions/{_seg(session_id)}/{_seg(endpoint)}",
                 json=payload,
                 headers=self._headers({"Accept": "text/event-stream"}),
             ) as resp:

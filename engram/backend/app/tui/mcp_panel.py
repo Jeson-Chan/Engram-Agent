@@ -212,8 +212,12 @@ class McpPanel(ModalScreen[None]):
             yield Static("状态  等待输入", id="mcp-status", classes="mcp-status")
 
     def on_mount(self) -> None:
-        self._refresh_server_list()
+        self.run_worker(self._fetch_servers_worker, thread=True, exclusive=True)
         self.query_one("#mcp-name", Input).focus()
+
+    def _fetch_servers_worker(self) -> None:
+        data = self._gateway.list_mcp_servers() if self._gateway is not None else None
+        self.app.call_from_thread(self._render_server_list, data)
 
     def _server_row(self, s: dict) -> Text:
         """单行 server 信息（row_text 风格）。"""
@@ -231,8 +235,8 @@ class McpPanel(ModalScreen[None]):
         t.append(hint, style=theme.TEXT_DIM)
         return t
 
-    def _refresh_server_list(self) -> None:
-        """从 Gateway 刷新已加载 server 列表。"""
+    def _render_server_list(self, data: dict[str, Any] | None) -> None:
+        """渲染已从 Gateway 拉取到的 server 列表（不在事件循环做同步网络请求）。"""
         try:
             server_list = self.query_one("#mcp-server-list", Vertical)
         except Exception:
@@ -243,11 +247,15 @@ class McpPanel(ModalScreen[None]):
             self._servers = []
             server_list.mount(Static("  网关未连接，无法读取 MCP 状态", classes="mcp-server-row"))
             return
-        data = self._gateway.list_mcp_servers()
         if data is None:
             self._mcp_enabled = False
             self._servers = []
-            server_list.mount(Static("  网关离线，无法加载 MCP 列表", classes="mcp-server-row"))
+            hint = (
+                self._gateway.error_hint("网关离线，无法加载 MCP 列表")
+                if hasattr(self._gateway, "error_hint")
+                else "网关离线，无法加载 MCP 列表"
+            )
+            server_list.mount(Static(f"  {hint}", classes="mcp-server-row"))
             return
         if not data.get("enabled", True):
             self._mcp_enabled = False
@@ -362,7 +370,13 @@ class McpPanel(ModalScreen[None]):
         added_server = result.get("server") or {}
         tool_count = int(added_server.get("tool_count", 0) or 0)
         self._set_status(f"✅ 加载成功，{tool_count} 个工具可用，下轮生效")
-        self._refresh_server_list()
+        self._render_server_list(
+            {
+                "enabled": True,
+                "servers": list(result.get("servers") or []),
+                "mcp_tool_count": int(result.get("mcp_tool_count", 0) or 0),
+            }
+        )
         app = self._get_app_safe()
         if app is not None and hasattr(app, "_sync_mcp_ui_state"):
             app._sync_mcp_ui_state(

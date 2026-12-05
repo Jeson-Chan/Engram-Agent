@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from typing import Any, Literal
 
@@ -84,9 +85,14 @@ def _get_sanitizer(mgr: Any) -> CredentialSanitizer:
 
 
 async def _reload_runtime_mcp(app: FastAPI) -> Any:
+    """在主循环已刷新 McpManager 后重建 LeaderAgent 图，绝不跨事件循环二次 refresh。"""
     runtime = getattr(app.state, "runtime", None)
     if runtime is not None and hasattr(runtime, "reload_mcp_tools"):
-        new_runtime = await asyncio.to_thread(runtime.reload_mcp_tools)
+        sig = inspect.signature(runtime.reload_mcp_tools)
+        if "refresh" in sig.parameters:
+            new_runtime = await asyncio.to_thread(runtime.reload_mcp_tools, refresh=False)
+        else:
+            new_runtime = await asyncio.to_thread(runtime.reload_mcp_tools)
         app.state.runtime = new_runtime
         return new_runtime
     return runtime
@@ -234,10 +240,26 @@ def mount_mcp_routes(app: FastAPI) -> None:
                     status_code=501,
                     detail={"detail": "MCP manager does not support removal", "code": "not_implemented"},
                 )
-            removed = await mgr.remove_server(name)
+            try:
+                removed = await mgr.remove_server(name)
+            except Exception as exc:
+                safe_msg = sanitizer.sanitize_text(str(exc))
+                logger.warning("DELETE /mcp/servers/%s failed: %s", name, safe_msg)
+                raise HTTPException(
+                    status_code=503,
+                    detail={"detail": f"failed to remove MCP server '{name}': {safe_msg}", "code": "service_unavailable"},
+                ) from exc
             if not removed:
                 raise HTTPException(status_code=404, detail=f"MCP server not found: {name}")
-            updated_runtime = await _reload_runtime_mcp(app)
+            try:
+                updated_runtime = await _reload_runtime_mcp(app)
+            except Exception as exc:
+                safe_msg = sanitizer.sanitize_text(str(exc))
+                logger.warning("MCP runtime reload after delete failed for %s: %s", name, safe_msg)
+                raise HTTPException(
+                    status_code=503,
+                    detail={"detail": f"MCP reload failed: {safe_msg}", "code": "service_unavailable"},
+                ) from exc
             servers = _sanitize_server_items(list(mgr.list_servers()), sanitizer)
             return {
                 "removed": True,

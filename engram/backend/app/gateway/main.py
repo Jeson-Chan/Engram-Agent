@@ -199,10 +199,12 @@ def create_app(
     async def _validation_exception_envelope(
         _request: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        from fastapi.encoders import jsonable_encoder
+
         return JSONResponse(
             status_code=422,
             content={
-                "detail": exc.errors(),
+                "detail": jsonable_encoder(exc.errors()),
                 "code": "validation_error",
             },
         )

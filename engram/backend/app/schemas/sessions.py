@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+_SAFE_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 class SessionCreateRequest(BaseModel):
@@ -17,6 +20,16 @@ class SessionCreateRequest(BaseModel):
     user_id: str = "default-user"
     thread_id: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("thread_id")
+    @classmethod
+    def _validate_thread_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned or ".." in cleaned or not _SAFE_THREAD_ID_RE.fullmatch(cleaned):
+            raise ValueError("thread_id must match ^[A-Za-z0-9._-]+$ and not contain '..'")
+        return cleaned
 
 
 class SessionResponse(BaseModel):

@@ -55,6 +55,9 @@ def capability_lines(report: Any) -> list[Text]:
     return lines
 
 
+_OFFLINE = "网关离线（ENGRAM_GATEWAY_URL）——面板数据不可用，请确认网关已启动后重试"
+
+
 class GatewayClient:
     """驾驶舱容错适配器：统一委托 `engram/backend/app/client/gateway_client.GatewayClient`。
 
@@ -78,6 +81,8 @@ class GatewayClient:
         self._explicit_token = token
         self._runtime_dir = runtime_dir
         self._injected_core = core_client
+        self.last_error: str | None = None
+        self.last_error_kind: str | None = None  # "auth" | "service_unavailable" | "offline" | "error"
 
     def _resolve_token(self) -> str | None:
         if self._explicit_token is not None:
@@ -106,17 +111,44 @@ class GatewayClient:
             timeout=float(self.timeout),
         )
 
+    def _record_error(self, exc: Exception) -> None:
+        msg = str(exc)
+        self.last_error = msg
+        if "HTTP 401" in msg or "HTTP 403" in msg or "authentication failed" in msg.lower():
+            self.last_error_kind = "auth"
+        elif "HTTP 503" in msg:
+            self.last_error_kind = "service_unavailable"
+        elif isinstance(exc, (OSError, ValueError)):
+            self.last_error_kind = "offline"
+        else:
+            self.last_error_kind = "offline" if "failed:" in msg and "HTTP " not in msg else "error"
+
+    def error_hint(self, fallback: str = _OFFLINE) -> str:
+        """根据最近一次错误类型返回面向用户的诊断文案，区分 401/503 与真离线。"""
+        if self.last_error_kind == "auth":
+            return f"网关鉴权失败（401/403）——请检查 Bearer Token 配置（{self.last_error}）"
+        if self.last_error_kind == "service_unavailable":
+            return f"网关能力暂不可用（503）：{self.last_error}"
+        return fallback
+
     def _call(self, fn: Any, default: Any = None) -> Any:
+        self.last_error = None
+        self.last_error_kind = None
         if self._injected_core is not None:
             try:
                 return fn(self._injected_core)
-            except (GatewayClientError, OSError, ValueError):
+            except (GatewayClientError, OSError, ValueError) as exc:
+                self._record_error(exc)
                 return default
         try:
             with self._client() as cli:
                 return fn(cli)
-        except (GatewayClientError, OSError, ValueError):
+        except (GatewayClientError, OSError, ValueError) as exc:
+            self._record_error(exc)
             return default
+
+    def capabilities(self) -> dict | None:
+        return self._call(lambda c: c.capabilities(), None)
 
     def sessions(self, user_id: str | None = None) -> list[dict] | None:
         return self._call(lambda c: c.list_sessions(user_id=user_id), None)
@@ -254,9 +286,6 @@ class GatewayClient:
             timeout=max(float(self.timeout), 120.0),
         ) as cli:
             return cli.generate_report(session_id, topic=topic)
-
-
-_OFFLINE = "网关离线（ENGRAM_GATEWAY_URL）——面板数据不可用，请确认网关已启动后重试"
 
 
 class CockpitPanel(ModalScreen):
@@ -413,7 +442,12 @@ class SessionSwitcher(ModalScreen):
         self._clear_loading()
         status = self.query_one("#switcher-status", Static)
         if sessions is None:
-            self.offline_text = _OFFLINE + "\n本地新建会话仍可用（最后一项）。"
+            hint = (
+                self._gateway.error_hint(_OFFLINE)
+                if hasattr(self._gateway, "error_hint")
+                else _OFFLINE
+            )
+            self.offline_text = hint + "\n新建会话入口仍可用（最后一项）。"
             status.update(Text(self.offline_text, style="dim"))
             sessions = []
         else:
@@ -642,8 +676,12 @@ class RunTimelinePanel(CockpitPanel):
         lines = [Text("运行历史", style="bold")]
         if runs is None:
             if session_id or reconcile_failed:
-                # 真离线：有 session 可查但请求失败，或对账请求本身失败
-                lines.append(Text(_OFFLINE, style="dim"))
+                hint = (
+                    self._gateway.error_hint(_OFFLINE)
+                    if hasattr(self._gateway, "error_hint")
+                    else _OFFLINE
+                )
+                lines.append(Text(hint, style="dim"))
             else:
                 # 会话未注册到网关（remove-web 前建立/注册时网关离线）
                 lines.append(Text(
@@ -704,7 +742,12 @@ class MemoryPanel(CockpitPanel):
     def _render_data(self, stats: dict | None, traces: list[dict] | None) -> None:
         lines = [Text("Memory 面板", style="bold")]
         if stats is None:
-            lines.append(Text(_OFFLINE, style="dim"))
+            hint = (
+                self._gateway.error_hint(_OFFLINE)
+                if hasattr(self._gateway, "error_hint")
+                else _OFFLINE
+            )
+            lines.append(Text(hint, style="dim"))
         else:
             lines.append(Text(
                 f"全部 {stats.get('total', 0)} · 热 {stats.get('hot', 0)} · 冷 {stats.get('cold', 0)}"
@@ -834,21 +877,48 @@ class InspectorPanel(CockpitPanel):
 
     def _fetch_status(self) -> None:
         status = self._gateway.status()
-        # 能力矩阵与 CLI `engram doctor` 同源（simplify-configuration D5）：
-        # 同一份 DoctorReport 数据，避免 TUI 与 CLI 两套判定漂移。
-        report = None
-        try:
-            from engram.backend.app.cli.doctor import build_report
+        # 优先经由 Gateway GET /capabilities 获取服务端能力矩阵（支持远端网关无本地 .env）；
+        # 仅在本地回环且 /capabilities 不可用时回退本机 build_report。
+        report: Any = None
+        caps_payload = self._gateway.capabilities() if hasattr(self._gateway, "capabilities") else None
+        if isinstance(caps_payload, dict) and isinstance(caps_payload.get("capabilities"), list):
+            from types import SimpleNamespace
 
-            report = build_report(Path(__file__).resolve().parents[4])
-        except Exception:
-            report = None
+            report = SimpleNamespace(
+                deployment=caps_payload.get("deployment"),
+                capabilities=[
+                    SimpleNamespace(
+                        label=str(c.get("label") or c.get("name") or "?"),
+                        state=str(c.get("state") or "off"),
+                        detail=str(c.get("detail") or ""),
+                    )
+                    for c in caps_payload["capabilities"]
+                    if isinstance(c, dict)
+                ],
+            )
+        else:
+            from urllib.parse import urlparse
+            from engram.backend.app.gateway.auth import is_loopback_host
+
+            host = urlparse(getattr(self._gateway, "base", "")).hostname or "127.0.0.1"
+            if is_loopback_host(host):
+                try:
+                    from engram.backend.app.cli.doctor import build_report
+
+                    report = build_report(Path(__file__).resolve().parents[4])
+                except Exception:
+                    report = None
         self.app.call_from_thread(self._render_data, status, report)
 
     def _render_data(self, status: dict | None, report: Any = None) -> None:
         lines = [Text("Runtime Inspector", style="bold")]
         if status is None:
-            lines.append(Text(_OFFLINE, style="dim"))
+            hint = (
+                self._gateway.error_hint(_OFFLINE)
+                if hasattr(self._gateway, "error_hint")
+                else _OFFLINE
+            )
+            lines.append(Text(hint, style="dim"))
             lines.append(Text(f"本地模型：{self._cli_state.get('model', '?')}"))
         else:
             lines.append(Text(f"模型：{status.get('model') or '?'}"))
@@ -862,24 +932,31 @@ class InspectorPanel(CockpitPanel):
             lines.append(Text(f"Context：{tokens} / {window} tok（{pct:.0f}%）"))
 
         # runtime-knobs：三旋钮当前值与来源（manual=本会话设置 / auto=缺省）
-        # surface-parity：来源标注与 web Configs 面板一致（manual: X / auto）
         rounds = self._cli_state.get("max_loop_steps")
         effort = self._cli_state.get("reasoning_effort")
         window_override = self._cli_state.get("context_window")
-        # spec runtime-knobs：思考强度条目 MUST 标注当前 provider 是否支持
+        # spec runtime-knobs：思考强度条目 MUST 标注当前 provider 是否支持（优先读 Gateway /status 字段）
         supported = ""
-        try:
-            from engram.backend.agents.config.reasoning_effort import (
-                effort_kwargs,
-                provider_kind_for_model,
-            )
+        effort_flag = (
+            status.get("reasoning_effort_supported")
+            if isinstance(status, dict) and "reasoning_effort_supported" in status
+            else self._cli_state.get("reasoning_effort_supported")
+        )
+        if effort_flag is False:
+            supported = "（当前 provider 不支持）"
+        elif effort_flag is None:
+            try:
+                from engram.backend.agents.config.reasoning_effort import effort_kwargs
 
-            registry = getattr(getattr(self.app, "runtime", None), "capability_registry", None)
-            if registry is not None and hasattr(registry, "get_model"):
-                kind = provider_kind_for_model(registry.get_model("researcher"))
-                supported = "" if effort_kwargs(kind, "low") else "（当前 provider 不支持）"
-        except Exception:
-            supported = ""
+                prov = (
+                    (status.get("provider") if isinstance(status, dict) else None)
+                    or self._cli_state.get("provider")
+                    or ""
+                ).strip().lower()
+                if prov:
+                    supported = "" if effort_kwargs(prov, "low") else "（当前 provider 不支持）"
+            except Exception:
+                supported = ""
         lines.append(Text(
             f"轮数预算：{f'manual: {rounds}' if rounds else 'auto'}  "
             f"思考强度：{f'manual: {effort}' if effort else 'auto（provider 默认）'}{supported}  "

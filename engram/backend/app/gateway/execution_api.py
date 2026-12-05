@@ -540,14 +540,26 @@ def mount_execution_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=404, detail="session not found")
 
         topic = payload.topic.strip() if payload and payload.topic else None
+        tid = str(session.thread_id or "").strip()
+        if not tid or ".." in tid or "/" in tid or "\\" in tid:
+            raise HTTPException(
+                status_code=400,
+                detail={"detail": "invalid session thread_id", "code": "invalid_request"},
+            )
         cfg = getattr(runtime, "config", None)
         rc = getattr(cfg, "runtime", None) if cfg is not None else None
         logs_root = getattr(rc, "logs_root", None) if rc is not None else None
-        thread_dir = (
-            Path(str(logs_root)) / "threads" / session.thread_id
+        threads_root = (
+            (Path(str(logs_root)) / "threads").resolve()
             if logs_root
-            else getattr(runtime, "thread_dir", Path(".engram") / "threads" / session.thread_id)
+            else (Path(".engram") / "threads").resolve()
         )
+        thread_dir = (threads_root / tid).resolve()
+        if not thread_dir.is_relative_to(threads_root):
+            raise HTTPException(
+                status_code=400,
+                detail={"detail": "session thread_id escapes threads root", "code": "invalid_request"},
+            )
 
         from engram.backend.agents.reporting import agenerate_report_from_thread
 

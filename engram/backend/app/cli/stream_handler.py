@@ -105,6 +105,14 @@ class StreamRenderer:
             self._render_tool_start(event)
         elif etype == "tool_end":
             self._render_tool_end(event)
+        elif etype == "steer_injected":
+            self._stop_spinner()
+            self.console.print(
+                f"  [dim]↳ Steer injected: {str(event.get('content', ''))[:80]}[/dim]"
+            )
+        elif etype == "sandbox_update":
+            if self._cli_state is not None:
+                self._cli_state["sandbox_id"] = str(event.get("content", ""))
         elif etype == "done":
             self._render_done()
         elif etype == "error":

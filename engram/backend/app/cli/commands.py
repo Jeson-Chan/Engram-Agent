@@ -284,7 +284,11 @@ def _cmd_skill(ctx: CommandContext) -> None:
         return
 
     if sub == "list":
-        data = ctx.gateway.list_skills(q=rest or None)
+        try:
+            data = ctx.gateway.list_skills(q=rest or None)
+        except Exception as exc:
+            ctx.console.print(f"[red]Failed to list skills: {exc}[/red]")
+            return
         if data is None:
             ctx.console.print("[red]Gateway unreachable — failed to list skills[/red]")
             return
@@ -362,9 +366,10 @@ def _cmd_skill(ctx: CommandContext) -> None:
                     f"score={float(rec['eval_score']):.2f} decision={rec['gate_decision']}"
                 )
             else:
+                reason = f" ({rec['reason']})" if rec.get("reason") else ""
                 ctx.console.print(
                     f"[yellow]Capture rejected for '{rec['skill_name']}'[/yellow] "
-                    f"score={float(rec['eval_score']):.2f} decision={rec['gate_decision']}"
+                    f"score={float(rec['eval_score']):.2f} decision={rec['gate_decision']}{reason}"
                 )
             return
 
@@ -382,16 +387,21 @@ def _cmd_skill(ctx: CommandContext) -> None:
                 f"score={float(rec['eval_score']):.2f} decision={rec['gate_decision']}"
             )
         else:
+            reason = f" ({rec['reason']})" if rec.get("reason") else ""
             ctx.console.print(
                 f"[yellow]Evolution rejected for '{rest}'[/yellow] "
                 f"type={rec['evolution_type']} score={float(rec['eval_score']):.2f} "
-                f"decision={rec['gate_decision']}"
+                f"decision={rec['gate_decision']}{reason}"
             )
         return
 
     if sub == "info":
         if not rest:
-            data = ctx.gateway.list_skills_info()
+            try:
+                data = ctx.gateway.list_skills_info()
+            except Exception as exc:
+                ctx.console.print(f"[red]Failed to fetch skill info: {exc}[/red]")
+                return
             if data is None:
                 ctx.console.print("[red]Gateway unreachable — failed to fetch skill info[/red]")
                 return
@@ -422,21 +432,25 @@ def _cmd_skill(ctx: CommandContext) -> None:
         )
         if report.get("advice"):
             ctx.console.print(f"  [dim]{report['advice']}[/dim]")
-        for row in report.get("recent_evolutions") or []:
-            ctx.console.print(
-                f"  [{row['gate_decision']}] type={row['evolution_type']} "
-                f"trigger={row['trigger']} score={float(row['eval_score']):.2f} "
-                f"ts={row['timestamp']}"
-            )
-        for j in report.get("recent_evals") or []:
-            applied = "[green]applied[/green]" if j.get("skill_applied") else "[red]not applied[/red]"
-            note = f"\n    {j['deviation_note']}" if j.get("deviation_note") else ""
-            ctx.console.print(
-                f"  {applied} task={j.get('task_id')} ts={j.get('timestamp')}{note}"
-            )
+        if report.get("recent_evolutions"):
+            ctx.console.print("[bold]Recent evolutions:[/bold]")
+            for row in report["recent_evolutions"]:
+                ctx.console.print(
+                    f"  [{row['gate_decision']}] type={row['evolution_type']} "
+                    f"trigger={row['trigger']} score={float(row['eval_score']):.2f} "
+                    f"ts={row['timestamp']}"
+                )
+        if report.get("recent_evals"):
+            ctx.console.print("[bold]Recent evals:[/bold]")
+            for j in report["recent_evals"]:
+                applied = "[green]applied[/green]" if j.get("skill_applied") else "[red]not applied[/red]"
+                note = f"\n    {j['deviation_note']}" if j.get("deviation_note") else ""
+                ctx.console.print(
+                    f"  {applied} task={j.get('task_id')} ts={j.get('timestamp')}{note}"
+                )
         return
 
-    # ---- 裸名激活（校验链） ----
+    # ---- 裸名激活（校验链：无法验证或未启用时绝不静默激活） ----
     from engram.backend.app.cli.command_completer import (
         _SKILL_SUBS_NOARG,
         _SKILL_SUBS_WITHARG,
@@ -446,17 +460,26 @@ def _cmd_skill(ctx: CommandContext) -> None:
         ctx.console.print(_skill_usage_text(ctx.state))
         return
 
-    data = ctx.gateway.list_skills()
-    if data is not None and data.get("enabled", True):
-        active_names = {str(s.get("name", "")) for s in (data.get("skills") or [])}
-        if arg not in active_names:
-            cur = ctx.state.get("skill_override") or []
-            cur_label = ",".join(cur) if cur else "(none)"
-            ctx.console.print(
-                f"[red]Skill not found: {arg}[/red] — 见 /skill list"
-                f"  (current override: {cur_label})"
-            )
-            return
+    try:
+        data = ctx.gateway.list_skills()
+    except Exception as exc:
+        ctx.console.print(f"[red]Failed to verify skill '{arg}': {exc}[/red]")
+        return
+    if data is None:
+        ctx.console.print(f"[red]Gateway unreachable — cannot verify skill '{arg}'[/red]")
+        return
+    if not data.get("enabled", True):
+        ctx.console.print("[dim]Skill module not enabled[/dim]")
+        return
+    active_names = {str(s.get("name", "")) for s in (data.get("skills") or [])}
+    if arg not in active_names:
+        cur = ctx.state.get("skill_override") or []
+        cur_label = ",".join(cur) if cur else "(none)"
+        ctx.console.print(
+            f"[red]Skill not found: {arg}[/red] — 见 /skill list"
+            f"  (current override: {cur_label})"
+        )
+        return
     ctx.state["skill_override"] = [arg]
     ctx.console.print(f"[green]Skill '{arg}' activated[/green]")
 
@@ -468,7 +491,11 @@ def _cmd_mcp(ctx: CommandContext) -> None:
         if ctx.gateway is None:
             ctx.console.print("[red]Gateway not connected — MCP list unavailable[/red]")
             return
-        data = ctx.gateway.list_mcp_servers()
+        try:
+            data = ctx.gateway.list_mcp_servers()
+        except Exception as exc:
+            ctx.console.print(f"[red]Failed to list MCP servers: {exc}[/red]")
+            return
         if data is None:
             ctx.console.print("[red]Gateway unreachable — failed to list MCP servers[/red]")
             return
