@@ -3,7 +3,7 @@
 设计契约（openspec/changes/gateway-runtime-poc/design.md Decision 3）：
 - 跨进程排他文件锁（`.engram/gateway.lock`）：并发本地客户端仅拉起一个网关实例；
 - 受限 ACL 原子写 `.engram/gateway.runtime.json`：先写同目录临时文件 → 收紧权限
-  （POSIX 0600；Windows `icacls` 仅保留当前用户读写并移除继承）→ `os.replace`；
+  （POSIX 0600；Windows `icacls` 仅保留当前用户 `(M)` 读写删除权限并移除继承）→ `os.replace`；
 - PID 复用防护：联合校验 `pid` + `process_create_time`（误差 ≤ 2s）+ `GET /health`
   `instance_id` + Token 探测；任一失败则持锁清理陈旧状态文件；
 - 端口冲突诊断：若目标回环端口被非 Engram 服务占用，快速返回诊断错误，不复用也不关闭；
@@ -163,7 +163,7 @@ def _is_same_process(
 
 
 def _restrict_file_permissions(path: Path) -> None:
-    """收紧状态文件权限：POSIX chmod 0600；Windows icacls 仅保留当前用户读写。"""
+    """收紧状态文件权限：POSIX chmod 0600；Windows icacls 仅保留当前用户 (M) 读写删除权限。"""
     if sys.platform != "win32":
         os.chmod(path, 0o600)
         return
@@ -176,7 +176,7 @@ def _restrict_file_permissions(path: Path) -> None:
                 str(path),
                 "/inheritance:r",
                 "/grant:r",
-                f"{user}:(R,W)",
+                f"{user}:(M)",
             ],
             check=False,
             stdout=subprocess.DEVNULL,
@@ -361,7 +361,7 @@ class GatewaySupervisor:
         *,
         auth_token: str | None = None,
         runtime_dir: Path | None = None,
-        startup_timeout: float = 15.0,
+        startup_timeout: float = 45.0,
         shutdown_timeout: float = 3.0,
         lock_timeout: float = 15.0,
         spawn_cmd_builder: Callable[[str, int], list[str]] | None = None,
@@ -529,17 +529,21 @@ class GatewaySupervisor:
                 + (f"\n--- gateway log ---\n{tail}" if tail else "")
             )
 
-        proc_ctime = _get_process_create_time(proc.pid)
-        new_state = {
-            "pid": proc.pid,
-            "process_create_time": proc_ctime,
-            "instance_id": instance_id,
-            "url": self.url,
-            "managed": True,
-            "token": token,
-            "leases": [my_lease],
-        }
-        _atomic_write_restricted_json(self.state_path, new_state)
+        try:
+            proc_ctime = _get_process_create_time(proc.pid)
+            new_state = {
+                "pid": proc.pid,
+                "process_create_time": proc_ctime,
+                "instance_id": instance_id,
+                "url": self.url,
+                "managed": True,
+                "token": token,
+                "leases": [my_lease],
+            }
+            _atomic_write_restricted_json(self.state_path, new_state)
+        except Exception:
+            _terminate_pid(proc.pid)
+            raise
         conn = GatewayConnectionInfo(
             url=self.url,
             token=token,

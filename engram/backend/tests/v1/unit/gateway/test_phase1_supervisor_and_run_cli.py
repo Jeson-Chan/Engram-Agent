@@ -36,8 +36,6 @@ from engram.backend.agents.runtime.checkpointer import get_checkpointer, reset_c
 from engram.backend.agents.runtime.run_manager import RunManager
 from engram.backend.app.cli.main import _run_via_gateway
 from engram.backend.app.client.gateway_client import (
-    GatewayClient,
-    GatewayConnectionError,
     GatewayRunError,
 )
 from engram.backend.app.client.gateway_supervisor import (
@@ -45,6 +43,7 @@ from engram.backend.app.client.gateway_supervisor import (
     GatewayPortConflictError,
     GatewayStartError,
     GatewaySupervisor,
+    _atomic_write_restricted_json,
     _get_process_create_time,
 )
 from engram.backend.app.gateway.main import create_app
@@ -449,3 +448,69 @@ class TestEngramRunCliCompatibility:
             uv_server.should_exit = True
             server_thread.join(timeout=5.0)
             reset_checkpointer()
+
+
+def test_gateway_supervisor_default_startup_timeout() -> None:
+    """宿主机冷启动默认超时应足够宽松（>= 30s），避免慢导入触发误超时。"""
+    sup = GatewaySupervisor()
+    assert sup.startup_timeout >= 30.0
+
+
+def test_atomic_write_restricted_json_create_overwrite_and_unlink(tmp_path: Path) -> None:
+    """受限 ACL 原子写应支持新建、同路径二次覆盖（os.replace）与删除（unlink）。"""
+    target = tmp_path / "gateway.runtime.json"
+    _atomic_write_restricted_json(target, {"a": 1})
+    assert json.loads(target.read_text(encoding="utf-8")) == {"a": 1}
+
+    _atomic_write_restricted_json(target, {"a": 2})
+    assert json.loads(target.read_text(encoding="utf-8")) == {"a": 2}
+
+    target.unlink()
+    assert not target.exists()
+
+
+def test_ensure_local_locked_terminates_spawned_process_on_state_persist_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """状态落盘失败时应回收已拉起子进程并原样抛出异常，避免孤儿进程泄漏。"""
+    import engram.backend.app.client.gateway_supervisor as sup_mod
+
+    sup = GatewaySupervisor(
+        url="http://127.0.0.1:18999",
+        runtime_dir=tmp_path / ".engram",
+        startup_timeout=2.0,
+    )
+    fake_proc = SimpleNamespace(pid=43210, poll=lambda: None)
+    terminated: list[int] = []
+    spawned_id: dict[str, str] = {}
+    probe_calls = 0
+
+    def _fake_spawn(token: str, instance_id: str) -> SimpleNamespace:
+        spawned_id["val"] = instance_id
+        return fake_proc
+
+    def _fake_probe_health(url: str, timeout: float = 1.0):
+        nonlocal probe_calls
+        probe_calls += 1
+        # 第一次外部探测返回 down，拉起子进程后探测返回 ready=True
+        if probe_calls == 1:
+            return "down", None
+        return "engram", {"ready": True, "instance_id": spawned_id["val"]}
+
+    monkeypatch.setattr(sup_mod, "_is_tcp_port_open", lambda h, p: False)
+    monkeypatch.setattr(sup_mod, "_probe_auth", lambda u, t, timeout=1.0: True)
+    monkeypatch.setattr(sup, "_spawn_gateway", _fake_spawn)
+    monkeypatch.setattr(sup_mod, "_probe_health", _fake_probe_health)
+    monkeypatch.setattr(sup_mod, "_get_process_create_time", lambda pid: 1234.5)
+    monkeypatch.setattr(
+        sup_mod,
+        "_atomic_write_restricted_json",
+        lambda path, data: (_ for _ in ()).throw(PermissionError("denied")),
+    )
+    monkeypatch.setattr(sup_mod, "_terminate_pid", lambda pid: terminated.append(pid))
+
+    with pytest.raises(PermissionError, match="denied"):
+        sup._ensure_local_locked()
+
+    assert terminated == [43210]
