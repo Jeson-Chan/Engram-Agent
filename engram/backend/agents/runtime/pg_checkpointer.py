@@ -40,7 +40,7 @@ async def create_pg_checkpointer(dsn: str | None = None) -> Checkpointer:
     """
     # 放在建池之前——快速失败不占连接资源；真实驱动路径必经此处
     # （lifespan / 独立调用方），fake saver 的测试 monkeypatch 本函数即可绕过。
-    from engram.backend.app.gateway.entry import assert_loop_compatible_for_pg
+    from engram.backend.agents.runtime.event_loop import assert_loop_compatible_for_pg
 
     assert_loop_compatible_for_pg()
 

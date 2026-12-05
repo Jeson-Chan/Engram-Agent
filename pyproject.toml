@@ -111,10 +111,6 @@ forbidden_modules = [
     "engram.backend.app.tui",
     "engram.backend.app.cli",
 ]
-ignore_imports = [
-    # Legacy reverse import tracked in quality/rule-candidates.md (move helper down to agents.runtime)
-    "engram.backend.agents.runtime.pg_checkpointer -> engram.backend.app.gateway.entry",
-]
 
 [[tool.importlinter.contracts]]
 name = "Memory schema and strategies must not directly import Postgres or FastAPI"
@@ -134,6 +130,8 @@ source_modules = [
     "engram.backend.app.gateway.memory_api",
     "engram.backend.app.gateway.execution_api",
     "engram.backend.app.gateway.status_api",
+    "engram.backend.app.gateway.mcp_api",
+    "engram.backend.app.gateway.skill_api",
     "engram.backend.app.gateway.views",
     "engram.backend.app.gateway.auth",
     "engram.backend.app.gateway.stream_buffer",
