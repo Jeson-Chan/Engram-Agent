@@ -64,7 +64,6 @@ def test_partition_isolation_between_threads() -> None:
     assert [t.content for t in part1.list()] == ["thread-1 memory"]
     assert [t.content for t in part2.list()] == ["thread-2 memory"]
     # 键按 thread 分区（键名含 thread id）
-    ids1 = {t.id for t in part1.list()}
     assert store._client.exists("engram:mem:default-user:thread-aaa:" + t1.id)
     assert not store._client.exists("engram:mem:default-user:thread-bbb:" + t1.id)
 

@@ -90,6 +90,8 @@ class SkillSelector:
         max_skills: int,
     ) -> list[SkillRecord]:
         """LLM 从候选选 ≤ max。失败返空（调用方 fallback）。"""
+        if self._llm is None:
+            return []
         catalog = self._build_catalog(candidates)
         prompt = (
             f"任务: {task}\n\n可用 skill 目录:\n{catalog}\n\n"

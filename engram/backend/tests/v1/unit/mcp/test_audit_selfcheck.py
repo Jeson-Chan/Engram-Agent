@@ -1,6 +1,5 @@
 """Batch B6 self-check: McpAuditMiddleware (structural, no real agent runtime)."""
 import asyncio
-import time
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 

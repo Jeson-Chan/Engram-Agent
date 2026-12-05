@@ -43,7 +43,7 @@ def _extract_text(content: Any) -> str:
     return str(content) if content else ""
 
 
-def _extract_reasoning(chunk: AIMessageChunk) -> str:
+def _extract_reasoning(chunk: AIMessage | AIMessageChunk) -> str:
     """提取 reasoning_content delta（deepseek 等 thinking token）。"""
     additional = getattr(chunk, "additional_kwargs", {}) or {}
     return additional.get("reasoning_content", "") or ""
@@ -111,9 +111,9 @@ class EngramStreamClient:
         seen_ids: set[str] = set()
         streamed_ids: set[str] = set()
         seen_tool_call_ids: set[str] = set()
-        _internal_answer_ids: set[str] = set()  # sync invoke 内部 LLM 响应（tag 未传播时 fallback）
-        _answer_buffers: dict[str, str] = {}    # msg_id → 累积 answer 文本（selector 检测缓冲）
-        _answer_safe: set[str] = set()          # msg_id 确认非 selector 输出（直接 yield）
+        _internal_answer_ids: set[str | None] = set()  # sync invoke 内部 LLM 响应（tag 未传播时 fallback）
+        _answer_buffers: dict[str | None, str] = {}    # msg_id → 累积 answer 文本（selector 检测缓冲）
+        _answer_safe: set[str | None] = set()          # msg_id 确认非 selector 输出（直接 yield）
         first_values_frame = True
 
         async for item in self._graph.astream(
@@ -132,15 +132,17 @@ class EngramStreamClient:
             # （如 DefaultStrategy compaction_start/progress/end）
             if mode == "custom":
                 if isinstance(chunk, dict) and "type" in chunk:
-                    yield StreamEvent(
+                    ev = StreamEvent(
                         type=chunk["type"],
                         content=chunk.get("content", ""),
                         tool_name=chunk.get("tool_name"),
                         tool_args=chunk.get("tool_args"),
                         tool_result=chunk.get("tool_result"),
                         msg_id=chunk.get("msg_id"),
-                        **({"skills": chunk.get("skills", [])} if chunk.get("skills") is not None else {}),
                     )
+                    if chunk.get("skills") is not None:
+                        ev["skills"] = chunk.get("skills", [])
+                    yield ev
                 continue
 
             if mode == "messages":
@@ -205,7 +207,8 @@ class EngramStreamClient:
                             if first and first not in ('{', '`'):
                                 _answer_safe.add(msg_id)
                                 _answer_buffers.pop(msg_id, None)
-                                streamed_ids.add(msg_id)
+                                if msg_id:
+                                    streamed_ids.add(msg_id)
                                 yield StreamEvent(
                                     type="answer", content=buf,
                                     tool_name=None, tool_args=None, tool_result=None, msg_id=msg_id,
@@ -214,7 +217,8 @@ class EngramStreamClient:
                                 # 超 selector 输出长度上限 → 确认非 selector，flush
                                 _answer_safe.add(msg_id)
                                 _answer_buffers.pop(msg_id, None)
-                                streamed_ids.add(msg_id)
+                                if msg_id:
+                                    streamed_ids.add(msg_id)
                                 yield StreamEvent(
                                     type="answer", content=buf,
                                     tool_name=None, tool_args=None, tool_result=None, msg_id=msg_id,
@@ -367,7 +371,8 @@ class EngramStreamClient:
             if mid in _internal_answer_ids or mid in streamed_ids:
                 continue
             if not _is_skills_selector_output(buf):
-                streamed_ids.add(mid)
+                if mid:
+                    streamed_ids.add(mid)
                 yield StreamEvent(
                     type="answer", content=buf,
                     tool_name=None, tool_args=None, tool_result=None, msg_id=mid,

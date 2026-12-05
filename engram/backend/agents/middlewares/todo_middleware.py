@@ -17,7 +17,11 @@ from typing import Any, override
 
 from langchain.agents.middleware import TodoListMiddleware
 from langchain.agents.middleware.todo import Todo
-from langchain.agents.middleware.types import ModelRequest, ModelResponse, hook_config
+from langchain.agents.middleware.types import (
+    ModelRequest,
+    ModelResponse,
+    hook_config,
+)
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.runtime import Runtime
 
@@ -149,8 +153,8 @@ class TodoMiddleware(TodoListMiddleware):
         return self._get_thread_id(runtime), self._get_run_id(runtime)
 
     @override
-    def before_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
-        todos: list[Todo] = state.get("todos") or []  # type: ignore[assignment]
+    def before_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
+        todos: list[Todo] = state.get("todos") or []
         messages = state.get("messages") or []
 
         # Layer 1: context-loss detection
@@ -193,7 +197,7 @@ class TodoMiddleware(TodoListMiddleware):
         return None
 
     @override
-    async def abefore_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    async def abefore_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         return self.before_model(state, runtime)
 
     # ------------------------------------------------------------------ #
@@ -239,7 +243,7 @@ class TodoMiddleware(TodoListMiddleware):
 
     @hook_config(can_jump_to=["model"])
     @override
-    def after_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    def after_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         # 1. Preserve base class logic (parallel write_todos detection).
         base_result = super().after_model(state, runtime)
         if base_result is not None:
@@ -262,7 +266,7 @@ class TodoMiddleware(TodoListMiddleware):
             return step_update or None
 
         # 4. Allow exit when all todos are completed or none exist.
-        todos: list[Todo] = state.get("todos") or []  # type: ignore[assignment]
+        todos: list[Todo] = state.get("todos") or []
         if not todos or all(t.get("status") == "completed" for t in todos):
             return step_update or None
 
@@ -284,7 +288,7 @@ class TodoMiddleware(TodoListMiddleware):
 
     @hook_config(can_jump_to=["model"])
     @override
-    async def aafter_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    async def aafter_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         return self.after_model(state, runtime)
 
     # ------------------------------------------------------------------ #
@@ -296,7 +300,7 @@ class TodoMiddleware(TodoListMiddleware):
         self,
         request: ModelRequest,
         handler: Callable[[ModelRequest], ModelResponse],
-    ) -> ModelResponse:
+    ) -> ModelResponse[Any] | AIMessage:
         reminders = self._drain_completion_reminders(request.runtime)
         if not reminders:
             return super().wrap_model_call(request, handler)
@@ -315,7 +319,7 @@ class TodoMiddleware(TodoListMiddleware):
         self,
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
-    ) -> ModelResponse:
+    ) -> ModelResponse[Any] | AIMessage:
         reminders = self._drain_completion_reminders(request.runtime)
         if not reminders:
             return await super().awrap_model_call(request, handler)
@@ -334,25 +338,25 @@ class TodoMiddleware(TodoListMiddleware):
     # ------------------------------------------------------------------ #
 
     @override
-    def before_agent(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    def before_agent(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         self._clear_other_runs(runtime)
         self._reset_nag_counters(runtime)
         return None
 
     @override
-    async def abefore_agent(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    async def abefore_agent(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         self._clear_other_runs(runtime)
         self._reset_nag_counters(runtime)
         return None
 
     @override
-    def after_agent(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    def after_agent(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         self._clear_run_state(runtime)
         _jump_budget.clear(runtime)
         return None
 
     @override
-    async def aafter_agent(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    async def aafter_agent(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         self._clear_run_state(runtime)
         _jump_budget.clear(runtime)
         return None

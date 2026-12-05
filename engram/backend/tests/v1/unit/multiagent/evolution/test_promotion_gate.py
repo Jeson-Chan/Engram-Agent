@@ -9,16 +9,11 @@
 """
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass
-from typing import Any
 
-import pytest
 
 from engram.backend.agents.multiagent.evolution.promotion_gate import (
     EvalResult,
     EvalTask,
-    Evaluator,
     PromotionGate,
     _wilson_ci,
 )
@@ -213,6 +208,7 @@ def test_decide_accept_candidate_ci_above_baseline():
     )
     decision = gate.decide(candidate, baseline, eval_result)
     # 0.55 > 0.64? No → REJECT（baseline CI 上界 0.64 > candidate 下界 0.55）
+    assert decision == PromotionDecision.REJECT
 
 
 def test_decide_accept_clear_separation():

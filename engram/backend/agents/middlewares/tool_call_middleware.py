@@ -177,7 +177,7 @@ class ToolCallMiddleware(AgentMiddleware):
     破坏 API pairing（AIMessage(tool_calls) 后必须紧跟 ToolMessage）。
     """
 
-    state_schema = ThreadState  # type: ignore[assignment]
+    state_schema = ThreadState
 
     def __init__(self, retry_budget: int = _RETRY_BUDGET, hard_budget: int = _HARD_BUDGET) -> None:
         self._retry_budget = retry_budget
@@ -186,51 +186,47 @@ class ToolCallMiddleware(AgentMiddleware):
         self._pending_summaries: dict[tuple[str, str], list[str]] = {}
         self._run_baselines: dict[tuple[str, str], int] = {}
 
-    def _queue_key(self, runtime: Runtime) -> tuple[str, str]:
+    def _queue_key(self, runtime: Any) -> tuple[str, str]:
         tid = str(_get_runtime_value(runtime, "thread_id", None) or "default")
         rid = str(_get_runtime_value(runtime, "run_id", None) or "default")
         return (tid, rid)
 
-    def _queue_summary(self, runtime: Runtime, text: str) -> None:
+    def _queue_summary(self, runtime: Any, text: str) -> None:
         key = self._queue_key(runtime)
         with self._lock:
             self._pending_summaries.setdefault(key, []).append(text)
 
-    def _drain_summaries(self, runtime: Runtime) -> list[str]:
+    def _drain_summaries(self, runtime: Any) -> list[str]:
         key = self._queue_key(runtime)
         with self._lock:
             return self._pending_summaries.pop(key, None) or []
 
-    def _set_baseline(self, runtime: Runtime, count: int) -> None:
+    def _set_baseline(self, runtime: Any, count: int) -> None:
         key = self._queue_key(runtime)
         with self._lock:
             self._run_baselines[key] = count
 
-    def _run_tool_count(self, runtime: Runtime, errors: list) -> int:
+    def _run_tool_count(self, runtime: Any, errors: list) -> int:
         """per-run 工具调用数 = len(errors) - baseline（baseline 在 before_agent 记录）。"""
         key = self._queue_key(runtime)
         with self._lock:
             baseline = self._run_baselines.get(key, 0)
         return max(0, len(errors) - baseline)
 
-    def _run_errors_slice(self, runtime: Runtime, errors: list) -> list:
+    def _run_errors_slice(self, runtime: Any, errors: list) -> list:
         """返回当前 run 的 errors 切片（baseline 之后），用于 per-run retry budget。"""
         key = self._queue_key(runtime)
         with self._lock:
             baseline = self._run_baselines.get(key, 0)
         return errors[baseline:] if baseline > 0 else errors
 
-    def _journal(self, runtime: Runtime) -> Any:
+    def _journal(self, runtime: Any) -> Any:
         return _get_runtime_value(runtime, "journal", None)
 
-    def _emit(self, runtime: Runtime, event_type: str, payload: dict) -> None:
+    def _emit(self, runtime: Any, event_type: str, payload: dict) -> None:
         j = self._journal(runtime)
         if j is not None:
             j.append(event_type, payload)
-
-    @override
-    def before_agent(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
-        return None
 
     def _build_failure_summary(self, errors: list, tool_name: str) -> str:
         """F8.2：结构化失败摘要（错误类型→原因模板）。"""
@@ -242,11 +238,11 @@ class ToolCallMiddleware(AgentMiddleware):
         return "\n".join(lines)
 
     def _process_result(
-        self, request: ToolCallRequest, result: Any, runtime: Runtime, exc: Exception | None,
+        self, request: ToolCallRequest, result: Any, runtime: Any, exc: Exception | None,
     ) -> Any:
         """返回阶段处理：记 errors 账本 + 失败摘要 + 硬预算。"""
         tool_name = request.tool_call.get("name", "")
-        call_id = request.tool_call.get("id", "")
+        call_id = request.tool_call.get("id") or ""
         state = request.state
         errors = state.get("errors") or [] if isinstance(state, dict) else []
         # per-run errors slice 用于 retry budget 判定
@@ -318,7 +314,7 @@ class ToolCallMiddleware(AgentMiddleware):
 
         # 合并：若 result 已是 Command（内层 Evidence 返回），合并 errors 进 update
         if isinstance(result, Command):
-            merged = dict(result.update)
+            merged = dict(result.update or {})
             merged.setdefault("errors", []).extend(update["errors"])
             return Command(update=merged)
         # 非 Command（原 ToolMessage 或异常）：返 Command 带 errors + result ToolMessage

@@ -38,7 +38,6 @@ _sandbox_image_available() or pytest.skip(
 from engram.backend.agents.sandbox.docker.docker_sandbox_provider import (  # noqa: E402
     DockerSandboxProvider,
 )
-from engram.backend.agents.sandbox.runtimes.docker_runtime import DockerRuntime  # noqa: E402
 
 
 @pytest.fixture

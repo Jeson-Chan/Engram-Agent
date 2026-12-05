@@ -17,7 +17,6 @@ TUI 内不能 input() 阻塞问答（冻死事件循环）——engram init 的�
 """
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any

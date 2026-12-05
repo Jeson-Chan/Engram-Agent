@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import subprocess
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from engram.backend.agents.sandbox.docker.executor import (
     DockerExecutor,

@@ -165,8 +165,8 @@ def _load_specialist(
         from engram.backend.agents.multiagent.credentials.codex_credential import (
             CodexCredentialProvider,
         )
-        cred = CodexCredentialProvider().get_credential()
-        if cred is None:
+        codex_cred = CodexCredentialProvider().get_credential()
+        if codex_cred is None:
             return None
         from engram.backend.agents.multiagent.specialists.codex_specialist import (
             CodexSpecialist,
@@ -183,8 +183,8 @@ def _load_specialist(
         from engram.backend.agents.multiagent.credentials.claude_credential import (
             ClaudeCredentialProvider,
         )
-        cred = ClaudeCredentialProvider().get_credential()
-        if cred is None:
+        claude_cred = ClaudeCredentialProvider().get_credential()
+        if claude_cred is None:
             return None
         from engram.backend.agents.multiagent.specialists.claude_code_specialist import (
             ClaudeCodeSpecialist,

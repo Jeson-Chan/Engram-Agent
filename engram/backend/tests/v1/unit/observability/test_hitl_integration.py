@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import time
 
 from engram.backend.agents.observability.activity_tracker import RunActivityTracker
 from engram.backend.agents.observability.stall_tracker import StallTracker
 from engram.backend.agents.observability.situation_report import (
     build_programmatic_report,
-    synthesize_options_with_llm,
 )
 from engram.backend.app.cli.status_bar import build_bottom_toolbar
 

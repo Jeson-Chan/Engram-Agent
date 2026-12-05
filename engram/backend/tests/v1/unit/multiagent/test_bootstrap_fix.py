@@ -16,7 +16,7 @@ M2 验证（tasks.md 2.4）：
 from __future__ import annotations
 
 import logging
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -30,10 +30,6 @@ from engram.backend.agents.multiagent.bootstrap import (
 )
 from engram.backend.agents.multiagent.config import MultiAgentConfig
 from engram.backend.agents.multiagent.runtimes.subagent_runtime import SubagentRuntime
-from engram.backend.agents.multiagent.types import (
-    SpecialistCapabilities,
-    SpecialistCapability,
-)
 
 
 # ---------------------------------------------------------------------------

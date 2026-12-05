@@ -14,7 +14,7 @@ INVARIANT：
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import override
+from typing import TYPE_CHECKING, cast, override
 
 from langchain.agents.middleware.types import (
     AgentMiddleware,
@@ -22,6 +22,9 @@ from langchain.agents.middleware.types import (
     ModelRequest,
     ModelResponse,
 )
+
+if TYPE_CHECKING:
+    from langchain_core.language_models import BaseChatModel
 
 from engram.backend.agents.config.reasoning_effort import (
     effort_kwargs,
@@ -40,7 +43,7 @@ class RuntimeKnobsMiddleware(AgentMiddleware):
         kwargs = effort_kwargs(provider_kind_for_model(getattr(request, "model", None)), level)
         if not kwargs:
             return request
-        return request.override(model=request.model.bind(**kwargs))
+        return request.override(model=cast("BaseChatModel", request.model.bind(**kwargs)))
 
     @override
     def wrap_model_call(

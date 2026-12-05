@@ -17,9 +17,7 @@ from engram.backend.agents.skill.hub.hub_store import (
     AuditLog,
     HubLockEntry,
     HubLockFile,
-    ScanResult,
     SkillsGuard,
-    TRUSTED_REPOS,
 )
 
 

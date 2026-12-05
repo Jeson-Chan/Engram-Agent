@@ -13,13 +13,12 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from langchain.agents.middleware.types import AgentMiddleware
 from langchain_core.messages import ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
-from langgraph.runtime import Runtime
 
 from engram.backend.agents.middlewares.run_journal_middleware import _get_runtime_value
 from engram.backend.agents.middlewares.tagged_context_middleware import (
@@ -105,10 +104,10 @@ class McpAuditMiddleware(AgentMiddleware):
         self._registry = registry
         self._sanitizer = sanitizer or CredentialSanitizer()
 
-    def _journal(self, runtime: Runtime) -> Any:
+    def _journal(self, runtime: Any) -> Any:
         return _get_runtime_value(runtime, "journal", None)
 
-    def _emit(self, runtime: Runtime, event_type: str, payload: dict) -> None:
+    def _emit(self, runtime: Any, event_type: str, payload: dict[str, Any]) -> None:
         journal = self._journal(runtime)
         if journal is not None:
             try:
@@ -119,8 +118,8 @@ class McpAuditMiddleware(AgentMiddleware):
     async def _execute_fallback(
         self,
         fallback_entry: ToolEntry,
-        runtime: Runtime,
-        tool_call: dict,
+        runtime: Any,
+        tool_call: Mapping[str, Any],
         *,
         reason: str,
         primary_name: str,
@@ -226,10 +225,10 @@ class McpAuditMiddleware(AgentMiddleware):
 
     def _audit(
         self,
-        runtime: Runtime,
+        runtime: Any,
         tool_name: str,
         source: str,
-        tool_call: dict,
+        tool_call: Mapping[str, Any],
         result: Any,
         status: str,
         start: float,

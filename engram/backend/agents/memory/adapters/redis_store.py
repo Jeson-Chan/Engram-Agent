@@ -18,6 +18,7 @@ idempotent. Expired traces count as absent; index leftovers lazily cleaned.
 
 from __future__ import annotations
 
+import builtins
 import json
 import logging
 import time
@@ -65,11 +66,11 @@ class _Partition:
     def thread_id(self) -> str:
         return self._thread_id
 
-    def list(self) -> list:
+    def list(self) -> builtins.list[MemoryTrace]:
         """Alive memories within this partition (expired keys lazily pruned)."""
         return self._store._list_partition(self._user_id, self._thread_id)
 
-    def ids(self) -> list:
+    def ids(self) -> builtins.list[str]:
         return self._store._partition_ids(self._user_id, self._thread_id)
 
 

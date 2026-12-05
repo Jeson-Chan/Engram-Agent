@@ -65,7 +65,6 @@ def test_evolution_artifact_protocol_not_class_field():
     Protocol 的属性是抽象声明（函数定义），非 dataclass field。
     isinstance 检查走 runtime_checkable 结构匹配，非继承。
     """
-    import inspect
     # Protocol 类的属性是函数对象（抽象声明），非 dataclass field
     assert not dataclasses.is_dataclass(EvolutionArtifact)
     # Protocol 不应有 dataclass fields（frozen dataclass 实现各自定义字段）

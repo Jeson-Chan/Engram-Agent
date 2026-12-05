@@ -1,7 +1,6 @@
 """E2 store skill_evolutions 表单测 — record_evolution 持久 + get_evolution_history 回溯 + v1→v2 迁移。"""
 from __future__ import annotations
 
-import pytest
 
 from engram.backend.agents.skill.evolution.types import EvolutionRecord
 from engram.backend.agents.skill.store import SQLiteSkillStore

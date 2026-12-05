@@ -541,7 +541,6 @@ class TestDiscoverOrCreate:
         p._backend.destroy.assert_called_once_with(info)
 
     def test_extra_mounts_passed_to_create(self) -> None:
-        from engram.backend.agents.sandbox.types import PathMapping
         mount = MagicMock()
         mount.host_path = "/skills"
         mount.container_path = "/mnt/engram/skills"

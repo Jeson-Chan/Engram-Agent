@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from engram.backend.agents.agent_tools.builtin.skill_search import skill_search
 

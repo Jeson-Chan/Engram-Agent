@@ -21,7 +21,6 @@ from collections import defaultdict
 from typing import Callable
 
 from engram.backend.agents.memory.memory_store import MemoryStore
-from engram.backend.agents.memory.retriever import Retriever
 from engram.backend.agents.memory.schema import MemoryTrace
 from engram.backend.agents.memory.strategies.default._constants import BM25_PARAMS
 from engram.backend.agents.memory.strategies.default.decay import EbbinghausDecayPolicy

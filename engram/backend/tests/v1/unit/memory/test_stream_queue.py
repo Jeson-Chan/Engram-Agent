@@ -13,13 +13,11 @@ fakeredis 支持 xadd/xreadgroup/xack/xpending/xautoclaim（语义级实现）�
 from __future__ import annotations
 
 import os
-import time
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from engram.backend.agents.memory.stream_queue import (
-    GROUP_NAME,
     STREAM_KEY,
     StreamConsolidationConsumer,
     StreamConsolidationQueue,

@@ -13,7 +13,6 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 from fastapi.testclient import TestClient
 
 from engram.backend.agents.journal.run_journal import RunJournal

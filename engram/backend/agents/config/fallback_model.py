@@ -7,12 +7,14 @@ deepseek 作为链尾兜底。bind_tools 对链内每个 model 绑定，返回�
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from typing import Any, override
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import BaseTool
 from pydantic import PrivateAttr
 
 
@@ -99,9 +101,18 @@ class FallbackChatModel(BaseChatModel):
         raise last_exc
 
     @override
-    def bind_tools(self, tools: list[Any], **kwargs: Any) -> "FallbackChatModel":
+    def bind_tools(
+        self,
+        tools: Sequence[dict[str, Any] | type | Callable[..., Any] | BaseTool],
+        *,
+        tool_choice: str | None = None,
+        **kwargs: Any,
+    ) -> "FallbackChatModel":
         """对链内每个 model 绑定 tools，返回新的 FallbackChatModel（_active 重置）。"""
-        bound = [m.bind_tools(tools, **kwargs) for m in self.models]
+        bind_kwargs = dict(kwargs)
+        if tool_choice is not None:
+            bind_kwargs["tool_choice"] = tool_choice
+        bound = [m.bind_tools(tools, **bind_kwargs) for m in self.models]
         return FallbackChatModel(models=bound, provider_names=list(self.provider_names))
 
     @property

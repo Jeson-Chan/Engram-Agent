@@ -16,7 +16,7 @@ from langchain.agents.middleware.types import (
     ModelRequest,
     ModelResponse,
 )
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import AnyMessage, SystemMessage
 
 from engram.backend.agents.state.types import ThreadState
 
@@ -40,7 +40,7 @@ def _flatten_content(content: object) -> str:
 class MessageNormalizerMiddleware(AgentMiddleware):
     """wrap_model_call 合并 SystemMessage 为单条 leading（公共固定）。"""
 
-    state_schema = ThreadState  # type: ignore[assignment]
+    state_schema = ThreadState
 
     @staticmethod
     def _coalesce(request: ModelRequest) -> ModelRequest | None:
@@ -60,7 +60,7 @@ class MessageNormalizerMiddleware(AgentMiddleware):
             id=first.id,
             additional_kwargs=merged_kwargs,
         )
-        non_system = [m for m in request.messages if not isinstance(m, SystemMessage)]
+        non_system: list[AnyMessage] = [m for m in request.messages if not isinstance(m, SystemMessage)]
         return request.override(system_message=merged, messages=non_system)
 
     @override

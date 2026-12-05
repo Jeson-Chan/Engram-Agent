@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import contextvars
 import json
-from typing import Any
+from typing import Any, cast
 
 from langchain_core.tools import BaseTool, tool
 
@@ -35,23 +35,24 @@ from engram.backend.agents.multiagent.types import (
     SpecialistRequest,
     SubagentRequest,
 )
+from engram.backend.agents.state.types import ThreadState
 
 _current_state: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "multiagent_state", default=None,
 )
 
 
-def set_current_state(state: dict) -> None:
+def set_current_state(state: dict | ThreadState) -> None:
     """OrchestrationMiddleware 调用：设置当前 ThreadState 供 tool handler 读取。"""
-    _current_state.set(state)
+    _current_state.set(cast(dict, state))
 
 
-def get_current_state() -> dict:
+def get_current_state() -> ThreadState:
     """tool handler 调用：获取当前 ThreadState（未设置时返空 dict）。"""
-    return _current_state.get() or {}
+    return cast(ThreadState, _current_state.get() or {})
 
 
-def _extract_sandbox_id(state: dict, sandbox_id: str | None) -> str | None:
+def _extract_sandbox_id(state: dict | ThreadState, sandbox_id: str | None) -> str | None:
     if sandbox_id is not None:
         return sandbox_id
     sandbox = state.get("sandbox")

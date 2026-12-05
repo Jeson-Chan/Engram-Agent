@@ -8,7 +8,7 @@ import pytest
 from langchain_core.tools import tool
 
 from engram.backend.agents.agent_tools.mcp_metadata import MCP_SERVER_METADATA_KEY, is_mcp_tool
-from engram.backend.agents.mcp import McpConfig, McpManager, McpServerConfig, ToolEntry, ToolRegistry
+from engram.backend.agents.mcp import McpConfig, McpManager, McpServerConfig, ToolEntry
 
 
 @tool("mcp_alpha")
@@ -34,7 +34,6 @@ def test_loader_tags_registered_mcp_tools() -> None:
     cfg = McpConfig(
         servers={"srv1": McpServerConfig(name="srv1", transport="http", url="https://example.com")}
     )
-    reg = ToolRegistry(cfg)
     mgr = McpManager(cfg)
 
     class _FakeClient:

@@ -21,6 +21,7 @@ class StreamEvent(_StreamEventBase, total=False):
     """budget_update 等扩展事件字段。"""
 
     budget: dict | None
+    skills: list | None
 
 
 def _strip_skills_leak(text: str) -> str:

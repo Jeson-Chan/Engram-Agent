@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from unittest.mock import patch
 
 import pytest
 
@@ -11,7 +10,6 @@ from engram.backend.agents.sandbox.guards.local_security_guard import (
 )
 from engram.backend.agents.sandbox.local.local_sandbox_provider import (
     LocalSandboxProvider,
-    _deterministic_sandbox_id,
 )
 from engram.backend.agents.sandbox.runtimes.local_runtime import LocalRuntime
 from engram.backend.agents.sandbox.sandbox import Sandbox
@@ -78,7 +76,7 @@ class TestResetShutdown:
 
     def test_shutdown_closes_and_clears(self, provider: LocalSandboxProvider) -> None:
         sid = provider.acquire("thread-1", user_id="user-1")
-        sandbox = provider.get(sid)
+        assert provider.get(sid) is not None
         provider.shutdown()
         assert provider.get(sid) is None
 
@@ -88,7 +86,7 @@ class TestLRU:
         provider = LocalSandboxProvider(lru_size=2)
         sid1 = provider.acquire("t1", user_id="u1")
         sid2 = provider.acquire("t2", user_id="u1")
-        sandbox1 = provider.get(sid1)
+        assert provider.get(sid1) is not None
         sid3 = provider.acquire("t3", user_id="u1")
         assert provider.get(sid1) is None
         assert provider.get(sid2) is not None
@@ -178,7 +176,7 @@ class TestConcurrencySafety:
         sid1 = provider.acquire("t1", user_id="u1")
         sid2 = provider.acquire("t2", user_id="u1")
         provider.acquire("t1", user_id="u1")
-        sid3 = provider.acquire("t3", user_id="u1")
+        provider.acquire("t3", user_id="u1")
         assert provider.get(sid1) is not None
         assert provider.get(sid2) is None
 

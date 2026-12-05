@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import queue
 
-import pytest
 
 from engram.backend.agents.multiagent.evolution.metrics_view import (
     GlobalMetricsSnapshot,
@@ -239,7 +238,6 @@ def test_cooldown_per_profile_independent():
 
 def test_enqueue_writes_to_queue():
     """enqueue 写 queue.Queue."""
-    mv = _MockMetricsView()
     tm = _make_tm()
     from engram.backend.agents.multiagent.evolution.types import EvolutionTask
 
@@ -257,7 +255,6 @@ def test_per_profile_serial_by_daemon_thread():
 
     本测试验证 queue.put 不加锁（多 put 不阻塞），串行由消费端保证.
     """
-    mv = _MockMetricsView()
     tm = _make_tm()
     from engram.backend.agents.multiagent.evolution.types import EvolutionTask
 

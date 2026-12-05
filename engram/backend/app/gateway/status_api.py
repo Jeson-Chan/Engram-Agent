@@ -51,7 +51,11 @@ def _thread_id_of_run(app, run_id: str) -> str | None:
             if record is not None:
                 return record.get("thread_id")
         except Exception:
-            pass
+            logger.warning(
+                "RunStore lookup failed for run %s; falling back to RunManager",
+                run_id,
+                exc_info=True,
+            )
     runtime = getattr(app.state, "runtime", None)
     if runtime is not None:
         rec = runtime.run_manager.get_run(run_id)
@@ -68,7 +72,11 @@ def _status_of_run(app, run_id: str) -> str | None:
             if record is not None:
                 return record.get("status")
         except Exception:
-            pass
+            logger.warning(
+                "RunStore lookup failed for run %s; falling back to RunManager",
+                run_id,
+                exc_info=True,
+            )
     runtime = getattr(app.state, "runtime", None)
     if runtime is not None:
         rec = runtime.run_manager.get_run(run_id)

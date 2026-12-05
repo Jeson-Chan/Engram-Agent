@@ -47,12 +47,12 @@ def _decode_fields(fields: dict[Any, Any] | None) -> dict[str, str]:
     return {_text(k): _text(v) for k, v in fields.items()}
 
 
-def _messages_to_json(messages: list[BaseMessage]) -> list[dict]:
+def _messages_to_json(messages: list[BaseMessage]) -> list[dict[str, Any]]:
     """BaseMessage 列表 → 可 JSON 化的结构（type + content + ToolMessage 专有字段）。"""
-    out = []
+    out: list[dict[str, Any]] = []
     for m in messages:
         content = m.content if isinstance(m.content, str) else str(m.content)
-        item = {"type": m.__class__.__name__, "content": content}
+        item: dict[str, Any] = {"type": m.__class__.__name__, "content": content}
         if m.__class__.__name__ == "ToolMessage":
             item["tool_call_id"] = getattr(m, "tool_call_id", "")
             if getattr(m, "name", None):

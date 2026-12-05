@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import HumanMessage, ToolMessage
 
 from engram.backend.agents.middlewares.tool_call_middleware import ToolCallMiddleware
 
@@ -28,7 +28,7 @@ def _request(tool_name: str = "web_search", call_id: str = "tc1", state: dict | 
 def _handler_returning_error(result_count: int = 1):
     """返回含 'no results found' 的 ToolMessage（触发 empty 业务失败分类）。"""
     return ToolMessage(
-        content=f'{{"error": "Search failed: No results found.", "query": "test"}}',
+        content='{"error": "Search failed: No results found.", "query": "test"}',
         tool_call_id="tc1",
         name="web_search",
     )
@@ -42,7 +42,7 @@ def test_failure_summary_queued_not_in_messages() -> None:
     for i in range(3):
         req = _request(call_id=f"tc{i}", state=state)
         result = _handler_returning_error()
-        cmd = mw.wrap_tool_call(req, lambda r: result)
+        mw.wrap_tool_call(req, lambda r: result)
         # 模拟 state 更新（errors 累积）
         state = {"errors": (state.get("errors") or []) + [{"tool_name": "web_search", "attempt": i + 1, "kind": "failure"}]}
 

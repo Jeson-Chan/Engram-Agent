@@ -6,7 +6,6 @@
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -16,7 +15,6 @@ from engram.backend.agents.skill.hub.hub_store import (
     AuditLog,
     HubLockEntry,
     HubLockFile,
-    ScanResult,
     SkillsGuard,
 )
 from engram.backend.agents.skill.hub.installer import Installer

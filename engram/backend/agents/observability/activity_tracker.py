@@ -11,7 +11,7 @@ Design: design_docs/45 §3.8.1
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable
 
 

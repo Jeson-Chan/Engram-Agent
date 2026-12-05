@@ -16,7 +16,7 @@ import shutil
 import sqlite3
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from engram.backend.agents.journal.events import utc_now_iso
 from engram.backend.agents.skill.types import (
@@ -879,6 +879,6 @@ class SQLiteSkillStore:
 
     def close(self) -> None:
         with self._mu:
-            if self._conn is not None:
+            if getattr(self, "_conn", None) is not None:
                 self._conn.close()
-                self._conn = None
+                cast(Any, self)._conn = None

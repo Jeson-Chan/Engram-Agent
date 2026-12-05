@@ -9,7 +9,6 @@ Design (spec.md L2EvolutionWorker Requirement + 42 doc S7.4):
 from __future__ import annotations
 
 import queue
-import threading
 import time
 from unittest.mock import MagicMock
 
@@ -18,23 +17,19 @@ import pytest
 from engram.backend.agents.multiagent.evolution.evolution_mutator import (
     EvolutionMutator,
     EvolutionResult as MutatorResult,
-    LLMCaller,
 )
 from engram.backend.agents.multiagent.evolution.failure_focuser import FailureFocuser
 from engram.backend.agents.multiagent.evolution.metrics_l2 import OrchestrationMetricsL2
 from engram.backend.agents.multiagent.evolution.metrics_view import (
     GlobalMetricsSnapshot,
-    SpecialistMetricsSnapshot,
 )
 from engram.backend.agents.multiagent.evolution.promotion_gate import (
-    EvalResult,
     PromotionGate,
 )
 from engram.backend.agents.multiagent.evolution.types import (
     ContextSummaryTemplate,
     EvolutionTask,
     FailureCategory,
-    FailureStats,
     PromotionDecision,
     TriggerSource,
 )

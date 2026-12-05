@@ -47,7 +47,6 @@ from engram.backend.app.tui.cockpit import (
 )
 from engram.backend.app.tui.guide_screen import GuideScreen
 from engram.backend.app.tui.conversation import ConversationLog
-from engram.backend.app.tui.help_screen import HelpRequestScreen
 from engram.backend.app.tui.mcp_panel import McpPanel
 from engram.backend.app.tui.side_panel import SidePanel
 from engram.backend.app.tui.status_bar import StatusBar

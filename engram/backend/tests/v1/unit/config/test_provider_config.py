@@ -4,7 +4,6 @@ from engram.backend.agents.config.provider_config import (
     ProviderConfig,
     ProviderConfigError,
     discover_available_providers,
-    get_provider_config,
     select_provider_config,
 )
 

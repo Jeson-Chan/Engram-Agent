@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import sqlite3
 
-import pytest
 
 from engram.backend.app.gateway.registry import SessionRegistry
 from engram.backend.app.gateway.session_store import (

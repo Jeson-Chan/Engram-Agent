@@ -19,11 +19,11 @@ from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, Field
 
 from engram.backend.agents.runtime.checkpointer import get_checkpointer
 from engram.backend.app.gateway.stream_buffer import (
-    ActiveRun,
     RunAlreadyActiveError,
     RunExecutionRegistry,
     format_control_sse,
@@ -152,7 +152,11 @@ def _find_report_path(app: FastAPI, run_id: str) -> Path | None:
                 if rp and Path(rp).is_file():
                     return Path(rp)
         except Exception:
-            pass
+            logger.warning(
+                "RunStore lookup failed for run %s; falling back to active registry/disk",
+                run_id,
+                exc_info=True,
+            )
 
     exec_registry: RunExecutionRegistry | None = getattr(
         app.state, "execution_registry", None
@@ -200,7 +204,7 @@ def _persist_report_if_needed(
 
 async def _load_thread_messages(app: FastAPI, thread_id: str) -> list[Any]:
     """从 graph 或全局 Checkpointer 读取指定 thread_id 的历史消息列表。"""
-    config = {"configurable": {"thread_id": thread_id}}
+    config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
     runtime = getattr(app.state, "runtime", None)
     leader = getattr(runtime, "leader_agent", None) if runtime is not None else None
     graph = getattr(leader, "graph", None) if leader is not None else None

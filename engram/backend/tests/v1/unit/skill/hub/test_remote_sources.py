@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from engram.backend.agents.skill.hub.sources.well_known_source import WellKnownSource
 from engram.backend.agents.skill.hub.sources.claude_marketplace_source import (

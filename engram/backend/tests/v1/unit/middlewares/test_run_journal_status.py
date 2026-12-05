@@ -5,7 +5,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import pytest
 from langchain_core.messages import ToolMessage
 
 from engram.backend.agents.middlewares.run_journal_middleware import (
@@ -46,8 +45,6 @@ class TestResultStatus:
 class TestJournalRecordsErrorStatus:
     def _make_middleware(self) -> tuple[RunJournalMiddleware, MagicMock]:
         journal = MagicMock()
-        runtime = SimpleNamespace(context={"journal": journal, "run_id": "run-1"})
-        request = SimpleNamespace(runtime=runtime, tool_call={"name": "bash", "args": {}})
         mw = RunJournalMiddleware()
         return mw, journal
 

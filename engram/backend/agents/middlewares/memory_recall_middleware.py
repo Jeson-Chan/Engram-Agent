@@ -26,7 +26,6 @@ from langchain.agents.middleware.types import AgentMiddleware
 from langchain_core.messages import HumanMessage
 from langgraph.runtime import Runtime
 
-from engram.backend.agents.memory.schema import MemoryTrace
 from engram.backend.agents.memory.strategies.default.manager import set_turn_id
 from engram.backend.agents.memory.types import MemoryQuery, RetrievalResult
 from engram.backend.agents.state.types import ThreadState
@@ -65,7 +64,7 @@ class MemoryMiddleware(AgentMiddleware):
     注入方式：per-call HumanMessage（保护 prompt caching）。
     """
 
-    state_schema = ThreadState  # type: ignore[assignment]
+    state_schema = ThreadState
 
     def __init__(
         self,
@@ -89,7 +88,7 @@ class MemoryMiddleware(AgentMiddleware):
         self._token_budget = token_budget
 
     async def abefore_model(
-        self, state: ThreadState, runtime: Runtime
+        self, state: Any, runtime: Runtime
     ) -> dict[str, Any] | None:
         """before_model：召回 + 注入 per-call HumanMessage + set_turn_id 注入。
 
@@ -139,7 +138,7 @@ class MemoryMiddleware(AgentMiddleware):
         }
 
     async def aafter_model(
-        self, state: ThreadState, runtime: Runtime
+        self, state: Any, runtime: Runtime
     ) -> dict[str, Any] | None:
         """after_model：清除 turn_id + 可选抽取（默认关，走 Phase 2 cron L5）。"""
         # 清除 turn_id（traceability C，无论 before_model 是否注入都清除）
@@ -152,7 +151,7 @@ class MemoryMiddleware(AgentMiddleware):
         # Layer 4 仅保留 hook，不实现抽取逻辑
         return None
 
-    def _extract_query(self, state: ThreadState) -> str:
+    def _extract_query(self, state: Any) -> str:
         """从最后一条 user message 提取 query。"""
         messages = state.get("messages", []) or []
         # 从后往前找最后一条 HumanMessage
@@ -185,7 +184,7 @@ class MemoryMiddleware(AgentMiddleware):
             current_len += len(line) + 1
         return "\n".join(lines)
 
-    def _build_turn_id(self, state: ThreadState, runtime: Runtime) -> str:
+    def _build_turn_id(self, state: Any, runtime: Runtime) -> str:
         """构造 turn_id（traceability C，关联记忆操作到对话轮次）。
 
         E2E 缺陷 D：thread_id 从 langgraph get_config() 取真实值——

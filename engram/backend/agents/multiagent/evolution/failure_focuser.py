@@ -93,7 +93,7 @@ class FailureFocuser:
             if cat not in _NON_EVOLVABLE_CATEGORIES
         }
         dominant = (
-            max(evolvable_cats, key=evolvable_cats.get) if evolvable_cats else None
+            max(evolvable_cats, key=lambda c: evolvable_cats[c]) if evolvable_cats else None
         )
 
         return FailureStats(

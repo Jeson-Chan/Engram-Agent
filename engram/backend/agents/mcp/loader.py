@@ -13,7 +13,7 @@ import asyncio
 import logging
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -152,7 +152,7 @@ class McpLoader:
             env_guard = self._get_env_guard()
             filtered_env = env_guard.check_env(server.env) if env_guard else dict(server.env)
             connection = _build_connection(server, filtered_env)
-            client = MultiServerMCPClient({server.name: connection})
+            client = MultiServerMCPClient(cast("dict[str, Any]", {server.name: connection}))
             try:
                 tools = await asyncio.wait_for(
                     client.get_tools(),
@@ -226,7 +226,9 @@ class McpLoader:
         results = await asyncio.gather(*tasks, return_exceptions=True)
         all_tools: list[BaseTool] = []
         for server, result in zip(enabled_servers, results):
-            if isinstance(result, Exception):
+            if isinstance(result, BaseException):
+                if not isinstance(result, Exception):
+                    raise result
                 sanitized_err = self._sanitize(result)
                 logger.error("server %s failed: %s", server.name, sanitized_err)
                 self._server_health[server.name] = {
@@ -261,7 +263,9 @@ class McpLoader:
             results = await asyncio.gather(*tasks, return_exceptions=True)
             all_tools: list[BaseTool] = []
             for server, result in zip(enabled_servers, results):
-                if isinstance(result, Exception):
+                if isinstance(result, BaseException):
+                    if not isinstance(result, Exception):
+                        raise result
                     sanitized_err = self._sanitize(result)
                     self._server_health[server.name] = {
                         "status": "unhealthy",

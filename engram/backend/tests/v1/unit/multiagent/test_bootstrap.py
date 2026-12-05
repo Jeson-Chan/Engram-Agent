@@ -1,12 +1,11 @@
 """Multi-Agent bootstrap 单测 — 反射加载 + 凭证缺失 disabled + enabled=false 不装配。"""
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from engram.backend.agents.multiagent.bootstrap import (
-    MultiAgentSetup,
     _EMPTY_SETUP,
     setup_multiagent,
 )

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from engram.backend.agents.multiagent.evolution.types import (
@@ -22,7 +22,6 @@ from engram.backend.agents.multiagent.evolution.types import (
 
 if TYPE_CHECKING:
     from engram.backend.agents.multiagent.eval.bridge import EvalBridge
-    from engram.backend.agents.multiagent.eval.types import EvalContext
 
 
 @dataclass(frozen=True)

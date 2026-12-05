@@ -22,7 +22,6 @@ from engram.backend.agents.multiagent.evolution.budget_guard import (
 from engram.backend.agents.multiagent.evolution.evolution_mutator import EvolutionMutator
 from engram.backend.agents.multiagent.evolution.failure_focuser import FailureFocuser
 from engram.backend.agents.multiagent.evolution.metrics_l2 import OrchestrationMetricsL2
-from engram.backend.agents.multiagent.evolution.metrics_view import MetricsView
 from engram.backend.agents.multiagent.evolution.promotion_gate import PromotionGate
 from engram.backend.agents.multiagent.evolution.trigger_manager import (
     TriggerManager,

@@ -13,16 +13,16 @@ import logging
 import queue
 import threading
 import time
-from typing import Any
+from typing import Any, cast
 
 from engram.backend.agents.multiagent.evolution.evolution_mutator import EvolutionMutator
 from engram.backend.agents.multiagent.evolution.failure_focuser import FailureFocuser
 from engram.backend.agents.multiagent.evolution.metrics_l2 import OrchestrationMetricsL2
 from engram.backend.agents.multiagent.evolution.metrics_view import MetricsView
 from engram.backend.agents.multiagent.evolution.types import (
+    EvolutionArtifact,
     EvolutionResult,
     EvolutionTask,
-    FailureCategory,
     PromotionDecision,
 )
 from engram.backend.agents.multiagent.evolution.version_dag import VersionDAG
@@ -126,29 +126,34 @@ class L2EvolutionWorker:
             )
 
         # 2. get current active template
+        current: EvolutionArtifact | None
         if task.artifact_type == "skill_injection":
             from engram.backend.agents.multiagent.evolution.types import SkillInjectionTemplate
-            current = self._version_dag.get_active(SkillInjectionTemplate)
-            if current is None:
+            current_skill_raw = self._version_dag.get_active(SkillInjectionTemplate)
+            if current_skill_raw is None:
                 return EvolutionResult(
                     task_id=task.task_id,
                     decision=PromotionDecision.REJECT,
                     rationale="no active skill_injection template",
                 )
-            mutate_result = self._mutator.evolve_skill_injection(current, failures)
+            current_skill = cast(SkillInjectionTemplate, current_skill_raw)
+            current = current_skill
+            mutate_result = self._mutator.evolve_skill_injection(current_skill, failures)
         else:
             from engram.backend.agents.multiagent.evolution.types import ContextSummaryTemplate
-            current = self._version_dag.get_active(ContextSummaryTemplate)
-            if current is None:
+            current_ctx_raw = self._version_dag.get_active(ContextSummaryTemplate)
+            if current_ctx_raw is None:
                 return EvolutionResult(
                     task_id=task.task_id,
                     decision=PromotionDecision.REJECT,
                     rationale="no active context_summary template",
                 )
-            mutate_result = self._mutator.evolve_context_summary(current, failures)
+            current_ctx = cast(ContextSummaryTemplate, current_ctx_raw)
+            current = current_ctx
+            mutate_result = self._mutator.evolve_context_summary(current_ctx, failures)
 
         # 3. mutator failed -> keep old is_active
-        if not mutate_result.success:
+        if not mutate_result.success or mutate_result.candidate is None:
             self._metrics_l2.record_evolution_failed(
                 failure_type=mutate_result.failure_type,
                 experiment_id=task.task_id,
@@ -170,14 +175,13 @@ class L2EvolutionWorker:
 
         # 4. promotion gate (hash anti-loop + Wilson CI)
         candidate = mutate_result.candidate
-        from engram.backend.agents.multiagent.evolution.promotion_gate import EvalTask
         # MVP: empty task_sample (no real eval data yet), use floor eval
         eval_result = self._gate.evaluate(candidate, current, [])
         decision = self._gate.decide(candidate, current, eval_result)
 
         # 5. commit to VersionDAG
         if decision == PromotionDecision.ACCEPT:
-            artifact_id = self._version_dag.commit(
+            self._version_dag.commit(
                 candidate,
                 eval_result,
                 trigger_source=task.trigger_source.value,

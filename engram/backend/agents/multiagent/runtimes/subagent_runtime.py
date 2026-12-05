@@ -375,7 +375,7 @@ class SubagentRuntime:
         sandbox_id = bound_sandbox_id if bound_sandbox_id is not None else request.sandbox_id
         if sandbox_id:
             state["sandbox"] = {"sandbox_id": sandbox_id}
-        return state
+        return dict(state)
 
     def _extract_output(self, result: Any) -> str:
         """Extract output text from agent result (last message content)."""

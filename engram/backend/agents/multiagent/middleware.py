@@ -37,7 +37,8 @@ def _tool_text(result: Any) -> str:
             )
         return str(content)
     if isinstance(result, Command):
-        messages = result.update.get("messages", [])
+        update = result.update or {}
+        messages = update.get("messages", [])
         if messages:
             return _tool_text(messages[0])
     return str(result)
@@ -53,7 +54,7 @@ class OrchestrationMiddleware(AgentMiddleware):
     非 delegate_to_* 工具直接 passthrough。
     """
 
-    state_schema = ThreadState  # type: ignore[assignment]
+    state_schema = ThreadState
 
     def __init__(
         self,
@@ -172,7 +173,7 @@ class OrchestrationMiddleware(AgentMiddleware):
         orch_update = self._after_handler(specialist_name, result)
 
         if isinstance(result, Command):
-            merged = dict(result.update)
+            merged = dict(result.update or {})
             merged["orchestration"] = orch_update
             return Command(update=merged)
 
@@ -201,7 +202,7 @@ class OrchestrationMiddleware(AgentMiddleware):
         orch_update = self._after_handler(specialist_name, result)
 
         if isinstance(result, Command):
-            merged = dict(result.update)
+            merged = dict(result.update or {})
             merged["orchestration"] = orch_update
             return Command(update=merged)
 

@@ -27,7 +27,6 @@ from langgraph.types import Command
 
 from engram.backend.agents.context_engineering.contract import (
     GovernanceContext,
-    GovernanceResult,
     GovernanceStrategy,
     apply_governance_result,
 )
@@ -38,7 +37,7 @@ from engram.backend.agents.state.types import ThreadState
 class StrategyMiddleware(AgentMiddleware):
     """接入 adapter：6 hook 路由到 GovernanceStrategy bundle。"""
 
-    state_schema = ThreadState  # type: ignore[assignment]
+    state_schema = ThreadState
 
     def __init__(self, bundle: GovernanceStrategy, config: Any = None) -> None:
         self._bundle = bundle
@@ -46,8 +45,8 @@ class StrategyMiddleware(AgentMiddleware):
 
     def _ctx(
         self,
-        state: ThreadState,
-        runtime: Runtime,
+        state: Any,
+        runtime: Any,
         hook: str,
         **hook_specific: Any,
     ) -> GovernanceContext:
@@ -64,42 +63,42 @@ class StrategyMiddleware(AgentMiddleware):
     # ---- state-channel hooks（apply GovernanceResult）----
 
     @override
-    def before_agent(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    def before_agent(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         return apply_governance_result(state, self._bundle.before_agent(self._ctx(state, runtime, "before_agent", messages=state.get("messages") or [])))
 
     @override
-    async def abefore_agent(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    async def abefore_agent(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         result = await self._bundle.abefore_agent(self._ctx(state, runtime, "before_agent", messages=state.get("messages") or []))
         return apply_governance_result(state, result)
 
     @override
-    def after_agent(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    def after_agent(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         return apply_governance_result(state, self._bundle.after_agent(self._ctx(state, runtime, "after_agent", messages=state.get("messages") or [])))
 
     @override
-    async def aafter_agent(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    async def aafter_agent(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         result = await self._bundle.aafter_agent(self._ctx(state, runtime, "after_agent", messages=state.get("messages") or []))
         return apply_governance_result(state, result)
 
     @hook_config(can_jump_to=["model"])
     @override
-    def before_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    def before_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         return apply_governance_result(state, self._bundle.before_model(self._ctx(state, runtime, "before_model", messages=state.get("messages") or [])))
 
     @hook_config(can_jump_to=["model"])
     @override
-    async def abefore_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    async def abefore_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         result = await self._bundle.abefore_model(self._ctx(state, runtime, "before_model", messages=state.get("messages") or []))
         return apply_governance_result(state, result)
 
     @hook_config(can_jump_to=["model"])
     @override
-    def after_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    def after_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         return apply_governance_result(state, self._bundle.after_model(self._ctx(state, runtime, "after_model", messages=state.get("messages") or [])))
 
     @hook_config(can_jump_to=["model"])
     @override
-    async def aafter_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    async def aafter_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         result = await self._bundle.aafter_model(self._ctx(state, runtime, "after_model", messages=state.get("messages") or []))
         return apply_governance_result(state, result)
 

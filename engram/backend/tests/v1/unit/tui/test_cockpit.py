@@ -336,9 +336,9 @@ def test_switcher_offline_fallback_lists_threads():
             await _wait_list_items(switcher, 3)  # 2 个回退项 + 新建
             labels = [str(item.children[0].render())
                       for item in switcher.query_one("#switcher-list").children]
-            assert any("thread-aaa-0001"[-12:] in l for l in labels)
-            assert any("（本地）" in l for l in labels)
-            assert any("新建会话" in l for l in labels)
+            assert any("thread-aaa-0001"[-12:] in label for label in labels)
+            assert any("（本地）" in label for label in labels)
+            assert any("新建会话" in label for label in labels)
 
     asyncio.run(check())
 
@@ -362,8 +362,8 @@ def test_switcher_online_shows_gateway_sessions():
             await _wait_list_items(switcher, 2)  # 1 网关项 + 新建
             labels = [str(item.children[0].render())
                       for item in switcher.query_one("#switcher-list").children]
-            assert any("网关会话" in l for l in labels)
-            assert not any("（本地）" in l for l in labels), "在线时回退列表不参与"
+            assert any("网关会话" in label for label in labels)
+            assert not any("（本地）" in label for label in labels), "在线时回退列表不参与"
 
     asyncio.run(check())
 
@@ -520,7 +520,7 @@ def test_switcher_online_clears_loading_and_no_empty_hint():
             status = str(sw.query_one("#switcher-status").render())
             assert "暂无历史会话" not in status
             labels = [str(it.children[0].render()) for it in sw.query_one("#switcher-list").children]
-            assert any("会话一" in l for l in labels)
+            assert any("会话一" in label for label in labels)
 
     asyncio.run(check())
 

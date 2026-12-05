@@ -26,7 +26,7 @@ _MAX_RECOVERY_DETAIL_LEN = 500
 class DanglingToolCallMiddleware(AgentMiddleware):
     """Inject placeholder ToolMessages for dangling tool calls before model invocation."""
 
-    state_schema = ThreadState  # type: ignore[assignment]
+    state_schema = ThreadState
 
     @staticmethod
     def _extract_tool_calls(msg: AIMessage) -> list[dict[str, Any]]:
@@ -49,7 +49,7 @@ class DanglingToolCallMiddleware(AgentMiddleware):
         return calls
 
     @override
-    def before_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    def before_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         messages = state.get("messages") or []
         if not messages:
             return None
@@ -79,5 +79,5 @@ class DanglingToolCallMiddleware(AgentMiddleware):
         return {"messages": patch}
 
     @override
-    async def abefore_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    async def abefore_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         return self.before_model(state, runtime)

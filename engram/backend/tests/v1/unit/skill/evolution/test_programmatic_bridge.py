@@ -1,7 +1,6 @@
 """E6 ProgrammaticEvalBridge 单测 — 7 mode + semantic_density + score + hard_failures。"""
 from __future__ import annotations
 
-from pathlib import Path
 
 from engram.backend.agents.skill.evolution.eval.programmatic_bridge import (
     ProgrammaticEvalBridge,

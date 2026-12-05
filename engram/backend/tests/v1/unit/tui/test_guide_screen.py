@@ -167,7 +167,6 @@ def test_phase2_forces_memory_on_at_write(tmp_path: Path, monkeypatch):
     回归：此前 /guide 只写 PHASE2_ENABLED=true 不写 MEMORY_USE，
     doctor 报 broken"Phase 2 已开启但记忆主 Provider 未启用"。
     """
-    import os
 
     env = tmp_path / ".env"
     for step in GUIDE_STEPS:
@@ -286,7 +285,6 @@ def test_guide_power_granting_not_explicitly_enabled_stays_off(tmp_path: Path):
         app = _GuideHost(lambda: GuideScreen(env, probes=_probes()))
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            screen = app.screen
             # 一路"下一步"到汇总（不开任何项）
             for _ in range(len(GUIDE_STEPS)):
                 await pilot.press("right")
@@ -410,7 +408,6 @@ def test_guide_write_refreshes_process_env(tmp_path: Path, monkeypatch):
 
 def test_docker_deployment_hides_memory_steps(tmp_path: Path):
     """docker 部署：记忆两步从向导隐藏；确认写入不含记忆键。"""
-    import os
 
     env = tmp_path / ".env"
     probes = _probes(docker_ok=True)  # helper 里 docker_ok → deployment=docker
@@ -441,7 +438,6 @@ def test_docker_deployment_hides_memory_steps(tmp_path: Path):
 
 def test_memory_tier_step_visible_venv_and_writes(tmp_path: Path, monkeypatch):
     """2.2/2.3：venv 展示分层记忆步骤；开启填值写入两键 + 重启清单。"""
-    import os
 
     env = tmp_path / ".env"
     for step in GUIDE_STEPS:
@@ -541,7 +537,6 @@ def test_ctrl_p_binding_removed_from_tui():
 
 def test_guide_prefills_existing_env_values(monkeypatch):
     """init 已配置的 env 现值进输入框；无现值回落 default。"""
-    import os
 
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-prefill")
     monkeypatch.delenv("ENGRAM_REDIS_URL", raising=False)

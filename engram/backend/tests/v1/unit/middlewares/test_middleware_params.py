@@ -10,7 +10,6 @@ from langchain_core.messages import AIMessage
 
 from engram.backend.agents.middlewares.reflection_middleware import (
     LightReflectionStrategy,
-    ReflectionAction,
     ReflectionMiddleware,
     SufficiencyStrategy,
 )

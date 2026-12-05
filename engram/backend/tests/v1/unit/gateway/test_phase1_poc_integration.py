@@ -21,7 +21,7 @@ from typing import Annotated, Any, TypedDict
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
@@ -30,7 +30,7 @@ from engram.backend.agents.runtime.checkpointer import get_checkpointer, reset_c
 from engram.backend.agents.runtime.run_manager import RunManager
 from engram.backend.agents.runtime.run_store import SqliteRunStore, build_run_store
 from engram.backend.app.gateway.main import create_app
-from engram.backend.app.gateway.stream_buffer import RunExecutionRegistry, RunStreamBuffer
+from engram.backend.app.gateway.stream_buffer import RunStreamBuffer
 
 
 class _ChatState(TypedDict):

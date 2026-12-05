@@ -7,7 +7,6 @@
 """
 from __future__ import annotations
 
-import pytest
 
 from engram.backend.agents.multiagent.evolution.metrics_view import (
     GlobalMetricsSnapshot,

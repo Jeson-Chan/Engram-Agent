@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 
 from engram.backend.agents.multiagent.evolution.failure_focuser import (
     FailureFocuser,
@@ -17,7 +16,6 @@ from engram.backend.agents.multiagent.evolution.failure_focuser import (
 )
 from engram.backend.agents.multiagent.evolution.metrics_view import (
     GlobalMetricsSnapshot,
-    SpecialistMetricsSnapshot,
 )
 from engram.backend.agents.multiagent.evolution.types import (
     FailureCategory,

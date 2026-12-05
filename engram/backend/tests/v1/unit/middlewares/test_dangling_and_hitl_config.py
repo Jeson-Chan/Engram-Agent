@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 
 from engram.backend.agents.config.schema import HitlConfig
 from engram.backend.agents.middlewares.dangling_tool_call_middleware import (

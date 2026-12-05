@@ -13,13 +13,11 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-import pytest
 
 from engram.backend.agents.multiagent.config import (
     BudgetConfig,
     L2Config,
     MultiAgentConfig,
-    SpecialistBudgetLimit,
 )
 from engram.backend.agents.multiagent.evolution.metrics_view import MetricsView
 from engram.backend.agents.multiagent.metrics import MultiAgentMetricsStore
@@ -274,9 +272,7 @@ def test_make_specialist_tool_budget_guard_exceeded():
     """budget_guard 超限 -> tool returns BudgetExceeded JSON."""
     from unittest.mock import MagicMock
     from engram.backend.agents.multiagent.tools import (
-        _current_state,
         make_specialist_tool,
-        set_current_state,
     )
     specialist = MagicMock()
     ctx_summarizer = MagicMock()

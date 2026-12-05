@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+from typing import Any
 
 from langchain_core.tools import tool
 
@@ -49,11 +50,11 @@ def skill_search(query: str, limit: int = 5) -> str:
     builtin_results = mgr.search_builtin_skills(query)
 
     # hub 搜索（如果 hub 启用；不可用时降级为只搜 builtin）
-    hub_results: list[dict] = []
+    hub_results: list[Any] = []
     try:
         from engram.backend.agents.skill.hub.search import unified_search
 
-        hub_results = unified_search(query, limit=limit)
+        hub_results = list(unified_search(query, limit=limit))
     except ImportError:
         # hub 模块未安装（add-skill-hub change 未实现），降级为只搜 builtin
         pass
@@ -62,10 +63,10 @@ def skill_search(query: str, limit: int = 5) -> str:
 
     # 合并 + 去重（按 name）+ 截断
     seen_names: set[str] = set()
-    all_results: list[dict] = []
-    for r in builtin_results + hub_results:
+    all_results: list[dict[str, Any]] = []
+    for r in list(builtin_results) + hub_results:
         # 统一转 dict（builtin 返 dict，hub 返 SkillMeta frozen dataclass）
-        if hasattr(r, "name"):
+        if not isinstance(r, dict):
             # SkillMeta → dict
             r_dict = {
                 "name": r.name,

@@ -102,7 +102,7 @@ class PostgresMemoryStore:
             try:
                 self._pool.close()
             except Exception:
-                pass
+                logger.debug("Ignoring pool close error during PostgresMemoryStore init rollback", exc_info=True)
             raise
         logger.info("PostgresMemoryStore ready (dsn configured)")
 
@@ -289,7 +289,8 @@ class PostgresMemoryStore:
 
     def count(self) -> int:
         with self._pool.connection() as conn:
-            return conn.execute("SELECT count(*) FROM memory_traces").fetchone()[0]
+            row = conn.execute("SELECT count(*) FROM memory_traces").fetchone()
+            return int(row[0]) if row is not None else 0
 
     # ---- internals ----
 

@@ -57,7 +57,6 @@ def test_set_checkpointer_preloads_singleton() -> None:
 
 def test_lifespan_preloads_pg_saver_before_bootstrap(monkeypatch) -> None:
     """DSN 配置时 lifespan 先建 PG saver 预装、bootstrap 可见、shutdown 清理。"""
-    import asyncio
 
     from fastapi.testclient import TestClient
 
@@ -143,7 +142,6 @@ def test_state_recovers_across_saver_instances() -> None:
     """重启/双 worker 语义：两个独立 saver 实例经同一 DSN 读回同一 thread 状态。"""
     import asyncio
 
-    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
     from langgraph.graph import END, START, StateGraph
     from typing import TypedDict
 

@@ -31,7 +31,7 @@ from engram.backend.agents.state.types import ThreadState
 class StallDetectionMiddleware(AgentMiddleware):
     """Pause the graph when StallTracker detects a dead-end."""
 
-    state_schema = ThreadState  # type: ignore[assignment]
+    state_schema = ThreadState
 
     def __init__(self, max_help_requests: int = 3) -> None:
         self._trackers: dict[str, StallTracker] = {}
@@ -156,7 +156,7 @@ class StallDetectionMiddleware(AgentMiddleware):
 
     @hook_config(can_jump_to=["end"])
     @override
-    def after_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    def after_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         tracker = self._get_tracker(runtime)
         todos = state.get("todos") or []
         if todos:
@@ -166,14 +166,14 @@ class StallDetectionMiddleware(AgentMiddleware):
             self._pending_stuck[run_id] = False
             result = self._check_stuck_and_pause(state, runtime)
             if result is not None:
-                update = dict(result.update)
+                update = dict(result.update or {})
                 update["jump_to"] = "end"
                 return update
         return None
 
     @hook_config(can_jump_to=["end"])
     @override
-    async def aafter_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    async def aafter_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         return self.after_model(state, runtime)
 
     @override

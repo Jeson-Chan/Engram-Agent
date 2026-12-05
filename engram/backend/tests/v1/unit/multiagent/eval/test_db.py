@@ -114,7 +114,7 @@ class TestMultiAgentMetricsStoreDecisionLog:
 
     def test_existing_l1_l2_tables_not_broken(self, temp_db):
         """既有 L1/L2 表不破坏（specialist_records / evolution_artifacts / l2_metrics）."""
-        store = MultiAgentMetricsStore(db_path=temp_db)
+        MultiAgentMetricsStore(db_path=temp_db)
         import sqlite3
         conn = sqlite3.connect(temp_db)
         tables = {r[0] for r in conn.execute(

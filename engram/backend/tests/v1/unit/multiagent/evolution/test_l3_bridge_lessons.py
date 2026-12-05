@@ -13,7 +13,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
 
 from engram.backend.agents.multiagent.config import L2Config
 from engram.backend.agents.multiagent.evolution.evolution_mutator import EvolutionMutator

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from unittest.mock import MagicMock
 
 import pytest
@@ -18,7 +17,6 @@ from engram.backend.agents.sandbox.contracts import (
     SecurityGuard,
 )
 from engram.backend.agents.sandbox.sandbox import Sandbox
-from engram.backend.agents.sandbox.types import GrepMatch
 from engram.backend.agents.state.reducers import merge_sandbox
 
 

@@ -66,6 +66,8 @@ class SkillJudgmentAnalyzer:
         injected_skills: list[dict],
     ) -> tuple[list[SkillJudgment], list[EvolutionSuggestion]]:
         """调 LLM 分析，解析 JSON 返 judgments + suggestions。"""
+        if self._llm is None:
+            return [], []
         from langchain_core.messages import HumanMessage
 
         skills_text = "\n".join(
@@ -120,7 +122,7 @@ class SkillJudgmentAnalyzer:
             if etype not in ("FIX", "DERIVED", "CAPTURED"):
                 etype = "FIX"
             suggestions.append(EvolutionSuggestion(
-                evolution_type=etype,  # type: ignore[arg-type]
+                evolution_type=etype,
                 target_skill_ids=tuple(s_data.get("target_skill_ids", [])),
                 direction=s_data.get("direction", ""),
             ))

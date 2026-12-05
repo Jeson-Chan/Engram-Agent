@@ -110,7 +110,7 @@ def _field(item: Any, name: str) -> Any:
 def _update_same_type(existing: Any, incoming: Any) -> Any:
     if type(existing) is not type(incoming):
         return incoming
-    if is_dataclass(existing):
+    if is_dataclass(existing) and not isinstance(existing, type):
         return replace(existing, **asdict(incoming))
     return incoming
 

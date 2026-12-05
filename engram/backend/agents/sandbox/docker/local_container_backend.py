@@ -10,7 +10,6 @@ import json
 import logging
 import os
 import platform
-import shlex
 import socket
 import subprocess
 from datetime import datetime, timezone

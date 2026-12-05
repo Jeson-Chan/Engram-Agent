@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-import pytest
 
 from engram.backend.agents.multiagent.summarizers.context.pi_context_summarizer import (
     PiContextSummarizer,

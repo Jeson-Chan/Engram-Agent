@@ -13,10 +13,8 @@
 from __future__ import annotations
 
 import subprocess
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from engram.backend.agents.multiagent.installer.pi_installer import PiInstaller
 

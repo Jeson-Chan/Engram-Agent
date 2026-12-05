@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import time
 
 from engram.backend.agents.observability.stall_tracker import (
     StallTracker,

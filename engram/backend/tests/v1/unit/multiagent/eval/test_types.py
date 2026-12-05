@@ -17,7 +17,6 @@ from engram.backend.agents.multiagent.eval.types import (
     DecisionLogRecord,
     EvalContext,
     SpecialistHealthReport,
-    Trend,
 )
 from engram.backend.agents.multiagent.evolution.promotion_gate import EvalTask
 from engram.backend.agents.multiagent.evolution.types import FailureCategory

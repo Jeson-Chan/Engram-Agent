@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 from textual import events
 from textual.app import ComposeResult
@@ -116,7 +115,7 @@ class SettingsScreen(Screen):
                     with Vertical(classes="provider-section"):
                         yield Static(f"  {profile.name}", classes="provider-name")
                         # API Key
-                        yield Static(f"    API Key", classes="field-label")
+                        yield Static("    API Key", classes="field-label")
                         key_input = Input(
                             value=api_key, password=True,
                             id=f"key-{profile.name}", classes="field-input",
@@ -124,7 +123,7 @@ class SettingsScreen(Screen):
                         self._fields[profile.env_key] = key_input
                         yield key_input
                         # Base URL
-                        yield Static(f"    Base URL", classes="field-label")
+                        yield Static("    Base URL", classes="field-label")
                         url_input = Input(
                             value=base_url,
                             id=f"url-{profile.name}", classes="field-input",
@@ -132,7 +131,7 @@ class SettingsScreen(Screen):
                         self._fields[profile.env_base_url] = url_input
                         yield url_input
                         # Model
-                        yield Static(f"    Model", classes="field-label")
+                        yield Static("    Model", classes="field-label")
                         model_input = Input(
                             value=model,
                             id=f"model-{profile.name}", classes="field-input",

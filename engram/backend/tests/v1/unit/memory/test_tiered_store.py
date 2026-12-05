@@ -266,7 +266,6 @@ def test_list_partition_falls_back_to_partition_predicate() -> None:
 @needs_pg
 def test_live_pg_cold_tier_roundtrip() -> None:
     """真 PG 冷层：协议 CRUD roundtrip + 幂等迁移跳过。"""
-    import fakeredis
 
     from engram.backend.agents.memory.adapters.pg_store import PostgresMemoryStore
 
@@ -321,7 +320,6 @@ def test_live_pg_remove_partition() -> None:
 def test_live_flush_hot_recall_from_cold() -> None:
     """演示主轴：fakeredis 热 + 真 PG 冷，FLUSHDB 后召回不缺且回填。"""
     import fakeredis
-    import redis
 
     from engram.backend.agents.memory.adapters.pg_store import PostgresMemoryStore
     from engram.backend.agents.memory.adapters.redis_store import RedisMemoryStore

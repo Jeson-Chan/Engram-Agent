@@ -453,7 +453,10 @@ class MultiAgentMetricsStore:
                 ).fetchall()
             finally:
                 conn.close()
-        from engram.backend.agents.multiagent.evolution.types import FailureRecord
+        from engram.backend.agents.multiagent.evolution.types import (
+            FailureCategory,
+            FailureRecord,
+        )
         records: list[FailureRecord] = []
         for r in rows:
             try:

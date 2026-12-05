@@ -10,13 +10,11 @@ from __future__ import annotations
 import hashlib
 import logging
 from pathlib import Path
-from typing import Any
 
 from engram.backend.agents.skill.hub.hub_store import (
     AuditLog,
     HubLockEntry,
     HubLockFile,
-    ScanResult,
     SkillsGuard,
 )
 from engram.backend.agents.skill.hub.source import SkillSource

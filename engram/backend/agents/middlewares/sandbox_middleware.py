@@ -13,11 +13,11 @@ from langgraph.types import Command
 from engram.backend.agents.agent_tools.available import SANDBOX_TOOL_NAMES
 from engram.backend.agents.artifacts.server import ArtifactServer
 from engram.backend.agents.sandbox.contracts import SandboxProvider
+from engram.backend.agents.sandbox.exceptions import SandboxRuntimeError
 from engram.backend.agents.sandbox.integration.context import (
     get_sandbox_id,
     set_sandbox_id,
 )
-from engram.backend.agents.state.types import Artifact
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ class SandboxMiddleware(AgentMiddleware):
         self._sandbox_root = sandbox_root
 
     async def abefore_model(
-        self, state: dict[str, Any], runtime: Runtime
+        self, state: Any, runtime: Runtime
     ) -> dict[str, Any] | None:
         """恢复 ContextVar from state["sandbox"]（subagent 共享父 sandbox_id）。
 
@@ -100,6 +100,7 @@ class SandboxMiddleware(AgentMiddleware):
             sandbox_id = self._provider.acquire(thread_id)
             set_sandbox_id(sandbox_id)
             self._emit_sandbox_acquired(sandbox_id)
+        assert sandbox_id is not None
 
         result = await handler(request)
 
@@ -159,6 +160,7 @@ class SandboxMiddleware(AgentMiddleware):
             filename = vp[len(_VIRTUAL_PREFIX):].lstrip("/")
 
             # 1. 解析 host 路径（通过 sandbox translator）
+            host_path: str | None
             try:
                 if sandbox is not None:
                     host_path = sandbox.get_host_path(vp)
@@ -195,7 +197,7 @@ class SandboxMiddleware(AgentMiddleware):
         return urls
 
     async def aafter_agent(
-        self, state: dict[str, Any], runtime: Runtime
+        self, state: Any, runtime: Runtime
     ) -> None:
         sandbox_state = state.get("sandbox")
         if sandbox_state and sandbox_state.get("sandbox_id"):

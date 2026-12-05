@@ -17,7 +17,6 @@ class TestBuildDefaultProvider:
 
     def test_moved_to_test_strategy(self) -> None:
         """L2 实现后 build_default_provider 不再抛 NotImplementedError，测试在 test_strategy.py。"""
-        from engram.backend.agents.memory.strategies.default.strategy import build_default_provider
         # 验证不再抛 NotImplementedError（调用需 store+retriever 参数，这里只验证可 import）
         assert callable(build_default_provider)
 

@@ -5,6 +5,16 @@ from __future__ import annotations
 import os
 
 import pytest
+from langchain_core.messages import HumanMessage
+
+from engram.backend.agents.context_engineering.contract import GovernanceContext
+from engram.backend.agents.context_engineering.strategies.default.strategy import (
+    DefaultStrategy,
+)
+from engram.backend.agents.middlewares.tagged_context_middleware import (
+    ContextAssembler,
+    ENGRAM_SUMMARY,
+)
 
 try:
     from dotenv import load_dotenv
@@ -19,17 +29,6 @@ ChatDeepSeek = langchain_deepseek.ChatDeepSeek
 pytestmark = pytest.mark.skipif(
     not os.getenv("DEEPSEEK_API_KEY"),
     reason="需 DEEPSEEK_API_KEY",
-)
-
-from langchain_core.messages import HumanMessage, RemoveMessage
-
-from engram.backend.agents.context_engineering.contract import GovernanceContext
-from engram.backend.agents.context_engineering.strategies.default.strategy import (
-    DefaultStrategy,
-)
-from engram.backend.agents.middlewares.tagged_context_middleware import (
-    ContextAssembler,
-    ENGRAM_SUMMARY,
 )
 
 

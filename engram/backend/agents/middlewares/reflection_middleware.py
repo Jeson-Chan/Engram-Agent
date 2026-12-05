@@ -250,7 +250,7 @@ class SufficiencyStrategy:
 class ReflectionMiddleware(AgentMiddleware):
     """外壳：管触发时机 + jump 预算；判断逻辑委托给 ReflectionStrategy。"""
 
-    state_schema = ThreadState  # type: ignore[assignment]
+    state_schema = ThreadState
 
     def __init__(self, strategy: ReflectionStrategy | None = None, llm: Any = None) -> None:
         self._strategy = strategy or SufficiencyStrategy(llm=llm)
@@ -262,7 +262,7 @@ class ReflectionMiddleware(AgentMiddleware):
         if journal is not None:
             journal.append(event_type, payload)
 
-    def _should_gate(self, state: ThreadState) -> bool:
+    def _should_gate(self, state: Any) -> bool:
         messages = state.get("messages") or []
         last_ai = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
         return bool(last_ai and not _has_tool_call_intent(last_ai))
@@ -299,7 +299,7 @@ class ReflectionMiddleware(AgentMiddleware):
 
     @hook_config(can_jump_to=["model"])
     @override
-    def after_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    def after_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         if not self._should_gate(state):
             return None
         action = self._strategy.reflect(state if isinstance(state, dict) else dict(state), runtime)
@@ -307,7 +307,7 @@ class ReflectionMiddleware(AgentMiddleware):
 
     @hook_config(can_jump_to=["model"])
     @override
-    async def aafter_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    async def aafter_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         if not self._should_gate(state):
             return None
         state_dict = state if isinstance(state, dict) else dict(state)

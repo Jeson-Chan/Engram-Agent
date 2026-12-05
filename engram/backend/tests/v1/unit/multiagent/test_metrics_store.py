@@ -5,6 +5,7 @@ import dataclasses
 
 import pytest
 
+from engram.backend.agents.multiagent.evolution.types import FailureCategory
 from engram.backend.agents.multiagent.metrics import (
     MultiAgentMetricsStore,
     SpecialistHealth,
@@ -164,8 +165,6 @@ def test_health_check_degraded(store):
         store.record_completion("claude")
 
     health = store.health_check(threshold=0.4, min_invoked=5)
-    degraded = [h for h in health if h.degraded]
-    healthy = [h for h in health if not h.degraded]
 
     assert any(h.specialist_name == "codex" and h.degraded for h in health)
     assert any(h.specialist_name == "claude" and not h.degraded for h in health)
@@ -193,7 +192,7 @@ def test_health_check_empty(store):
 
 def test_schema_migration_creates_tables(tmp_path):
     db_path = str(tmp_path / "multiagent.db")
-    store = MultiAgentMetricsStore(db_path)
+    MultiAgentMetricsStore(db_path)
 
     import sqlite3
     conn = sqlite3.connect(db_path)
@@ -252,5 +251,22 @@ def test_specialist_health_frozen():
         total_invoked=10,
         degraded=False,
     )
+    assert h.specialist_name == "codex"
     with pytest.raises(dataclasses.FrozenInstanceError):
         h.degraded = True
+
+
+def test_get_recent_failures_parses_failure_category(store):
+    store.record_judgment(
+        run_id="run-fail-1",
+        specialist_name="codex",
+        success=False,
+        duration_seconds=3.0,
+        failure_category=FailureCategory.CONTEXT_INSUFFICIENT.value,
+        gap_analysis="missing context",
+    )
+    records = store.get_recent_failures(category=FailureCategory.CONTEXT_INSUFFICIENT, limit=5)
+    assert len(records) == 1
+    assert records[0].specialist_name == "codex"
+    assert records[0].failure_category == FailureCategory.CONTEXT_INSUFFICIENT
+    assert records[0].raw_output_tail == "missing context"

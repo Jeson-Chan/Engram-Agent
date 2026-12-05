@@ -98,6 +98,8 @@ class EvolutionManager:
     def _check_ratchets(self) -> list[str]:
         """检查所有已演化 active skill 是否退化，退化则自动回滚并记 journal。"""
         rolled_back: list[str] = []
+        if self._ratchet is None:
+            return rolled_back
         try:
             active = self._store.list_active()
         except Exception:
@@ -195,9 +197,9 @@ class EvolutionManager:
             # 4. gate（传递 has_diff 防止空改动上线）
             has_diff = bool(diff.strip())
             try:
-                decision = self._gate.decide(candidate, baseline, eval_result, has_diff=has_diff)  # type: ignore[arg-type]
+                decision = self._gate.decide(candidate, baseline, eval_result, has_diff=has_diff)
             except TypeError:
-                decision = self._gate.decide(candidate, baseline, eval_result)  # type: ignore[arg-type]
+                decision = self._gate.decide(candidate, baseline, eval_result)
         except Exception:
             if hasattr(self._mutator, "cleanup_staging"):
                 try:
@@ -293,6 +295,8 @@ class EvolutionManager:
             event_type = "skill.captured"
         else:
             event_type = "skill.evolve"
+        if self._journal is None:
+            return
         try:
             self._journal.append(event_type, {
                 "evolution_id": rec.evolution_id,

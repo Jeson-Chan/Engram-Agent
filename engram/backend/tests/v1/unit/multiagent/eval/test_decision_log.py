@@ -13,7 +13,6 @@ from __future__ import annotations
 import threading
 import time
 
-import pytest
 
 from engram.backend.agents.multiagent.eval.decision_log import (
     DecisionLogReader,

@@ -29,7 +29,7 @@ class L2TriggerMiddleware(AgentMiddleware):
     < 1ms 延迟，不影响 L1 turn。
     """
 
-    state_schema = ThreadState  # type: ignore[assignment]
+    state_schema = ThreadState
 
     def __init__(
         self,

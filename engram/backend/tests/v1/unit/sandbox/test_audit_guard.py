@@ -6,7 +6,6 @@ import pytest
 from engram.backend.agents.sandbox.exceptions import SandboxPermissionError
 from engram.backend.agents.sandbox.guards.audit_guard import AuditGuard
 from engram.backend.agents.sandbox.guards.permissive_guard import PermissiveGuard
-from engram.backend.agents.sandbox.types import PathMapping
 
 
 class FakeInnerGuard:

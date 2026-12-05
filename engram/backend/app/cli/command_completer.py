@@ -99,7 +99,6 @@ def completion_candidates(
         cursor_in_pos2 = (len(tokens) == 2 and trailing_space) or (
             len(tokens) == 3 and not trailing_space
         )
-        pos2_done = (len(tokens) == 3 and trailing_space) or len(tokens) >= 4
         # 带参子命令中第二参支持补全 skill 名的（list 接自由查询词，不补 skill 名）
         _SUB_TAKES_SKILL_NAME = ("evolve", "info")
 

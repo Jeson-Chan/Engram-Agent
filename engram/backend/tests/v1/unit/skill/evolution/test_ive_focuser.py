@@ -119,7 +119,6 @@ def test_fundamental_resets_impl_count():
     focuser.focus(_fix_ctx(), store=None)  # impl=2
 
     # FUNDAMENTAL
-    focuser2 = IVEFocuser(llm=_FakeLLM(json.dumps({"class": "FUNDAMENTAL"})), impl_fail_threshold=3)
     # 复用计数（同 skill_name "sv"）—— 需同 focuser 实例
     focuser._llm = _FakeLLM(json.dumps({"class": "FUNDAMENTAL", "direction": "重写"}))
     focuser.focus(_fix_ctx(), store=None)

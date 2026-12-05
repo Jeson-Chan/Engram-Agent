@@ -11,7 +11,6 @@ import json
 import re
 from pathlib import Path
 
-import pytest
 
 _DOC = Path(__file__).parents[6] / "docs" / "event-semantics.md"
 

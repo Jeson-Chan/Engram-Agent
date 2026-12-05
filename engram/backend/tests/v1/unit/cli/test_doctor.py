@@ -13,7 +13,6 @@ from engram.backend.app.cli.probes import ProbeResult
 
 
 def _probes(**overrides: bool) -> dict[str, ProbeResult]:
-    names = ("docker", "pg", "redis", "node", "mcp_config", "llm", "tavily")
     defaults = {
         "docker": True, "pg": True, "redis": True, "node": True,
         "mcp_config": True, "llm": True, "tavily": True,

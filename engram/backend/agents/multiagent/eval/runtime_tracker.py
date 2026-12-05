@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import queue
-from typing import Any
 
 from engram.backend.agents.multiagent.eval.types import SpecialistHealthReport
 from engram.backend.agents.multiagent.evolution.metrics_view import MetricsView

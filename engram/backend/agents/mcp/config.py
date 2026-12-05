@@ -13,7 +13,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 
@@ -152,12 +152,14 @@ def load_mcp_config(config_path: str | None = None) -> McpConfig:
     if not isinstance(raw, dict):
         logger.error("MCP config root not dict: %s", type(raw).__name__)
         return McpConfig()
-    raw = _interpolate_recursive(raw)
-    servers_raw = raw.get("servers") or {}
+    raw_loaded = _interpolate_recursive(raw)
+    if not isinstance(raw_loaded, dict):
+        return McpConfig()
+    servers_raw = raw_loaded.get("servers") or {}
     servers = {name: _parse_server(name, spec) for name, spec in servers_raw.items() if isinstance(spec, dict)}
-    fallback_chains = {k: list(v) for k, v in (raw.get("fallback_chains") or {}).items() if isinstance(v, list)}
-    core_tools = list(raw.get("core_tools") or [])
-    tool_metadata = {k: dict(v) for k, v in (raw.get("tool_metadata") or {}).items() if isinstance(v, dict)}
+    fallback_chains = {k: list(v) for k, v in (raw_loaded.get("fallback_chains") or {}).items() if isinstance(v, list)}
+    core_tools = list(raw_loaded.get("core_tools") or [])
+    tool_metadata = {k: dict(v) for k, v in (raw_loaded.get("tool_metadata") or {}).items() if isinstance(v, dict)}
     logger.info(
         "MCP config loaded: %d servers, %d fallback_chains, %d core_tools",
         len(servers), len(fallback_chains), len(core_tools),
@@ -276,10 +278,12 @@ def _sanitize_server_dict(
     }
     if server.transport == "stdio":
         raw["command"] = server.command or ""
-        disk_args = existing.get("args") if isinstance(existing.get("args"), list) else []
+        raw_args = existing.get("args")
+        disk_args: list[object] = list(raw_args) if isinstance(raw_args, list) else []
         raw["args"] = _sanitize_arg_list(list(server.args), disk_args)
         if server.env:
-            disk_env = existing.get("env") if isinstance(existing.get("env"), dict) else {}
+            raw_env = existing.get("env")
+            disk_env: dict[str, Any] = raw_env if isinstance(raw_env, dict) else {}
             env_out: dict[str, str] = {}
             for k, v in server.env.items():
                 preserved = _preserve_placeholder(v, disk_env.get(k))
@@ -296,9 +300,8 @@ def _sanitize_server_dict(
             preserved_url if preserved_url is not None else _sanitize_url_for_persist(server.url)
         )
         if server.headers:
-            disk_headers = (
-                existing.get("headers") if isinstance(existing.get("headers"), dict) else {}
-            )
+            raw_headers = existing.get("headers")
+            disk_headers: dict[str, Any] = raw_headers if isinstance(raw_headers, dict) else {}
             headers_out: dict[str, str] = {}
             for k, v in server.headers.items():
                 preserved = _preserve_placeholder(v, disk_headers.get(k))
@@ -340,7 +343,7 @@ def save_mcp_config(config: McpConfig, config_path: str | None = None) -> None:
     """
     path = _resolve_config_path(config_path)
     existing_servers = _read_existing_raw_servers(path)
-    data = {
+    data: dict[str, Any] = {
         "servers": {
             name: _sanitize_server_dict(s, existing_raw=existing_servers.get(name))
             for name, s in config.servers.items()

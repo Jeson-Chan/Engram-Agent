@@ -143,7 +143,7 @@ class StallTracker:
 
     def get_stuck_reason(self) -> str | None:
         if self._capability_stuck():
-            caps = {}
+            caps: dict[str, set[str]] = {}
             for f in self._failures:
                 caps.setdefault(f.capability, set()).add(f.command)
             exhausted = [c for c, cmds in caps.items() if len(cmds) >= self.capability_failure_threshold]

@@ -163,7 +163,7 @@ def test_github_source_fetch_git_clone(monkeypatch, tmp_path):
     with patch("subprocess.run", return_value=mock_result) as mock_run:
         # 创建 mock skill 目录（git clone 后的预期结构）
         dest.mkdir(parents=True, exist_ok=True)
-        result_path = source.fetch("github:owner/repo", dest)
+        source.fetch("github:owner/repo", dest)
 
     mock_run.assert_called_once()
     call_args = mock_run.call_args

@@ -12,11 +12,6 @@ from engram.backend.agents.capabilities.registry import (
 )
 from engram.backend.agents.leader.agent import LeaderAgent
 from engram.backend.agents.leader.factory import _build_middlewares, make_lead_agent
-from engram.backend.agents.middlewares.run_journal_middleware import RunJournalMiddleware
-from engram.backend.agents.middlewares.system_context_middleware import (
-    SystemContextMiddleware,
-)
-from engram.backend.agents.middlewares.title_middleware import TitleMiddleware
 from engram.backend.agents.reporting.markdown_reporter import MarkdownReporter
 
 

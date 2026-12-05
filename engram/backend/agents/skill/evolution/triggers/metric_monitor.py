@@ -171,6 +171,8 @@ class MetricMonitorTrigger:
 
         MVP：llm.invoke 返 "yes"/"no" 文本。实现时核对 OpenSpace _llm_confirm_evolution prompt。
         """
+        if self._llm is None:
+            return False
         try:
             prompt = (
                 f"Skill: {record.name}\n描述: {record.description}\n"

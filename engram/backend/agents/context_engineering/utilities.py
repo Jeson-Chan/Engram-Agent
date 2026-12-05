@@ -135,7 +135,7 @@ def _get_encoding(model_name: str | None) -> Any | None:
     if time.time() - _last_failure_ts < _TIKTOKEN_RETRY_COOLDOWN_S:
         return None
     try:
-        import tiktoken  # type: ignore[import-untyped]
+        import tiktoken
 
         enc = tiktoken.encoding_for_model(key) if model_name else tiktoken.get_encoding("cl100k_base")
     except Exception as exc:

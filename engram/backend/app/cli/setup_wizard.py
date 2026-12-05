@@ -89,7 +89,7 @@ def _run_wizard(project_root: Path, env_path: Path) -> bool:
 
             if profile.name == "custom":
                 # custom：三字段全必填（空值重问）
-                key = _ask_required(f"输入 custom API Key: ")
+                key = _ask_required("输入 custom API Key: ")
                 base_url = _ask_required("输入 custom Base URL（如 https://relay.example.com/v1）: ")
                 model = _ask_required("输入 custom Model ID: ")
                 configs[profile.name] = {

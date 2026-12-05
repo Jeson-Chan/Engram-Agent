@@ -20,7 +20,6 @@ from engram.backend.agents.multiagent.eval.runtime_tracker import (
     SpecialistRuntimeTracker,
     trigger_l2_evolution_if_degraded,
 )
-from engram.backend.agents.multiagent.eval.types import SpecialistHealthReport
 from engram.backend.agents.multiagent.evolution.metrics_view import (
     GlobalMetricsSnapshot,
     SpecialistMetricsSnapshot,

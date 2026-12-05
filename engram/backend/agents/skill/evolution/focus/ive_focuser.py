@@ -117,6 +117,8 @@ class IVEFocuser:
         实现：调 LLM 读失败证据 + skill 描述，返 JSON {"class": "...", "direction": "..."}。
         失败时保守返 IMPLEMENTATION（不轻易判 fundamental 杀掉 skill）。
         """
+        if self._llm is None:
+            return "IMPLEMENTATION", ""
         try:
             import json
             from langchain_core.messages import HumanMessage

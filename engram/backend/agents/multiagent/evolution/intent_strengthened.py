@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol
 
 from engram.backend.agents.intent.engine import ReportIntentStrategy
 from engram.backend.agents.multiagent.evolution.metrics_view import MetricsView

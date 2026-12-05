@@ -6,7 +6,6 @@ import pytest
 from engram.backend.agents.skill.evolution.manager import EvolutionManager
 from engram.backend.agents.skill.evolution.triggers.capture_trigger import CaptureTrigger
 from engram.backend.agents.skill.evolution.types import (
-    EvalContext,
     EvalResult,
     EvolutionContext,
     GateDecision,

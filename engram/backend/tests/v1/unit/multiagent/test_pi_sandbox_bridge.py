@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 
 
 def _extension_path() -> Path:
@@ -88,7 +87,7 @@ def test_pi_runtime_extension_path_matches():
     """PiRuntime._engram_extension_path() 返的路径与实际 extension 文件一致。"""
     from engram.backend.agents.multiagent.runtimes.pi_runtime import PiRuntime
 
-    rt = PiRuntime()
+    PiRuntime()
     # _engram_extension_path 不需要 request，但方法签名可能需要——直接调内部逻辑
     from engram.backend.agents.multiagent import __path__ as pkg_path
     import pathlib

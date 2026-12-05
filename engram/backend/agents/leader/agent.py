@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 from dataclasses import dataclass
 from typing import Any
 
@@ -9,6 +8,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
 
 from engram.backend.agents.capabilities.registry import CapabilityRegistry
+from engram.backend.agents.state.thread_state import create_initial_thread_state
 
 
 def _last_ai_message(state: Any) -> str:
@@ -69,7 +69,6 @@ def _resolve_actual_model_name(registry: CapabilityRegistry) -> str:
         return getattr(model, "model", "") or str(type(model).__name__)
     except Exception:
         return "unknown"
-from engram.backend.agents.state.thread_state import create_initial_thread_state
 
 
 @dataclass(frozen=True)

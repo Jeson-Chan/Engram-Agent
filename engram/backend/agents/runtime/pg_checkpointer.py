@@ -13,8 +13,13 @@ DSN 未配置（本地 CLI / 测试）时 get_checkpointer 仍回退 InMemorySav
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING, Any, cast
 
 from langgraph.types import Checkpointer
+
+if TYPE_CHECKING:
+    from psycopg import AsyncConnection
+    from psycopg_pool import AsyncConnectionPool
 
 _ENV_KEYS = ("ENGRAM_CHECKPOINT_DSN", "ENGRAM_PG_DSN")
 
@@ -66,12 +71,15 @@ async def create_pg_checkpointer(dsn: str | None = None) -> Checkpointer:
     # creates Proactor by default on win32 (E2E 缺陷 A). 兼容启动走
     # `python -m engram.backend.app.gateway`（entry.py 强制 Selector 策略）；
     # assert_loop_compatible_for_pg() 在这里之前快速失败。
-    pool = AsyncConnectionPool(
-        conninfo=effective,
-        min_size=1,
-        max_size=5,
-        open=False,
-        kwargs={"autocommit": True, "row_factory": _dict_row()},
+    pool = cast(
+        "AsyncConnectionPool[AsyncConnection[dict[str, Any]]]",
+        AsyncConnectionPool(
+            conninfo=effective,
+            min_size=1,
+            max_size=5,
+            open=False,
+            kwargs={"autocommit": True, "row_factory": _dict_row()},
+        ),
     )
     await pool.open()
     saver = AsyncPostgresSaver(pool, serde=serde)

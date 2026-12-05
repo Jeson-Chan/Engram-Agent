@@ -11,7 +11,6 @@
 """
 from __future__ import annotations
 
-import pytest
 
 from engram.backend.agents.multiagent.config import (
     L3Config,

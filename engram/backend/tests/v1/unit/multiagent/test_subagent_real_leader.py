@@ -133,7 +133,7 @@ def test_real_leader_agent_failure_is_structured_not_attributeerror():
 
     import types
 
-    leader.invoke = types.MethodType(_boom, leader)  # noqa: patch to force failure
+    leader.invoke = types.MethodType(_boom, leader)  # patch to force failure
     rt = SubagentRuntime(agent_factory=lambda: leader)
     with pytest.raises(SpecialistCrashError) as exc_info:
         rt.invoke(_request())

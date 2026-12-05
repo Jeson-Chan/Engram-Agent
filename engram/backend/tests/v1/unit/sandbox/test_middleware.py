@@ -7,6 +7,7 @@ import pytest
 from langchain_core.messages import ToolMessage
 
 from engram.backend.agents.sandbox.contracts import SandboxProvider
+from engram.backend.agents.sandbox.exceptions import SandboxRuntimeError
 from engram.backend.agents.sandbox.integration.context import set_sandbox_id
 from engram.backend.agents.middlewares.sandbox_middleware import SandboxMiddleware
 from langgraph.types import Command
@@ -111,6 +112,16 @@ class TestSandboxToolFirstAcquire:
         result = await middleware.awrap_tool_call(request, _async_handler("string result"))
 
         assert result == "string result"
+
+    @pytest.mark.anyio
+    async def test_missing_thread_id_raises_sandbox_runtime_error(self) -> None:
+        provider = _make_provider("sb-1")
+        middleware = SandboxMiddleware(provider)
+        request = _make_request(tool_name="bash")
+        request.runtime.config = {"configurable": {}}
+
+        with pytest.raises(SandboxRuntimeError, match="thread_id missing"):
+            await middleware.awrap_tool_call(request, _async_handler())
 
 
 class TestSandboxToolSubsequentCall:

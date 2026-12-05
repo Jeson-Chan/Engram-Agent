@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 
 from engram.backend.agents.config.loader import load_config

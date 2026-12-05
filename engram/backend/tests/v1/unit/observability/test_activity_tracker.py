@@ -5,7 +5,6 @@ from __future__ import annotations
 import time
 
 from engram.backend.agents.observability.activity_tracker import (
-    Activity,
     RunActivityTracker,
 )
 

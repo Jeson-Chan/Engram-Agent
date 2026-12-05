@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
 import time as _t
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -17,7 +16,7 @@ from typing import Any
 
 from textual.app import App
 from textual.containers import Container
-from textual.widgets import Input, Label, TextArea
+from textual.widgets import Input, TextArea
 
 from engram.backend.app.tui.cockpit import GatewayClient, SessionSwitcher
 
@@ -88,7 +87,6 @@ def test_settings_screen_focuses_first_input_on_mount(monkeypatch):
         app = _SettingsHost()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            screen = app.screen
             focused = app.focused
             assert focused is not None
             assert isinstance(focused, Input), (
@@ -265,7 +263,6 @@ def test_switcher_delete_active_session_falls_back_to_new():
     """删除当前活跃会话 → dismiss('__new__') 回落新建空会话。"""
     deleted: list[str] = []
     gw = _make_gateway(_sessions_fixture(), deleted)
-    results: list[Any] = []
 
     async def check() -> None:
         app = _PanelApp(lambda: SessionSwitcher(

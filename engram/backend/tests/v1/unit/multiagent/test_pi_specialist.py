@@ -11,18 +11,16 @@
 """
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from engram.backend.agents.multiagent.config import MultiAgentConfig
 from engram.backend.agents.multiagent.runtimes.pi_runtime import (
     PiRuntime,
-    PiRuntimeConfig,
 )
 from engram.backend.agents.multiagent.specialists.pi_specialist import PiSpecialist
 from engram.backend.agents.multiagent.types import (
-    SpecialistCapabilities,
     SpecialistCapability,
     SpecialistRawResult,
     SpecialistRequest,

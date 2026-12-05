@@ -249,9 +249,7 @@ def test_create_version_duplicate_skill_id_raises(tmp_path):
 
 def test_discover_updates_changed_file(tmp_path):
     """discover: skill_id 已存在时 UPDATE path/content_hash/description。"""
-    import hashlib
 
-    from engram.backend.agents.skill.parser import parse_skill_file
 
     store = SQLiteSkillStore(tmp_path / "skills.db")
 

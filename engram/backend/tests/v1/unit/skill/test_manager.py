@@ -1,9 +1,8 @@
 """SkillManager 门面单测（B9）— load_startup + middleware + build_skill_manager。"""
 from __future__ import annotations
 
-import pytest
 
-from engram.backend.agents.skill import SkillManager, build_skill_manager
+from engram.backend.agents.skill import build_skill_manager
 
 
 def _write_skill(tmp_path, name: str) -> None:

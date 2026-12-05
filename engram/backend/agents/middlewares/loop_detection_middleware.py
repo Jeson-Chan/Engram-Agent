@@ -132,7 +132,7 @@ def _build_finalization_message(
 class LoopDetectionMiddleware(AgentMiddleware):
     """ReAct 死循环 / 搜索过搜熔断器。"""
 
-    state_schema = ThreadState  # type: ignore[assignment]
+    state_schema = ThreadState
 
     def __init__(self, config: LoopDetectionConfig | None = None) -> None:
         self._config = config or LoopDetectionConfig()
@@ -146,16 +146,16 @@ class LoopDetectionMiddleware(AgentMiddleware):
 
     # ── run 级计数键 ────────────────────────────────────────────────
 
-    def _run_key(self, runtime: Runtime) -> tuple[str, str]:
+    def _run_key(self, runtime: Any) -> tuple[str, str]:
         tid = str(_get_runtime_value(runtime, "thread_id", None) or "default")
         rid = str(_get_runtime_value(runtime, "run_id", None) or "default")
         return (tid, rid)
 
-    def _tool_key(self, runtime: Runtime, tool_name: str) -> tuple[str, str, str]:
+    def _tool_key(self, runtime: Any, tool_name: str) -> tuple[str, str, str]:
         tid, rid = self._run_key(runtime)
         return (tid, rid, tool_name)
 
-    def _saturated_tool(self, runtime: Runtime) -> tuple[str, int] | None:
+    def _saturated_tool(self, runtime: Any) -> tuple[str, int] | None:
         """当前 run 里达到 hard_limit 的搜索工具。"""
         tid, rid = self._run_key(runtime)
         with self._lock:
@@ -176,29 +176,29 @@ class LoopDetectionMiddleware(AgentMiddleware):
         """
         tid, _ = self._run_key(runtime)
         with self._lock:
-            for key in list(self._tool_counts):
-                if key[0] == tid:
-                    self._tool_counts.pop(key, None)
-            for key in list(self._forced):
-                if key[0] == tid:
-                    self._forced.pop(key, None)
-            for key in list(self._pending):
-                if key[0] == tid:
-                    self._pending.pop(key, None)
+            for tool_key in list(self._tool_counts):
+                if tool_key[0] == tid:
+                    self._tool_counts.pop(tool_key, None)
+            for run_key in list(self._forced):
+                if run_key[0] == tid:
+                    self._forced.pop(run_key, None)
+            for run_key in list(self._pending):
+                if run_key[0] == tid:
+                    self._pending.pop(run_key, None)
         return None
 
-    def _prune_stale_runs(self, runtime: Runtime) -> None:
+    def _prune_stale_runs(self, runtime: Any) -> None:
         """清理同一 thread 下陈旧 run 的计数，防止跨轮累积误熔断。"""
         tid, rid = self._run_key(runtime)
-        for key in list(self._tool_counts):
-            if key[0] == tid and key[1] != rid:
-                self._tool_counts.pop(key, None)
-        for key in list(self._forced):
-            if key[0] == tid and key[1] != rid:
-                self._forced.pop(key, None)
-        for key in list(self._pending):
-            if key[0] == tid and key[1] != rid:
-                self._pending.pop(key, None)
+        for tool_key in list(self._tool_counts):
+            if tool_key[0] == tid and tool_key[1] != rid:
+                self._tool_counts.pop(tool_key, None)
+        for run_key in list(self._forced):
+            if run_key[0] == tid and run_key[1] != rid:
+                self._forced.pop(run_key, None)
+        for run_key in list(self._pending):
+            if run_key[0] == tid and run_key[1] != rid:
+                self._pending.pop(run_key, None)
 
     # ── 工具调用计数 + 超限拒绝 ────────────────────────────────────
 
@@ -287,7 +287,7 @@ class LoopDetectionMiddleware(AgentMiddleware):
 
     @hook_config(can_jump_to=["model", "end"])
     @override
-    def after_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    def after_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         if not self._config.enabled:
             return None
         messages = state.get("messages") or []
@@ -348,5 +348,5 @@ class LoopDetectionMiddleware(AgentMiddleware):
 
     @hook_config(can_jump_to=["model", "end"])
     @override
-    async def aafter_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    async def aafter_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         return self.after_model(state, runtime)

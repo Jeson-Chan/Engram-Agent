@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 
 from engram.backend.agents.skill import SkillManager
 from engram.backend.agents.skill.config import SkillConfig

@@ -95,7 +95,7 @@ def _build_reporter_messages(state: dict[str, Any]) -> list[Any]:
 class ReportMiddleware(AgentMiddleware):
     """after_agent 阶段独立合成 final_report。MVP 复用 researcher 模型（D5）。"""
 
-    state_schema = ThreadState  # type: ignore[assignment]
+    state_schema = ThreadState
 
     def __init__(self, model: BaseChatModel, auto_synthesize: bool = True) -> None:
         self._model = model
@@ -120,21 +120,21 @@ class ReportMiddleware(AgentMiddleware):
         return getattr(response, "content", str(response))
 
     @override
-    def after_agent(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    def after_agent(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         # default 模式（auto_synthesize=False）：不自动合成，报告靠 /report 命令触发。
         if not self._auto_synthesize:
             return None
-        observations = state.get("observations") or []  # type: ignore[assignment]
+        observations = state.get("observations") or []
         if not observations:
             return None
         report = self._synthesize(state if isinstance(state, dict) else dict(state))
         return {"final_report": report}
 
     @override
-    async def aafter_agent(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    async def aafter_agent(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         if not self._auto_synthesize:
             return None
-        observations = state.get("observations") or []  # type: ignore[assignment]
+        observations = state.get("observations") or []
         if not observations:
             return None
         report = await self._asynthesize(state if isinstance(state, dict) else dict(state))

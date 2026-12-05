@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import sys
-import types
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -20,7 +19,6 @@ except ImportError:
 from engram.backend.agents.sandbox.local.local_sandbox_provider import (  # noqa: E402
     LocalSandboxProvider,
 )
-from engram.backend.agents.sandbox.types import PathMapping  # noqa: E402
 
 
 class TestLocalSandboxProviderCompat:

@@ -20,12 +20,11 @@ INVARIANT:
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Protocol
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from pydantic import BaseModel, Field
 
-from engram.backend.agents.journal.events import RunEvent
 from engram.backend.agents.memory.schema import MemoryTrace
 
 logger = logging.getLogger(__name__)
@@ -187,7 +186,14 @@ def memory_trace_view_from(trace: MemoryTrace, layer: str | None = None) -> Memo
     )
 
 
-def run_event_view_from(event: RunEvent) -> RunEventView:
+class _RunEventLike(Protocol):
+    event_id: str
+    event_type: str
+    payload: dict[str, Any]
+    created_at: Any
+
+
+def run_event_view_from(event: _RunEventLike) -> RunEventView:
     """RunEvent → RunEventView。"""
     return RunEventView(
         event_id=event.event_id,

@@ -15,7 +15,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
 
 from engram.backend.agents.multiagent.eval.adapters.longitudinal_pairs import (
     LongitudinalPairsAdapter,

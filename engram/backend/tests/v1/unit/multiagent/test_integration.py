@@ -11,7 +11,6 @@ from langgraph.types import Command
 from engram.backend.agents.multiagent.middleware import OrchestrationMiddleware
 from engram.backend.agents.multiagent.metrics import MultiAgentMetricsStore
 from engram.backend.agents.multiagent.registry import SpecialistRegistry
-from engram.backend.agents.multiagent.specialists.codex_specialist import CodexSpecialist
 from engram.backend.agents.multiagent.summarizers.context.codex_context_summarizer import (
     CodexContextSummarizer,
 )
@@ -25,7 +24,6 @@ from engram.backend.agents.multiagent.tools import (
 from engram.backend.agents.multiagent.types import (
     ArtifactRef,
     SpecialistRawResult,
-    SpecialistRequest,
 )
 
 

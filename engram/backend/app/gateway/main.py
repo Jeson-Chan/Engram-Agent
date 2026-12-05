@@ -12,36 +12,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-
-# 与 CLI 同款：从项目根加载 .env（uvicorn 不读它——README 的
-# pip 快速开始路线要求网关进程自己拿 DEEPSEEK_API_KEY 等配置）
-from pathlib import Path as _Path
-
-from dotenv import load_dotenv
-
-load_dotenv(_Path(__file__).resolve().parents[4] / ".env")  # parents: gateway/app/backend/engram/项目根
-
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from pathlib import Path as _Path
+from typing import Any
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-logger = logging.getLogger(__name__)
-
-from engram.backend.app.bootstrap import AppRuntime, bootstrap_runtime
-from engram.backend.app.gateway.auth import (
-    GatewayAuthMiddleware,
-    resolve_auth_config,
-)
-from engram.backend.app.gateway.execution_api import mount_execution_routes
-from engram.backend.app.gateway.memory_api import mount_memory_routes
-from engram.backend.app.gateway.registry import SessionRegistry
-from engram.backend.app.gateway.status_api import mount_status_routes
-from engram.backend.app.gateway.stream_buffer import RunExecutionRegistry
-from engram.backend.app.schemas.sessions import SessionCreateRequest, SessionResponse
 from engram.backend.agents.runtime.checkpointer import (
     reset_checkpointer,
     set_checkpointer,
@@ -55,6 +36,23 @@ from engram.backend.agents.runtime.sqlite_checkpointer import (
     close_sqlite_checkpointer,
     create_sqlite_checkpointer,
 )
+from engram.backend.app.bootstrap import AppRuntime, bootstrap_runtime
+from engram.backend.app.gateway.auth import (
+    GatewayAuthMiddleware,
+    resolve_auth_config,
+)
+from engram.backend.app.gateway.execution_api import mount_execution_routes
+from engram.backend.app.gateway.memory_api import mount_memory_routes
+from engram.backend.app.gateway.registry import SessionRegistry
+from engram.backend.app.gateway.status_api import mount_status_routes
+from engram.backend.app.gateway.stream_buffer import RunExecutionRegistry
+from engram.backend.app.schemas.sessions import SessionCreateRequest, SessionResponse
+
+# 与 CLI 同款：从项目根加载 .env（uvicorn 不读它——README 的
+# pip 快速开始路线要求网关进程自己拿 DEEPSEEK_API_KEY 等配置）
+load_dotenv(_Path(__file__).resolve().parents[4] / ".env")  # parents: gateway/app/backend/engram/项目根
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(
@@ -96,8 +94,8 @@ def create_app(
         # （sessions + runs + checkpoints 全部落 PG，不可达直接报错，绝不静默降级），
         # 未配 PG 时走本地单写入者 SQLite（.engram/gateway.db + .engram/checkpoints.db）。
         # 保留 previous_registry 以便启动失败或重复进入 lifespan 时安全回滚，绝不误关旧 store。
-        run_store = None
-        pg_session_store = None
+        run_store: Any = None
+        pg_session_store: Any = None
         previous_registry = app.state.session_registry
         runs_dsn = (
             os.environ.get("ENGRAM_RUNS_PG_DSN", "").strip()

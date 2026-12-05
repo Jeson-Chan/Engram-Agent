@@ -1,4 +1,4 @@
-from langchain_core.tools import BaseTool, tool
+from langchain_core.tools import BaseTool
 
 from engram.backend.agents.agent_tools.available import (
     CORE_TOOL_NAMES,

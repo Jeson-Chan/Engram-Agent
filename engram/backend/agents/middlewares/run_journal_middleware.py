@@ -57,9 +57,9 @@ def _get_runtime_value(runtime: Any, key: str, default: Any = None) -> Any:
             except Exception:
                 pass
         # Path 4: runtime.config["configurable"]
-        config = getattr(runtime, "config", None)
-        if isinstance(config, dict):
-            configurable = config.get("configurable", {})
+        rt_config = getattr(runtime, "config", None)
+        if isinstance(rt_config, dict):
+            configurable = rt_config.get("configurable", {})
             if isinstance(configurable, dict) and key in configurable:
                 return configurable[key]
     return default

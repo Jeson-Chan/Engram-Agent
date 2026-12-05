@@ -57,7 +57,7 @@ class SnapshotExecutor:
             return []
         result: list = []
         for item in items:
-            if is_dataclass(item):
+            if is_dataclass(item) and not isinstance(item, type):
                 result.append(asdict(item))
             elif isinstance(item, dict):
                 result.append(item)

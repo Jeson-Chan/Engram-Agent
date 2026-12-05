@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import socket
@@ -118,7 +119,7 @@ def probe_pg(dsn: str | None = None, timeout: float = 1.5) -> ProbeResult:
         try:
             import psycopg
 
-            conn = psycopg.connect(candidate, connect_timeout=timeout)
+            conn = psycopg.connect(candidate, connect_timeout=max(1, int(math.ceil(timeout))))
             try:
                 conn.execute("SELECT 1")
             finally:

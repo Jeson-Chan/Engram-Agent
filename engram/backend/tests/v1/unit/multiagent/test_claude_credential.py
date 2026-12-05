@@ -8,6 +8,12 @@ from pathlib import Path
 
 import pytest
 
+from engram.backend.agents.multiagent.credentials.claude_credential import (
+    ClaudeCredential,
+    ClaudeCredentialProvider,
+)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_credential_env(monkeypatch):
     """隔离真实凭据：清掉宿主机的 CLAUDE_CODE_OAUTH_TOKEN /
@@ -19,11 +25,6 @@ def _isolate_credential_env(monkeypatch):
         "CLAUDE_CODE_CREDENTIALS_PATH",
     ):
         monkeypatch.delenv(var, raising=False)
-
-from engram.backend.agents.multiagent.credentials.claude_credential import (
-    ClaudeCredential,
-    ClaudeCredentialProvider,
-)
 
 
 def _write_json(path: Path, data: dict) -> Path:

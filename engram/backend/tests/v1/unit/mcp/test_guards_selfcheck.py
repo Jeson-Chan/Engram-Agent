@@ -1,5 +1,4 @@
 """Batch B3 self-check: guards (env_filter / credential_sanitizer / description_scanner)."""
-import os
 from engram.backend.agents.mcp.guards import (
     CredentialSanitizer,
     DescriptionScanner,

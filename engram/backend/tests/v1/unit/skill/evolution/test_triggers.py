@@ -2,10 +2,6 @@
 from __future__ import annotations
 
 from engram.backend.agents.skill.evolution.protocols import (
-    EvalBridge,
-    FailureFocuser,
-    Mutator,
-    PromotionGate,
     Trigger,
 )
 from engram.backend.agents.skill.evolution.triggers.capture_trigger import CaptureTrigger

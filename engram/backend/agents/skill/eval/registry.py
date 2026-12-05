@@ -8,7 +8,6 @@ RegistryEvalBridge 实现 EvalBridge Protocol，内部调 ResponseContractChecke
 """
 from __future__ import annotations
 
-from pathlib import Path
 
 from engram.backend.agents.skill.evolution.types import EvalContext, EvalEvidence, EvalResult
 from engram.backend.agents.skill.eval.analyzers import checks

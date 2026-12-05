@@ -10,10 +10,7 @@
 from __future__ import annotations
 
 import queue
-import time
-from unittest.mock import MagicMock
 
-import pytest
 
 from engram.backend.agents.multiagent.evolution.metrics_view import (
     GlobalMetricsSnapshot,
@@ -21,7 +18,6 @@ from engram.backend.agents.multiagent.evolution.metrics_view import (
 )
 from engram.backend.agents.multiagent.evolution.trigger_manager import (
     TriggerManager,
-    TriggerThresholds,
 )
 from engram.backend.agents.multiagent.evolution.trigger_middleware import L2TriggerMiddleware
 from engram.backend.agents.multiagent.evolution.types import (

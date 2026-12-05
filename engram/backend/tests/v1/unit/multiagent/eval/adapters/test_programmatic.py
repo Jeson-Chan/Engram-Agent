@@ -14,7 +14,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
 
 from engram.backend.agents.multiagent.eval.adapters.programmatic import (
     ProgrammaticAdapter,
@@ -23,7 +22,6 @@ from engram.backend.agents.multiagent.eval.types import EvalContext
 from engram.backend.agents.multiagent.evolution.promotion_gate import (
     EvalResult,
     EvalTask,
-    Evaluator,
 )
 
 

@@ -35,7 +35,7 @@ class MemoryConsolidationMiddleware(AgentMiddleware):
     不阻塞：submit 后立即 return None。
     """
 
-    state_schema = ThreadState  # type: ignore[assignment]
+    state_schema = ThreadState
 
     def __init__(
         self,
@@ -47,12 +47,12 @@ class MemoryConsolidationMiddleware(AgentMiddleware):
         self._n = max(1, trigger_every_n_turns)
 
     async def abefore_model(
-        self, state: ThreadState, runtime: Runtime
+        self, state: Any, runtime: Runtime
     ) -> dict[str, Any] | None:
         return None  # 沉淀只在 after_model
 
     async def aafter_model(
-        self, state: ThreadState, runtime: Runtime
+        self, state: Any, runtime: Runtime
     ) -> dict[str, Any] | None:
         messages = state.get("messages", []) or []
         # turn_count 只算 HumanMessage(用户轮次),不算 tool/AI/memory_recall
@@ -64,7 +64,7 @@ class MemoryConsolidationMiddleware(AgentMiddleware):
         recent = messages[-(self._n * 2):]
         # E2E 缺陷 D：thread_id 从 langgraph get_config() 取真实值（Runtime
         # 刻意不含 config，旧 getattr(runtime, "config") 永远 None → unknown）
-        thread_id = (
+        thread_id = str(
             _config_value("thread_id") or state.get("thread_id") or "unknown"
         )
         # E2E 缺陷 C：user_id 透传到 MemoryTask → encode 归属 + 分区列

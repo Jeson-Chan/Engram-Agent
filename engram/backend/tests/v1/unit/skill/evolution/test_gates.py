@@ -1,7 +1,6 @@
 """E7 门控单测 — ScoreDeltaGate + GitRatchet + 2b/L3 Protocol。"""
 from __future__ import annotations
 
-import pytest
 
 from engram.backend.agents.skill.evolution.gates.git_ratchet import GitRatchet
 from engram.backend.agents.skill.evolution.gates.protocols import (
@@ -13,7 +12,7 @@ from engram.backend.agents.skill.evolution.gates.protocols import (
 )
 from engram.backend.agents.skill.evolution.gates.score_delta_gate import ScoreDeltaGate
 from engram.backend.agents.skill.evolution.protocols import PromotionGate
-from engram.backend.agents.skill.evolution.types import EvalResult, GateDecision
+from engram.backend.agents.skill.evolution.types import EvalResult
 from engram.backend.agents.skill.types import SkillLineage, SkillRecord
 
 

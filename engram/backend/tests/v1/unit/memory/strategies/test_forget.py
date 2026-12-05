@@ -7,7 +7,6 @@ from engram.backend.agents.memory.config import get_memory_config, set_memory_co
 from engram.backend.agents.memory.schema import MemoryTrace, MemoryType
 from engram.backend.agents.memory.strategies.default._constants import (
     DECAY_PARAMS,
-    FORGET_THRESHOLDS,
 )
 from engram.backend.agents.memory.strategies.default.forget import CompositeForgetPolicy
 

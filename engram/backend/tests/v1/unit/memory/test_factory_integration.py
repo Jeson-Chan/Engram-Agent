@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
 
 from engram.backend.agents.leader.factory import _build_middlewares
 from engram.backend.agents.middlewares.memory_recall_middleware import MemoryMiddleware

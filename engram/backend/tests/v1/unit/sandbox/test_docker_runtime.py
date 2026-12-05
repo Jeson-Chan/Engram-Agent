@@ -522,7 +522,6 @@ class TestGrep:
         assert matches == []
 
     def test_invalid_regex_raises(self) -> None:
-        import re
         rt = _make_runtime()
         rt._client.file.list_path.return_value = _make_result(files=[])
         with pytest.raises(SandboxFileError):

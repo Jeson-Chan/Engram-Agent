@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 
 from engram.backend.agents.skill.eval.analyzers.contract_compiler import ContractCompiler
 from engram.backend.agents.skill.eval.analyzers.response_contract_checker import (

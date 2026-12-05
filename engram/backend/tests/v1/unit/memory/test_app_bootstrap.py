@@ -80,7 +80,7 @@ class TestResolveRelativePaths:
         config = _make_app_config()
         config = replace(config, memory=replace(config.memory, storage_path=".engram/memory"))
         result = _resolve_relative_paths(config)
-        assert not Path(result.memory.storage_path).is_absolute() is False
+        assert Path(result.memory.storage_path).is_absolute() is not False
         # 锚定后是绝对路径
         assert Path(result.memory.storage_path).is_absolute()
         p = Path(result.memory.storage_path)

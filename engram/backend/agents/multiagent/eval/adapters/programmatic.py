@@ -11,7 +11,6 @@
 """
 from __future__ import annotations
 
-from typing import Callable
 
 from engram.backend.agents.multiagent.eval.types import EvalContext
 from engram.backend.agents.multiagent.evolution.promotion_gate import (

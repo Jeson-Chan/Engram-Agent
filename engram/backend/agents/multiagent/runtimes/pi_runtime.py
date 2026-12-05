@@ -110,6 +110,7 @@ class PiRuntime:
             text=True,
             env=env,
         )
+        assert proc.stdin is not None and proc.stdout is not None
         try:
             prompt = self._build_prompt(request)
             cmd_json = json.dumps(
@@ -154,7 +155,8 @@ class PiRuntime:
             return raw_output, usage
 
         finally:
-            proc.stdin.close()
+            if proc.stdin is not None:
+                proc.stdin.close()
             proc.terminate()
             try:
                 proc.wait(timeout=5)

@@ -14,7 +14,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import pytest
 
 from engram.backend.agents.middlewares.skill_activation_middleware import (
     SkillActivationMiddleware,

@@ -252,7 +252,7 @@ class TaggedContextMiddleware(AgentMiddleware):
     trace 经 logger 记录；state.tagged_context 字段留接口，后续补持久快照。
     """
 
-    state_schema = ThreadState  # type: ignore[assignment]
+    state_schema = ThreadState
 
     def __init__(self, assembler: ContextAssembler | None = None) -> None:
         self._assembler = assembler or ContextAssembler()
@@ -294,7 +294,7 @@ class TaggedContextMiddleware(AgentMiddleware):
         return request.override(messages=new_messages)
 
     @override
-    def after_model(self, state: ThreadState, runtime: Runtime) -> dict[str, Any] | None:
+    def after_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         """trace 审计：从 state.messages 重组渲染写 state.tagged_context。"""
         messages = state.get("messages") or []
         governance = state.get("governance")

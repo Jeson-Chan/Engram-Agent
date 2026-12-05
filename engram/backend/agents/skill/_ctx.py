@@ -18,7 +18,7 @@ _active_skills_ctx: ContextVar[list[tuple[str, tuple[str, ...]]] | None] = Conte
     "engram_skill_active", default=None,
 )
 
-# {skill_id: True} — awrap_tool_call 标记被实际应用的 tool-skill
-_applied_ctx: ContextVar[dict[str, bool] | None] = ContextVar(
+# {skill_id: True | None} — awrap_tool_call 标记被实际应用的 tool-skill（None=未标/guidance）
+_applied_ctx: ContextVar[dict[str, bool | None] | None] = ContextVar(
     "engram_skill_applied", default=None,
 )

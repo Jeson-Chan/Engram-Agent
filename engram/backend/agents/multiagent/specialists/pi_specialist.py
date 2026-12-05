@@ -12,7 +12,6 @@ from typing import Any
 
 from engram.backend.agents.multiagent.runtimes.pi_runtime import (
     PiRuntime,
-    PiRuntimeConfig,
 )
 from engram.backend.agents.multiagent.types import (
     SpecialistCapabilities,

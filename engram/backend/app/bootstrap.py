@@ -3,13 +3,13 @@ from __future__ import annotations
 import logging
 import random
 import string
-import sys
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
+from pydantic import SecretStr
 
 from engram.backend.agents.artifacts.local_store import LocalArtifactStore
 from engram.backend.agents.capabilities.registry import CapabilityRegistry
@@ -20,9 +20,8 @@ from engram.backend.agents.memory.bootstrap import (
     start_memory_worker,
 )
 from engram.backend.agents.memory.config import set_memory_config
-from engram.backend.agents.config.provider_config import ProviderConfig, select_provider_config
+from engram.backend.agents.config.provider_config import ProviderConfig
 from engram.backend.agents.config.schema import AppConfig
-from engram.backend.agents.journal.events import utc_now_iso
 from engram.backend.agents.journal.run_journal import RunJournal
 from engram.backend.agents.leader.agent import AgentRunResult, LeaderAgent
 from engram.backend.agents.leader.factory import make_lead_agent
@@ -87,7 +86,7 @@ def _build_chat_model(config: ProviderConfig) -> BaseChatModel:
     config.require_api_key()
     if config.provider == "deepseek":
         from langchain_deepseek import ChatDeepSeek
-        return ChatDeepSeek(model=config.model, api_key=config.api_key)
+        return ChatDeepSeek(model=config.model, api_key=SecretStr(config.api_key))
     if config.provider in ("openai", "qwen"):
         from langchain_openai import ChatOpenAI
         kwargs: dict[str, Any] = {"model": config.model, "api_key": config.api_key}
@@ -724,9 +723,12 @@ def bootstrap_runtime(
             build_default_provider,
         )
 
+        def _append_journal(ev: str, payload: dict[str, Any]) -> None:
+            thread_journal.append(ev, payload)
+
         memory_provider = build_default_provider(
             store=MarkdownFileStore(config.memory.storage_path),
-            journal=lambda ev, payload: thread_journal.append(ev, payload),
+            journal=_append_journal,
         )
         set_memory_provider(memory_provider)
     else:

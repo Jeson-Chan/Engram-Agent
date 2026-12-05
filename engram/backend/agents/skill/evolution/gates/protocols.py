@@ -13,7 +13,7 @@
 """
 from __future__ import annotations
 
-from typing import Any, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 from engram.backend.agents.skill.evolution.types import EvalResult, GateDecision
 from engram.backend.agents.skill.types import SkillRecord

@@ -16,7 +16,7 @@ from engram.backend.agents.multiagent.redaction import (
 from engram.backend.agents.multiagent.summarizers.result.base import (
     BaseResultSummarizer,
 )
-from engram.backend.agents.multiagent.types import ArtifactRef
+from engram.backend.agents.multiagent.types import ArtifactRef, SpecialistResult
 
 
 # 三段输出格式正则（与 PiRuntime._build_prompt 的 Output Format 一致）
@@ -54,7 +54,7 @@ class PiResultSummarizer(BaseResultSummarizer):
         artifacts: list[ArtifactRef],
         goal: str,
         success_criteria: str,
-    ) -> "SpecialistResult":  # type: ignore[name-defined]
+    ) -> SpecialistResult:
         """压缩 raw output + 校验 success_criteria + 解析三段 + 凭据脱敏。"""
         safe_output = redact_secrets(raw_output)
         safe_artifacts = tuple(redact_artifact(a) for a in artifacts)
@@ -76,8 +76,6 @@ class PiResultSummarizer(BaseResultSummarizer):
 
         # summary：优先用 What You Did 段，否则用 base 压缩
         summary = redact_secrets(sections.get("did", "") or self._compress(safe_output))
-
-        from engram.backend.agents.multiagent.types import SpecialistResult
 
         return SpecialistResult(
             specialist_name=self._specialist_name,

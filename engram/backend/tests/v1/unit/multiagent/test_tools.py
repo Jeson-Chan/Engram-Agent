@@ -4,12 +4,10 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock
 
-import pytest
 
 from engram.backend.agents.multiagent.exceptions import (
     SpecialistCrashError,
     SpecialistTimeoutError,
-    SubagentError,
     SubagentMaxStepsError,
 )
 from engram.backend.agents.multiagent.tools import (
@@ -19,7 +17,6 @@ from engram.backend.agents.multiagent.tools import (
     set_current_state,
 )
 from engram.backend.agents.multiagent.types import (
-    ArtifactRef,
     SpecialistRawResult,
     SubagentResult,
 )

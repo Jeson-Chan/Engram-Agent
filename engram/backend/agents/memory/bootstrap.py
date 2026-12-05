@@ -227,8 +227,11 @@ def _make_journal_callback() -> Any:
     不可用时返 None（不发事件）。
     """
     try:
-        from engram.backend.agents.journal import get_run_journal
+        import engram.backend.agents.journal as journal_mod
 
+        get_run_journal = getattr(journal_mod, "get_run_journal", None)
+        if get_run_journal is None:
+            return None
         journal = get_run_journal()
         if journal is None:
             return None

@@ -58,6 +58,8 @@ class TaskQualityJudge:
         self, task_id: str, execution_trace: str, final_output: str,
     ) -> TaskQualityScore | None:
         """调 LLM 4 维评分，解析 JSON 返 TaskQualityScore。"""
+        if self._llm is None:
+            return None
         from langchain_core.messages import HumanMessage
 
         trace = (execution_trace or "")[:_MAX_TRACE_CHARS]

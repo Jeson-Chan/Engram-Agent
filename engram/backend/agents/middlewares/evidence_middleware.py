@@ -15,7 +15,6 @@ from typing import Any, override
 from langchain.agents.middleware.types import AgentMiddleware
 from langchain_core.messages import ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
-from langgraph.runtime import Runtime
 from langgraph.types import Command
 
 from engram.backend.agents.state.types import Observation, Source, ThreadState
@@ -125,7 +124,7 @@ class EvidenceMiddleware(AgentMiddleware):
     非证据工具直接 passthrough。证据工具返回 Command(update=...) 双写。
     """
 
-    state_schema = ThreadState  # type: ignore[assignment]
+    state_schema = ThreadState
 
     @override
     def wrap_tool_call(

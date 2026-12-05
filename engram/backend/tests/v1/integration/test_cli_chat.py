@@ -1,4 +1,3 @@
-from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 from engram.backend.agents.artifacts.local_store import LocalArtifactStore
 from engram.backend.agents.capabilities.registry import CapabilityRegistry

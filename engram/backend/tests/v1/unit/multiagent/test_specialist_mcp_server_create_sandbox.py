@@ -5,7 +5,6 @@ import sys
 import types
 from unittest.mock import MagicMock
 
-import pytest
 
 # Inject mock agent_sandbox module so this file runs standalone (without
 # the real package or another test file's import-time injection).

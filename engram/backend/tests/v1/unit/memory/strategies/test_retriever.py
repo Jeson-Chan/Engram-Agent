@@ -3,7 +3,6 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-import pytest
 
 from engram.backend.agents.memory.schema import MemoryTrace, MemoryType
 from engram.backend.agents.memory.strategies.default.decay import EbbinghausDecayPolicy

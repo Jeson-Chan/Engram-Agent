@@ -22,7 +22,6 @@ from engram.backend.agents.multiagent.evolution.metrics_view import (
     GlobalMetricsSnapshot,
     SpecialistMetricsSnapshot,
 )
-from engram.backend.agents.multiagent.evolution.types import SpecialistCandidate
 
 
 class _MockMetricsView:

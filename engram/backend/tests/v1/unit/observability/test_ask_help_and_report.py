@@ -7,7 +7,6 @@ from unittest.mock import MagicMock
 
 from engram.backend.agents.agent_tools.builtin.ask_help import ask_help_tool
 from engram.backend.agents.observability.situation_report import (
-    SituationReport,
     build_programmatic_report,
     synthesize_options_with_llm,
 )

@@ -86,7 +86,7 @@ def test_skills_selector_json_filtered_messages_mode() -> None:
     SkillSelector._llm_select 用 sync llm.invoke 选 skill，internal_llm tag 在
     async 流式 metadata 中可能丢失，content fallback 必须拦截 {"skills":...} JSON。
     """
-    from langchain_core.messages import AIMessageChunk, HumanMessage
+    from langchain_core.messages import AIMessageChunk
     chunk = (
         "messages",
         (

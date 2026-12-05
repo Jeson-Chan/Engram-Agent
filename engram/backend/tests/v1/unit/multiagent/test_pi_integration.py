@@ -14,7 +14,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from engram.backend.agents.multiagent.exceptions import SpecialistCrashError
-from engram.backend.agents.multiagent.runtimes.pi_runtime import PiRuntime
 from engram.backend.agents.multiagent.specialists.pi_specialist import PiSpecialist
 from engram.backend.agents.multiagent.types import SpecialistRequest
 

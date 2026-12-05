@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-import time
 from pathlib import Path
 
 import pytest
@@ -10,7 +8,6 @@ from engram.backend.agents.sandbox.exceptions import (
     SandboxCommandError,
     SandboxError,
     SandboxFileNotFoundError,
-    SandboxPermissionError,
     SandboxRuntimeError,
 )
 from engram.backend.agents.sandbox.runtimes.local_runtime import LocalRuntime

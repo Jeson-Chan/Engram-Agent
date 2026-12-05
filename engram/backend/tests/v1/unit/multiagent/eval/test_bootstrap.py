@@ -14,7 +14,6 @@ from __future__ import annotations
 import queue
 from typing import Any
 
-import pytest
 
 from engram.backend.agents.multiagent.config import L3Config, MultiAgentConfig
 from engram.backend.agents.multiagent.eval.bootstrap import L3Setup, setup_l3

@@ -1,6 +1,5 @@
 """Batch B1+B3 self-check: add_server + list_servers + save_mcp_config."""
 import asyncio
-import os
 import tempfile
 from pathlib import Path
 
