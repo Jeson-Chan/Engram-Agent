@@ -10,29 +10,22 @@
 
 from __future__ import annotations
 
-from typing import Any, AsyncIterator, TypedDict
+from typing import Any, AsyncIterator
 
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
+from engram.backend.app.schemas.stream_events import (
+    StreamEvent,
+    _StreamEventBase,
+    _strip_skills_leak,
+)
 
-class _StreamEventBase(TypedDict):
-    """流式事件标准化结构，供 CLI 消费渲染。"""
-
-    type: str  # "thinking" | "answer" | "tool_start" | "tool_end" | "skill_active" | "done" | "error" | "budget_update" | "sandbox_update" | "help_requested" | "activity_started" | "activity_finished" | "activity_heartbeat"
-    content: str
-    tool_name: str | None
-    tool_args: dict | None
-    tool_result: str | None
-    msg_id: str | None
-
-
-class StreamEvent(_StreamEventBase, total=False):
-    """budget_update 事件携带的上下文预算快照（{total, fraction, window}）。
-
-    其他事件类型不设置此字段——消费者用 ``event.get("budget")`` 取值，缺省时返回 None。
-    """
-
-    budget: dict | None
+__all__ = [
+    "EngramStreamClient",
+    "StreamEvent",
+    "_StreamEventBase",
+    "_strip_skills_leak",
+]
 
 
 def _extract_text(content: Any) -> str:
@@ -82,23 +75,6 @@ def _is_skills_selector_output(text: str) -> bool:
         return isinstance(data, dict) and 'skills' in data
     except (ValueError, TypeError):
         return False
-
-
-def _strip_skills_leak(text: str) -> str:
-    """渲染层兜底：从 answer 文本中剥离残留的 SkillSelector JSON 输出。
-
-    stream 层按 msg_id 累积检测能拦截大部分情况（纯 JSON / markdown fence），
-    但 LLM 在 JSON 前加解释文字时首个 delta 不以 { 开头会直接 yield，此函数
-    在渲染前清洗 full_answer：移除 {"skills":[...]} JSON 片段及其 markdown 包裹。
-    """
-    if not text or '"skills"' not in text:
-        return text
-    import re
-    # 移除 markdown code block 包裹的 skills JSON
-    text = re.sub(r'```(?:json)?\s*\n?\{"skills"\s*:.*?\}\s*\n?```\s*', '', text, flags=re.DOTALL)
-    # 移除裸 skills JSON（可能带前缀文字）
-    text = re.sub(r'\{"skills"\s*:\s*\[.*?\]\}\s*', '', text, flags=re.DOTALL)
-    return text.strip()
 
 
 class EngramStreamClient:

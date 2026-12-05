@@ -21,7 +21,7 @@ from rich.panel import Panel
 from rich.spinner import Spinner
 from rich.text import Text
 
-from engram.backend.app.services.stream_service import StreamEvent
+from engram.backend.app.schemas.stream_events import StreamEvent
 
 
 def _truncate_args(args: dict | None) -> str:
@@ -185,7 +185,7 @@ class StreamRenderer:
         # answer 累积完毕，统一 Markdown 渲染输出一次（不重复纯文本）
         full = self.state["full_answer"].strip()
         if full:
-            from engram.backend.app.services.stream_service import _strip_skills_leak
+            from engram.backend.app.schemas.stream_events import _strip_skills_leak
             full = _strip_skills_leak(full)
         if full:
             self.console.print()

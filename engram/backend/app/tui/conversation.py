@@ -24,7 +24,7 @@ from engram.backend.app.cli.stream_handler import (
     _tool_color,
     _truncate_args,
 )
-from engram.backend.app.services.stream_service import StreamEvent
+from engram.backend.app.schemas.stream_events import StreamEvent
 from engram.backend.app.tui import theme
 
 # 仅左侧竖条的 box——左强调条 + 填充底，用户消息与助手回答共用同一视觉语言，
@@ -249,7 +249,7 @@ class ConversationLog(RichLog):
     def _render_done(self) -> None:
         full = self.state["full_answer"].strip()
         if full:
-            from engram.backend.app.services.stream_service import _strip_skills_leak
+            from engram.backend.app.schemas.stream_events import _strip_skills_leak
             full = _strip_skills_leak(full)
         if full:
             self.write("")
