@@ -27,9 +27,7 @@ ENV/
 # === Locally installed tooling (skills, CLI plugins) ===
 .codex/
 .codex
-# Keep Antigravity CLI project hooks (.agents/hooks.json) tracked; ignore local .agents/* caches/skills
-.agents/*
-!.agents/hooks.json
+.agents/
 
 # === User skill storage (uploaded/user skills, multi-user isolation) ===
 # 核心系统 skill 在 engram/backend/agents/skill/builtin_skills/（随包提交）
@@ -47,6 +45,7 @@ htmlcov/
 .tox/
 .mypy_cache/
 .ruff_cache/
+.import_linter_cache/
 
 # === Engram runtime (logs, artifacts, generated output) ===
 .engram/
@@ -98,16 +97,14 @@ dist/
 # USAGE, so it must stay tracked.
 /docs/*
 !/docs/usage.md
-!/docs/usage.ja.md
 !/docs/usage.zh-CN.md
 !/docs/assets/
 !/docs/event-semantics.md
 !/docs/configuration.md
-!/docs/QUALITY.md
 
-# === Trust Pyramid (local state, verification state, hook backups) ===
-verify/.state/
-verify/node_modules/
+# === Local tooling / verification state ===
+verify/
+quality/
 .quality-state/
 .ai-review/
 .agents/*.json.bak

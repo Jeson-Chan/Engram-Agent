@@ -2,7 +2,7 @@
 
 > Complete guide for installing, configuring, and operating Engram.
 >
-> **Languages:** [English](usage.md) · [简体中文](usage.zh-CN.md) · [日本語](usage.ja.md)
+> **Languages:** [English](usage.md) · [简体中文](usage.zh-CN.md)
 
 ---
 

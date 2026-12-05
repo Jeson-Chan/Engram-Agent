@@ -1,8 +1,0 @@
-#!/usr/bin/env bash
-# Engram Trust Pyramid pre-commit gate.
-set -uo pipefail
-cd "$(git rev-parse --show-toplevel)"
-if [[ -f scripts/hook-status.sh ]]; then
-  bash scripts/hook-status.sh --quiet || true
-fi
-TRUST_GATE=pre-commit bash scripts/check.sh --staged

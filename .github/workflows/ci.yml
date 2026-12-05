@@ -37,6 +37,20 @@ jobs:
 
       # Config docs are generated from AST reads; any drift (code adds a
       # variable, docs/template edited by hand) fails here.
+      - name: Lint (ruff)
+        run: python -m ruff check engram/backend
+
+      - name: Type check (mypy)
+        run: >
+          python -m mypy
+          engram/backend/app/gateway
+          engram/backend/agents/memory/adapters
+          engram/backend/agents/sandbox/guards
+          engram/backend/agents/mcp/guards
+
+      - name: Architecture boundaries (import-linter)
+        run: lint-imports
+
       - name: Verify configuration docs
         run: python -m engram.backend.app.cli.config_scanner --check
 

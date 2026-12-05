@@ -85,7 +85,6 @@ dev = [
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-exclude = ["lint/fixtures"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "W"]
@@ -96,7 +95,6 @@ ignore_missing_imports = true
 warn_unused_ignores = true
 warn_redundant_casts = true
 no_implicit_optional = true
-exclude = ["^lint/fixtures/"]
 
 [tool.importlinter]
 root_package = "engram"
