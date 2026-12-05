@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
+import time
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
@@ -19,22 +23,52 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.shortcuts import CompleteStyle
 from prompt_toolkit.styles import Style
 from rich.console import Console
-from engram.backend.app.bootstrap import bootstrap_runtime, AppRuntime
+from rich.markdown import Markdown
+
+from engram.backend.agents.intent import default_intent_tree
+from engram.backend.agents.prompts import get_prompt_manager
 from engram.backend.app.cli.banner import render_banner
 from engram.backend.app.cli.command_completer import SlashCommandCompleter
 from engram.backend.app.cli.commands import get_registry, handle_command
 from engram.backend.app.cli.status_bar import build_bottom_toolbar
 from engram.backend.app.cli.stream_handler import StreamRenderer
-from engram.backend.app.services.stream_service import EngramStreamClient
-from engram.backend.agents.intent import default_intent_tree
-from engram.backend.agents.leader.agent import _resolve_actual_model_name
-from engram.backend.agents.prompts import get_prompt_manager
+from engram.backend.app.client.gateway_client import (
+    AsyncGatewayClient,
+    GatewayClient,
+    GatewayClientError,
+    GatewayConnectionError,
+    GatewayRunError,
+    GatewayStreamIncompleteError,
+    materialize_run_artifacts,
+    sse_frame_to_stream_event,
+)
+from engram.backend.app.client.gateway_supervisor import (
+    GatewaySupervisor,
+    GatewaySupervisorError,
+)
+from engram.backend.app.gateway.auth import is_loopback_host
+
+
+def _resolve_target_gateway(gateway_url: str | None) -> tuple[str, bool]:
+    """解析目标 Gateway URL 并判断是否连接远端网关。"""
+    target_url = (
+        (gateway_url or "").strip()
+        or os.environ.get("ENGRAM_GATEWAY_URL", "").strip()
+        or "http://127.0.0.1:8000"
+    )
+    parsed_host = urlparse(target_url).hostname or "127.0.0.1"
+    return target_url, not is_loopback_host(parsed_host)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="engram")
     parser.add_argument("--provider", default=None)
     parser.add_argument("--model", default=None)
+    parser.add_argument(
+        "--gateway-url",
+        default=None,
+        help="target gateway URL (defaults to ENGRAM_GATEWAY_URL or http://127.0.0.1:8000)",
+    )
     subparsers = parser.add_subparsers(dest="command")
 
     init_parser = subparsers.add_parser(
@@ -59,7 +93,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_parser.add_argument("--no-artifact", action="store_true")
     run_parser.add_argument("--gateway-url", default=None, help="target gateway URL (defaults to ENGRAM_GATEWAY_URL or http://127.0.0.1:8000)")
 
-    subparsers.add_parser("cli", help="traditional scrolling CLI (prompt_toolkit + rich)")
+    cli_parser = subparsers.add_parser("cli", help="traditional scrolling CLI (prompt_toolkit + rich)")
+    cli_parser.add_argument("--gateway-url", default=None, help="target gateway URL")
 
     args = parser.parse_args(argv)
 
@@ -72,36 +107,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         from engram.backend.app.cli.doctor import run_doctor
         return run_doctor(_PROJECT_ROOT, as_json=args.json)
 
+    target_url, is_remote = _resolve_target_gateway(getattr(args, "gateway_url", None))
+    if not is_remote:
+        from engram.backend.app.cli.setup_wizard import ensure_config
+        if not ensure_config(_PROJECT_ROOT):
+            return 1
+        load_dotenv(_PROJECT_ROOT / ".env", override=True)
+
     if args.command == "run":
-        import os
-        from urllib.parse import urlparse
-
-        from engram.backend.app.gateway.auth import is_loopback_host
-
-        target_url = (
-            args.gateway_url
-            or os.environ.get("ENGRAM_GATEWAY_URL", "").strip()
-            or "http://127.0.0.1:8000"
-        )
-        parsed_host = urlparse(target_url).hostname or "127.0.0.1"
-        if is_loopback_host(parsed_host):
-            from engram.backend.app.cli.setup_wizard import ensure_config
-            if not ensure_config(_PROJECT_ROOT):
-                return 1
-            load_dotenv(_PROJECT_ROOT / ".env", override=True)
         return _run_via_gateway(args)
 
-    # 首次启动配置向导：.env 不存在时引导用户配置（仅对话/研究入口）
-    from engram.backend.app.cli.setup_wizard import ensure_config
-    if not ensure_config(_PROJECT_ROOT):
-        return 1
-    load_dotenv(_PROJECT_ROOT / ".env", override=True)
-
     if args.command is None:
-        return run_chat(provider=args.provider, model=args.model, legacy=False)
+        return run_chat(
+            provider=args.provider,
+            model=args.model,
+            legacy=False,
+            gateway_url=target_url,
+            is_remote=is_remote,
+        )
 
     if args.command == "cli":
-        return run_chat(provider=args.provider, model=args.model, legacy=True)
+        return run_chat(
+            provider=args.provider,
+            model=args.model,
+            legacy=True,
+            gateway_url=target_url,
+            is_remote=is_remote,
+        )
 
     return 1
 
@@ -119,22 +151,7 @@ def _run_via_gateway(
     - 1:   运行/配置/业务错误
     - 2:   网关连接/托管启动/端口冲突/鉴权失败
     - 130: 用户中断（KeyboardInterrupt）
-
-    stdout/stderr 分离：
-    - stdout 仅输出最终报告正文与 `run_id:`、`events_jsonl:`、`final_report_md:`；
-    - 所有错误与诊断信息输出至 stderr。
     """
-    from engram.backend.app.client.gateway_client import (
-        GatewayClient,
-        GatewayConnectionError,
-        GatewayRunError,
-        materialize_run_artifacts,
-    )
-    from engram.backend.app.client.gateway_supervisor import (
-        GatewaySupervisor,
-        GatewaySupervisorError,
-    )
-
     sup_cls = supervisor_factory or GatewaySupervisor
     cli_cls = client_factory or GatewayClient
     gateway_url = getattr(args, "gateway_url", None)
@@ -182,7 +199,7 @@ def _run_via_gateway(
     except (GatewayRunError, ValueError) as exc:
         print(f"Run error: {exc}", file=sys.stderr)
         return 1
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(f"Unexpected error: {exc}", file=sys.stderr)
         return 1
 
@@ -194,271 +211,341 @@ def _run_via_gateway(
     return 0
 
 
-def run_chat(provider: str | None = None, model: str | None = None, legacy: bool = False) -> int:
+def run_chat(
+    provider: str | None = None,
+    model: str | None = None,
+    legacy: bool = False,
+    *,
+    gateway_url: str | None = None,
+    is_remote: bool | None = None,
+    supervisor_factory: Any = None,
+    client_factory: Any = None,
+    async_client_factory: Any = None,
+) -> int:
+    """启动 TUI（默认）或交互式滚动 CLI，全部通过 GatewaySupervisor 接入 Gateway。"""
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, OSError):
         pass
-    # bootstrap 在 asyncio.run 之前（同步阶段），避免 MCP 的 asyncio.run 嵌套
-    runtime = bootstrap_runtime(provider=provider, model=model)
 
-    if not legacy:
-        # 默认走 TUI 全屏应用（textual）
-        from engram.backend.app.tui import EngramTUI
-        app = EngramTUI(runtime=runtime, provider=provider, model=model)
-        app.run()
-        return 0
+    resolved_url, detected_remote = _resolve_target_gateway(gateway_url)
+    effective_remote = detected_remote if is_remote is None else is_remote
+    sup_cls = supervisor_factory or GatewaySupervisor
 
-    return asyncio.run(_run_chat_async(runtime, provider, model))
-
-
-def _build_stream_config(runtime: AppRuntime, run_context: Any, cli_state: dict[str, Any] | None = None) -> dict:
-    """构建 graph config（stream 用，与 LeaderAgent.run 一致）。
-
-    cli_state 非空时合并会话级运行参数（CLI/TUI 同一语义，主循环与 TUI 都传）：
-    skill_override / max_loop_steps / reasoning_effort / context_window——
-    合并规则单点在 gateway/stream_knobs.py（四处消费共享）。None = 纯基线。
-    """
-    from engram.backend.app.gateway.stream_knobs import (
-        apply_stream_knobs,
-        knobs_from_cli_state,
-    )
-
-    rc = run_context.config.runtime
-    configurable: dict[str, Any] = {
-        "expert_mode": rc.expert_mode,
-        "run_id": run_context.run_id,
-        "thread_id": run_context.thread_id,
-        "journal": run_context.journal,
-        "output_dir": str(run_context.output_dir),
-        "plan_enabled": rc.plan_enabled,
-        "timezone": rc.timezone,
-        "model": _resolve_actual_model_name(runtime.capability_registry),
-    }
-    knob_loop = apply_stream_knobs(configurable, knobs_from_cli_state(cli_state))
-    loop_steps = knob_loop if knob_loop else rc.max_loop_steps
-    return {
-        "configurable": configurable,
-        "recursion_limit": loop_steps * rc.graph_node_multiplier,
-    }
-
-
-async def _run_chat_async(runtime: AppRuntime, provider: str | None, model: str | None) -> int:
-    console = Console()
-    # cli_state：主循环共享状态——mode/model 供 bottom_toolbar 显示，current_tokens/fraction/window
-    # 由 renderer 收到 budget_update 事件时回填（见 stream_handler._update_budget）
-    cli_state: dict[str, Any] = {
-        "pending_expert_mode": None,
-        "pending_mcp_reload": None,
-        "skill_override": [],
-        # runtime-knobs：会话级运行参数（None = 配置默认；/rounds /effort /window 设置）
-        "max_loop_steps": None,
-        "reasoning_effort": None,
-        "context_window": None,
-        "mode": "expert" if runtime.config.runtime.expert_mode else "default",
-        "model": _resolve_actual_model_name(runtime.capability_registry),
-        "current_tokens": 0,
-        "current_fraction": 0.0,
-        "current_window": 0,
-    }
-    # skill_provider：惰性取当前 runtime 的 active skill 名（闭包读最新 runtime，
-    # switch/reload 后 runtime 重绑定，闭包见新值）。供 /skill <name> 补全。
-    def _skill_names_provider():
-        mgr = getattr(runtime, "skill_manager", None)
-        if mgr is None:
-            return []
-        return [s["name"] for s in mgr.list_skills()]
-
-    # provider_provider：/model <provider> 参数补全（可用 provider 名单）。
-    def _provider_names_provider():
-        from engram.backend.agents.config.provider_config import (
-            discover_available_providers,
-        )
-        return [p.provider for p in discover_available_providers()]
-
-    session: PromptSession = PromptSession(
-        completer=SlashCommandCompleter(
-            get_registry(),
-            skill_provider=_skill_names_provider,
-            provider_provider=_provider_names_provider,
-        ),
-        complete_while_typing=True,
-        complete_style=CompleteStyle.COLUMN,
-        bottom_toolbar=lambda: build_bottom_toolbar(cli_state),
-        style=Style([
-            ("completion-menu.completion.current", "bg:#6A5ACD fg:#ffffff"),
-            ("completion-menu.completion", "bg:#2b2b2b fg:#aaaaaa"),
-            ("bottom-toolbar", "bg:#2b2b2b fg:#aaaaaa"),
-        ]),
-    )
-    renderer = StreamRenderer(console=console, cli_state=cli_state)
-
-    def _print_status() -> None:
-        mode_label = "expert" if runtime.config.runtime.expert_mode else "default"
-        model_name = _resolve_actual_model_name(runtime.capability_registry)
-        console.print(f"[dim]Engram v1.0.0 | mode: {mode_label} | {model_name} | thread: {runtime.thread_id[:20]}[/dim]")
-
-    def _print_welcome() -> None:
-        """硬编码开场白（从 prompts/system/cli/welcome.md 加载），不调 LLM。"""
-        mode_label = "expert" if runtime.config.runtime.expert_mode else "default"
-        model_name = _resolve_actual_model_name(runtime.capability_registry)
-        try:
-            welcome = get_prompt_manager().load(
-                "cli", "welcome",
-                mode_label=mode_label, model_name=model_name, thread_id=runtime.thread_id[:20],
-            )
-            console.print(welcome)
-        except Exception:
-            # welcome.md 加载失败时 fallback 简短文本
-            console.print(f"[bold]你好，我是 Engram。[/bold] mode: {mode_label}")
-            console.print("[dim]/report 生成报告 | /expert 深度研究 | /default 轻量对话 | /help 全部命令[/dim]\n")
-
-    def _handle_report_intent(intent: Any, rt: Any) -> bool:
-        """报告意图 handler：触发报告合成。"""
-        topic = intent.payload.get("topic") if intent.payload else None
-        _trigger_report(topic, rt, console)
-        return True
-
-    def _trigger_report(topic: str | None, rt: AppRuntime, con: Console) -> None:
-        """default 模式手动触发报告：调 reporting 服务 + rich Markdown 输出。
-
-        报告生成逻辑（graph.get_state + reporter + artifact）在 agents/reporting 层，
-        CLI 仅负责 presentation（expert 提示 + Markdown 渲染）。
-        """
-        if rt.config.runtime.expert_mode:
-            con.print("[yellow]expert 模式已自动生成报告，无需手动触发。[/yellow]\n")
-            return
-        try:
-            from engram.backend.agents.reporting import generate_report_from_thread
-            result = generate_report_from_thread(runtime=rt, topic=topic)
-        except Exception as exc:
-            con.print(f"[red]✗ 报告生成失败: {exc}[/red]\n")
-            return
-        from rich.markdown import Markdown
-        con.print(Markdown(result.final_report))
-        if result.artifact_path:
-            con.print(f"[dim]report saved: {result.artifact_path}[/dim]\n")
-        else:
-            con.print()
-
-    intent_tree = default_intent_tree(report_handler=_handle_report_intent)
-
-    provider_label = provider or "default"
-    console.print(render_banner("ENGRAM"))
-    # MCP 工具数量徽标——从 runtime 真实统计已加载的 MCP 工具
     try:
-        from engram.backend.agents.agent_tools.mcp_metadata import count_mcp_tools
+        with sup_cls(url=resolved_url) as conn:
+            if not legacy:
+                from engram.backend.app.tui import EngramTUI
 
-        mcp_count = count_mcp_tools(runtime)
-        console.print(f"[green]●[/green] {mcp_count} MCP tools loaded\n")
-    except Exception:
-        # 工具加载失败不阻塞 CLI 启动
-        pass
-    _print_welcome()
-    for warn in getattr(runtime, "startup_warnings", ()) or ():
-        console.print(f"[yellow]⚠ {warn}[/yellow]")
-    console.print()
-
-    # 主循环
-    while True:
-        try:
-            with patch_stdout():
-                user_input = await session.prompt_async("> ")
-        except (EOFError, KeyboardInterrupt):
-            # Ctrl+C / Ctrl+D 输入时退出进程
-            console.print()
-            return 0
-
-        prompt = user_input.strip()
-        if prompt in {"/exit", "/quit"}:
-            return 0
-        if not prompt:
-            continue
-        if prompt.startswith("/"):
-            should_exit = handle_command(prompt, console, renderer, cli_state, runtime)
-            if should_exit:
+                app = EngramTUI(
+                    gateway_url=conn.url,
+                    gateway_token=conn.token,
+                    provider=provider,
+                    model=model,
+                    is_remote_gateway=effective_remote,
+                )
+                app.run()
                 return 0
 
-            # /expert /default 切换：下轮重建 agent（复用 thread_id + checkpointer state）
-            pending = cli_state.get("pending_expert_mode")
-            if pending is not None:
-                runtime = runtime.switch_expert_mode(expert_mode=pending)
-                cli_state["pending_expert_mode"] = None
-                # 同步 bottom_toolbar 显示的 mode/model
-                cli_state["mode"] = "expert" if pending else "default"
-                cli_state["model"] = _resolve_actual_model_name(runtime.capability_registry)
-                _print_status()
-                label = "expert" if pending else "default"
-                console.print(f"[green]Switched to {label} mode[/green]\n")
-
-            # /report 命令：触发报告合成
-            pending_report = cli_state.get("pending_report")
-            if pending_report is not None:
-                cli_state["pending_report"] = None
-                _trigger_report(pending_report, runtime, console)
-
-            # /mcp reload 命令：重建 leader_agent graph（复用 reload_mcp_tools）
-            if cli_state.get("pending_mcp_reload"):
-                cli_state["pending_mcp_reload"] = None
-                runtime = runtime.reload_mcp_tools()
-                from engram.backend.agents.agent_tools.mcp_metadata import count_mcp_tools
-
-                mcp_count = count_mcp_tools(runtime)
-                console.print(f"[green]MCP tools reloaded ({mcp_count} MCP tools)[/green]\n")
-
-            # /model <provider> [model] 命令：热切换 LLM（重建 model+registry+leader_agent，保留 thread）
-            pending_model = cli_state.get("pending_model_switch")
-            if pending_model is not None:
-                cli_state["pending_model_switch"] = None
-                provider, model = pending_model
-                try:
-                    runtime = runtime.switch_model(provider=provider, model=model)
-                    cli_state["model"] = _resolve_actual_model_name(runtime.capability_registry)
-                    _print_status()
-                    console.print(f"[green]Switched to {provider}/{model or 'default'}[/green]\n")
-                except Exception as exc:
-                    console.print(f"[red]Model switch failed: {exc}[/red]\n")
-            continue
-
-        # 用户输入卡片化回显（/命令不套卡片——它们是系统操作，不是对话）
-        renderer.render_user_input(prompt)
-
-        # 意图识别（graph 之前）：命中则不进 graph
-        if intent_tree.detect_and_dispatch(prompt, runtime):
-            continue
-
-        # 流式研究
-        try:
-            ctx = runtime.run_manager.create_run(
-                thread_id=runtime.thread_id,
-                user_id="default-user",
-                run_id=None,
-                model_name=runtime.researcher_model_name,
-                thread_dir=runtime.thread_dir,
+            return asyncio.run(
+                _run_chat_async(
+                    gateway_url=conn.url,
+                    gateway_token=conn.token,
+                    provider=provider,
+                    model=model,
+                    is_remote=effective_remote,
+                    client_factory=client_factory,
+                    async_client_factory=async_client_factory,
+                )
             )
-            runtime.run_manager.mark_running(ctx.run_id)
-            config = _build_stream_config(runtime, ctx, cli_state)
-            client = EngramStreamClient(graph=runtime.leader_agent.graph, config=config)
+    except (GatewaySupervisorError, GatewayConnectionError) as exc:
+        print(f"Gateway error: {exc}", file=sys.stderr)
+        return 2
 
-            # 注入 round 起始时间 + 模型名，供 _render_done 输出耗时尾行
-            import time as _time
-            renderer.state["round_t0"] = _time.monotonic()
-            renderer.state["model"] = _resolve_actual_model_name(runtime.capability_registry)
 
-            async for event in client.stream(prompt):
-                renderer.render(event)
+async def _run_chat_async(
+    *,
+    gateway_url: str,
+    gateway_token: str | None,
+    provider: str | None,
+    model: str | None,
+    is_remote: bool = False,
+    client_factory: Any = None,
+    async_client_factory: Any = None,
+    input_fn: Any = None,
+    console: Console | None = None,
+) -> int:
+    con = console or Console()
+    sync_cls = client_factory or GatewayClient
+    async_cls = async_client_factory or AsyncGatewayClient
 
-            runtime.run_manager.mark_success(ctx.run_id)
-            console.print(f"\n[dim]run_id: {ctx.run_id} | events: {ctx.events_path}[/dim]\n")
-        except (KeyboardInterrupt, asyncio.CancelledError):
-            console.print("\n[yellow]⚠ Interrupted[/yellow]\n")
-            runtime.run_manager.mark_failed(ctx.run_id, "interrupted")
-            continue
-        except Exception as exc:
-            renderer._stop_spinner()
-            console.print(f"\n[red]✗ Error: {exc}[/red]\n")
-            runtime.run_manager.mark_failed(ctx.run_id, str(exc))
-            continue
+    sync_client = sync_cls(gateway_url, token=gateway_token)
+    async_client = async_cls(gateway_url, token=gateway_token)
+
+    try:
+        status_data: dict[str, Any] = {}
+        try:
+            status_data = await async_client.status()
+        except GatewayClientError as exc:
+            con.print(f"[red]Gateway status failed: {exc}[/red]")
+            return 2
+
+        session_rec = await async_client.create_session(metadata={"title": "CLI Session"})
+        session_id = str(session_rec["session_id"])
+        thread_id = str(session_rec.get("thread_id") or "")
+
+        active_provider = provider or status_data.get("provider") or ""
+        active_model = model or status_data.get("model") or "?"
+        active_mode = "expert" if status_data.get("mode") == "expert" else "default"
+
+        cli_state: dict[str, Any] = {
+            "pending_expert_mode": None,
+            "pending_report": None,
+            "pending_mcp_reload": None,
+            "pending_model_switch": None,
+            "skill_override": [],
+            "max_loop_steps": None,
+            "reasoning_effort": None,
+            "context_window": None,
+            "default_max_loop_steps": int(status_data.get("default_max_loop_steps") or 20),
+            "mode": active_mode,
+            "model": active_model,
+            "provider": active_provider,
+            "current_tokens": 0,
+            "current_fraction": 0.0,
+            "current_window": int(status_data.get("context_window") or 128000),
+            "skills": list(status_data.get("skills") or []),
+            "available_models": list(status_data.get("models") or []),
+            "tools": list(status_data.get("tools") or []),
+            "session_id": session_id,
+            "thread_id": thread_id,
+        }
+
+        def _skill_names_provider() -> list[str]:
+            return [
+                str(s["name"])
+                for s in (cli_state.get("skills") or [])
+                if isinstance(s, dict) and s.get("name")
+            ]
+
+        def _provider_names_provider() -> list[str]:
+            return [
+                str(m["provider"])
+                for m in (cli_state.get("available_models") or [])
+                if isinstance(m, dict) and m.get("provider")
+            ]
+
+        prompt_session: PromptSession | None = None
+        if input_fn is None:
+            prompt_session = PromptSession(
+                completer=SlashCommandCompleter(
+                    get_registry(),
+                    skill_provider=_skill_names_provider,
+                    provider_provider=_provider_names_provider,
+                ),
+                complete_while_typing=True,
+                complete_style=CompleteStyle.COLUMN,
+                bottom_toolbar=lambda: build_bottom_toolbar(cli_state),
+                style=Style([
+                    ("completion-menu.completion.current", "bg:#6A5ACD fg:#ffffff"),
+                    ("completion-menu.completion", "bg:#2b2b2b fg:#aaaaaa"),
+                    ("bottom-toolbar", "bg:#2b2b2b fg:#aaaaaa"),
+                ]),
+            )
+        renderer = StreamRenderer(console=con, cli_state=cli_state)
+
+        def _print_status() -> None:
+            con.print(
+                f"[dim]Engram v1.0.0 | mode: {cli_state['mode']} | {cli_state['model']} "
+                f"| session: {session_id[:12]} | thread: {thread_id[:20]}[/dim]"
+            )
+
+        def _print_welcome() -> None:
+            try:
+                welcome = get_prompt_manager().load(
+                    "cli", "welcome",
+                    mode_label=cli_state["mode"],
+                    model_name=cli_state["model"],
+                    thread_id=thread_id[:20],
+                )
+                con.print(welcome)
+            except Exception:
+                con.print(f"[bold]你好，我是 Engram。[/bold] mode: {cli_state['mode']}")
+                con.print("[dim]/report 生成报告 | /expert 深度研究 | /default 轻量对话 | /help 全部命令[/dim]\n")
+
+        async def _trigger_report(topic: str | None) -> None:
+            if cli_state["mode"] == "expert":
+                con.print("[yellow]expert 模式已自动生成报告，无需手动触发。[/yellow]\n")
+                return
+            try:
+                res = await async_client.generate_report(session_id, topic=topic or None)
+            except Exception as exc:
+                con.print(f"[red]✗ 报告生成失败: {exc}[/red]\n")
+                return
+            report_text = str(res.get("final_report") or "")
+            if report_text:
+                con.print(Markdown(report_text))
+            if res.get("artifact_path"):
+                con.print(f"[dim]report saved: {res['artifact_path']}[/dim]\n")
+            else:
+                con.print()
+
+        def _handle_report_intent(intent: Any, _rt: Any) -> bool:
+            topic = intent.payload.get("topic", "") if getattr(intent, "payload", None) else ""
+            cli_state["pending_report"] = topic or ""
+            return True
+
+        intent_tree = default_intent_tree(report_handler=_handle_report_intent)
+
+        con.print(render_banner("ENGRAM"))
+        mcp_count = int(status_data.get("mcp_tool_count") or 0)
+        con.print(f"[green]●[/green] {mcp_count} MCP tools loaded (gateway: {gateway_url})\n")
+        _print_welcome()
+        for warn in status_data.get("startup_warnings") or []:
+            con.print(f"[yellow]⚠ {warn}[/yellow]")
+        con.print()
+
+        while True:
+            try:
+                if input_fn is not None:
+                    user_input = await input_fn()
+                else:
+                    assert prompt_session is not None
+                    with patch_stdout():
+                        user_input = await prompt_session.prompt_async("> ")
+            except (EOFError, KeyboardInterrupt):
+                con.print()
+                return 0
+
+            prompt = user_input.strip()
+            if prompt in {"/exit", "/quit"}:
+                return 0
+            if not prompt:
+                continue
+
+            if prompt.startswith("/"):
+                should_exit = handle_command(
+                    prompt,
+                    con,
+                    renderer,
+                    cli_state,
+                    sync_client,
+                    session_id=session_id,
+                    thread_id=thread_id,
+                    is_remote_gateway=is_remote,
+                )
+                if should_exit:
+                    return 0
+
+                pending = cli_state.get("pending_expert_mode")
+                if pending is not None:
+                    cli_state["pending_expert_mode"] = None
+                    cli_state["mode"] = "expert" if pending else "default"
+                    _print_status()
+                    con.print(f"[green]Switched to {cli_state['mode']} mode[/green]\n")
+
+                pending_report = cli_state.get("pending_report")
+                if pending_report is not None:
+                    cli_state["pending_report"] = None
+                    await _trigger_report(pending_report)
+
+                if cli_state.get("pending_mcp_reload"):
+                    cli_state["pending_mcp_reload"] = None
+                    try:
+                        rel = await async_client.reload_mcp()
+                        con.print(
+                            f"[green]MCP tools reloaded ({rel.get('mcp_tool_count', 0)} MCP tools)[/green]\n"
+                        )
+                    except Exception as exc:
+                        con.print(f"[red]MCP reload failed: {exc}[/red]\n")
+
+                pending_model = cli_state.get("pending_model_switch")
+                if pending_model is not None:
+                    cli_state["pending_model_switch"] = None
+                    new_prov, new_mod = pending_model
+                    provider = new_prov
+                    model = new_mod
+                    cli_state["provider"] = new_prov or ""
+                    if new_mod:
+                        cli_state["model"] = new_mod
+                    _print_status()
+                    con.print(f"[green]Switched to {new_prov}/{new_mod or 'default'}[/green]\n")
+                continue
+
+            renderer.render_user_input(prompt)
+
+            if intent_tree.detect_and_dispatch(prompt, None):
+                pending_report = cli_state.get("pending_report")
+                if pending_report is not None:
+                    cli_state["pending_report"] = None
+                    await _trigger_report(pending_report)
+                continue
+
+            run_id: str | None = None
+            events_path: str | None = None
+            try:
+                renderer.state["round_t0"] = time.monotonic()
+                renderer.state["model"] = cli_state["model"]
+                is_expert = cli_state["mode"] == "expert"
+                endpoint = "research" if is_expert else "chat"
+
+                async for frame in async_client.stream_execution(
+                    session_id,
+                    message=prompt,
+                    endpoint=endpoint,
+                    expert_mode=is_expert,
+                    provider=provider,
+                    model=model,
+                    skill_override=list(cli_state.get("skill_override") or []) or None,
+                    max_loop_steps=cli_state.get("max_loop_steps"),
+                    reasoning_effort=cli_state.get("reasoning_effort"),
+                    context_window=cli_state.get("context_window"),
+                ):
+                    if frame.event == "run_started":
+                        run_id = str(frame.data.get("run_id") or run_id or "")
+                        if frame.data.get("events_path"):
+                            events_path = str(frame.data["events_path"])
+                        continue
+                    if frame.event == "buffer_truncated":
+                        con.print(
+                            "\n[yellow]⚠ 事件流缓冲已裁剪，请通过 /thread 或网关消息接口查看最新结果。[/yellow]\n"
+                        )
+                        break
+                    if frame.event == "cancelled":
+                        con.print("\n[yellow]⚠ Run cancelled[/yellow]\n")
+                        break
+                    if frame.event == "done" and frame.data.get("events_path"):
+                        events_path = str(frame.data["events_path"])
+                    renderer.render(sse_frame_to_stream_event(frame))
+
+                if run_id:
+                    ev_part = f" | events: {events_path}" if events_path else ""
+                    con.print(f"\n[dim]run_id: {run_id}{ev_part}[/dim]\n")
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                renderer._stop_spinner()
+                try:
+                    await async_client.cancel(session_id)
+                except Exception:
+                    pass
+                con.print("\n[yellow]⚠ Interrupted[/yellow]\n")
+                continue
+            except GatewayStreamIncompleteError as exc:
+                renderer._stop_spinner()
+                con.print(f"\n[yellow]⚠ Stream incomplete: {exc}[/yellow]\n")
+                continue
+            except Exception as exc:
+                renderer._stop_spinner()
+                con.print(f"\n[red]✗ Error: {exc}[/red]\n")
+                continue
+    finally:
+        try:
+            sync_client.close()
+        except Exception:
+            pass
+        try:
+            await async_client.aclose()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

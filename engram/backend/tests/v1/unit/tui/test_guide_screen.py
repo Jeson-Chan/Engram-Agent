@@ -309,27 +309,12 @@ def test_guide_opens_via_handle_command(tmp_path: Path):
     崩溃退出（单测全走最小宿主 push GuideScreen，没覆盖 _handle_command）。
     """
     import asyncio
-    from types import SimpleNamespace
-    from textual.screen import ModalScreen
 
-    from engram.backend.agents.capabilities.registry import CapabilityRegistry
     from engram.backend.app.tui.app import EngramTUI
-
-    def _runtime() -> SimpleNamespace:
-        return SimpleNamespace(
-            thread_id="t-guide",
-            config=SimpleNamespace(runtime=SimpleNamespace(
-                expert_mode=False,
-                logs_root=str(tmp_path / "test-logs"),
-                timezone="UTC",
-                plan_enabled=False,
-            )),
-            capability_registry=CapabilityRegistry(models={}),
-            mcp_manager=None,
-        )
+    from engram.backend.app.tui.cockpit import GatewayClient
 
     async def check() -> None:
-        app = EngramTUI(runtime=_runtime())
+        app = EngramTUI(gateway_client=GatewayClient(base_url="http://127.0.0.1:1"))
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
             from engram.backend.app.tui.app import ConversationInput

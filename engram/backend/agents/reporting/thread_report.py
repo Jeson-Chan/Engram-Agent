@@ -9,6 +9,7 @@ CLI/API/IM 均可调用 generate_report_from_thread，各自负责 presentation�
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -59,6 +60,50 @@ def generate_report_from_thread(
         artifact = runtime.capability_registry.get_artifact_store().save_artifact(
             content=result.final_report,
             output_dir=runtime.thread_dir,
+            title=topic or "Report",
+            filename="report.md",
+            metadata={"mode": "default", "topic": topic or ""},
+        )
+        artifact_path = artifact.path
+    return ReportArtifact(final_report=result.final_report, artifact_path=artifact_path)
+
+
+async def agenerate_report_from_thread(
+    runtime: _ReportRuntime,
+    topic: str | None = None,
+    *,
+    thread_id: str | None = None,
+    thread_dir: Path | None = None,
+) -> ReportArtifact:
+    """异步版报告合成（Gateway 专用）：绑定显式 thread_id/thread_dir，支持异步 checkpointer。"""
+    resolved_thread_id = thread_id or runtime.thread_id
+    resolved_dir = thread_dir or runtime.thread_dir
+    config = {"configurable": {"thread_id": resolved_thread_id}}
+    graph = runtime.leader_agent.graph
+
+    if hasattr(graph, "aget_state"):
+        snapshot = await graph.aget_state(config)
+    else:
+        snapshot = await asyncio.to_thread(graph.get_state, config)
+
+    state: dict[str, Any] = (
+        dict(snapshot.values) if snapshot and snapshot.values else {}
+    )
+    if topic:
+        state["research_question"] = topic
+
+    reporter = runtime.capability_registry.get_reporter()
+    result = await asyncio.to_thread(reporter.generate_report, state, None)
+
+    artifact_path: str | None = None
+    save_artifact = bool(
+        getattr(getattr(getattr(runtime, "config", None), "reporting", None), "save_artifact", False)
+    )
+    if save_artifact:
+        artifact = await asyncio.to_thread(
+            runtime.capability_registry.get_artifact_store().save_artifact,
+            content=result.final_report,
+            output_dir=resolved_dir,
             title=topic or "Report",
             filename="report.md",
             metadata={"mode": "default", "topic": topic or ""},

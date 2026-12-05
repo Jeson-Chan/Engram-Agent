@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 from typing import Any
 
 from textual.app import App
@@ -56,7 +55,7 @@ def test_mcp_panel_escape_closes_with_input_focus():
     """缺陷 H 回归（CommandPalette 已删，McpPanel 承接同型验证）：面板 + 输入焦点 → Esc 关闭。"""
 
     async def check() -> None:
-        app = _PanelApp(lambda: McpPanel(None, None))
+        app = _PanelApp(lambda: McpPanel(None))
         async with app.run_test(size=(100, 30)) as pilot:
             app.query_one("#host-input", TextArea).focus()
             await pilot.pause()
@@ -209,39 +208,40 @@ def test_run_timeline_renders_gateway_data(monkeypatch):
     asyncio.run(check())
 
 
-def _stub_runtime() -> Any:
-    def _no_model(role):
-        raise RuntimeError("no model")
-
-    return SimpleNamespace(
-        config=SimpleNamespace(runtime=SimpleNamespace(expert_mode=False)),
-        thread_id="thread-orig-0001",
-        capability_registry=SimpleNamespace(get_model=_no_model),
-        researcher_model_name="stub-model",
-        run_manager=SimpleNamespace(),
-        leader_agent=None,
-        thread_dir=None,
-    )
+def _stub_tui() -> EngramTUI:
+    gw = _offline_gateway()
+    app = EngramTUI(gateway_client=gw)
+    app.active_thread_id = "thread-orig-0001"
+    return app
 
 
 def test_tui_session_switch_new_thread():
-    """headless EngramTUI：Ctrl+K → 新建会话 → active_thread_id 变化（任务 6.1）。"""
+    """headless EngramTUI：Ctrl+K → 新建会话 → Gateway 创建新会话并更新 active_thread_id。"""
 
     async def check() -> None:
-        app = EngramTUI(runtime=_stub_runtime())
+        app = _stub_tui()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             original_thread = app.active_thread_id
-            # 离线网关：SessionSwitcher 只剩"新建会话"项 → Enter 选新建
             app._gateway = _offline_gateway()
+            app._gateway.sessions = lambda user=None: []
+            app._gateway.create_session = (
+                lambda thread_id=None, title="会话 2", user_id="default-user": {
+                    "session_id": "sess-new-2",
+                    "thread_id": "thread-new-0002",
+                    "user_id": user_id,
+                    "metadata": {"title": title},
+                }
+            )
             await pilot.press("ctrl+k")
             await pilot.pause()
             assert isinstance(app.screen, SessionSwitcher)
-            await _wait_list_items(app.screen, 1)  # worker 渲染节拍
-            await pilot.press("down", "enter")  # 高亮唯一项（新建）并确认
+            await _wait_list_items(app.screen, 1)
+            await pilot.press("down", "enter")
             await pilot.pause()
-            assert app.active_thread_id != original_thread  # 新 thread
-            assert app.active_thread_id.startswith("thread-")
+            assert app.active_thread_id != original_thread
+            assert app.active_thread_id == "thread-new-0002"
+            assert app._gateway_session_id == "sess-new-2"
 
     asyncio.run(check())
 
@@ -250,7 +250,7 @@ def test_tui_cockpit_bindings_open_panels():
     """Ctrl+O / Ctrl+G / Ctrl+U 打开对应面板（新键位避开 CR/LF 别名——review medium）。"""
 
     async def check() -> None:
-        app = EngramTUI(runtime=_stub_runtime())
+        app = _stub_tui()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             app._gateway = _offline_gateway()
@@ -280,7 +280,7 @@ def test_tui_session_switch_dismiss_record_switches_thread():
     二次 HTTP 拉列表且 welcome-mode 下写隐藏 log）。"""
 
     async def check() -> None:
-        app = EngramTUI(runtime=_stub_runtime())
+        app = _stub_tui()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             app._on_session_picked({
@@ -302,7 +302,7 @@ def test_tui_draft_not_lost_when_opening_panel():
     """打开面板不丢失输入草稿（spec：快捷键打开面板不丢失当前输入草稿）。"""
 
     async def check() -> None:
-        app = EngramTUI(runtime=_stub_runtime())
+        app = _stub_tui()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             app._gateway = _offline_gateway()
@@ -372,21 +372,24 @@ def test_tui_registers_new_session_to_gateway(monkeypatch):
     """__new__ 新建会话 → 调用 create_session 注册（幂等钩子）。"""
 
     async def check() -> None:
-        app = EngramTUI(runtime=_stub_runtime())
+        app = _stub_tui()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            calls: list[tuple[str, str]] = []
+            calls: list[tuple[str | None, str]] = []
             app._gateway = _offline_gateway()
-            app._gateway.create_session = lambda tid, title: calls.append((tid, title)) or {
-                "session_id": "sess-1", "thread_id": tid,
-            }
+            app._gateway.create_session = (
+                lambda thread_id=None, title="", user_id="default-user": calls.append((thread_id, title)) or {
+                    "session_id": "sess-1", "thread_id": thread_id or "thread-created-1",
+                }
+            )
             app._gateway.sessions = lambda user: []
             await pilot.press("ctrl+k")
             await pilot.pause()
+            await _wait_list_items(app.screen, 1)
             await pilot.press("down", "enter")  # 选新建
             await pilot.pause()
             assert calls, "新建会话应触发网关注册"
-            assert calls[0][0] == app.active_thread_id
+            assert app.active_thread_id == "thread-created-1"
             assert app._gateway_session_id == "sess-1"
 
     asyncio.run(check())
@@ -394,9 +397,7 @@ def test_tui_registers_new_session_to_gateway(monkeypatch):
 
 def test_register_gateway_session_offline_silent():
     """注册失败（网关离线）静默：不冒泡、_gateway_session_id 保持 None。"""
-    from engram.backend.app.tui.app import EngramTUI
-
-    app = EngramTUI(runtime=_stub_runtime())
+    app = _stub_tui()
     app._gateway = _offline_gateway()
     app._register_gateway_session()  # 不应抛异常
     assert app._gateway_session_id is None

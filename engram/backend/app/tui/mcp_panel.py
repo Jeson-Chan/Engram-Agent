@@ -30,7 +30,6 @@ from textual.widgets import Button, Input, Select, Static
 from rich.text import Text
 
 from engram.backend.app.tui import theme
-from engram.backend.agents.mcp import McpManager, McpServerConfig
 
 
 class McpPanel(ModalScreen[None]):
@@ -170,10 +169,11 @@ class McpPanel(ModalScreen[None]):
     }}
     """
 
-    def __init__(self, mcp_manager: McpManager | None, runtime: Any = None) -> None:
+    def __init__(self, gateway: Any = None) -> None:
         super().__init__()
-        self._mcp_manager = mcp_manager
-        self._runtime = runtime
+        self._gateway = gateway
+        self._servers: list[dict[str, Any]] = []
+        self._mcp_enabled: bool = True
 
     def compose(self) -> ComposeResult:
         with Container(id="mcp-box"):
@@ -232,16 +232,31 @@ class McpPanel(ModalScreen[None]):
         return t
 
     def _refresh_server_list(self) -> None:
-        """刷新已加载 server 列表。"""
+        """从 Gateway 刷新已加载 server 列表。"""
         try:
             server_list = self.query_one("#mcp-server-list", Vertical)
         except Exception:
             return
         server_list.remove_children()
-        if self._mcp_manager is None:
+        if self._gateway is None:
+            self._mcp_enabled = False
+            self._servers = []
+            server_list.mount(Static("  网关未连接，无法读取 MCP 状态", classes="mcp-server-row"))
+            return
+        data = self._gateway.list_mcp_servers()
+        if data is None:
+            self._mcp_enabled = False
+            self._servers = []
+            server_list.mount(Static("  网关离线，无法加载 MCP 列表", classes="mcp-server-row"))
+            return
+        if not data.get("enabled", True):
+            self._mcp_enabled = False
+            self._servers = []
             server_list.mount(Static("  MCP 未启用（设置 ENGRAM_MCP_ENABLED=true）", classes="mcp-server-row"))
             return
-        servers = self._mcp_manager.list_servers()
+        self._mcp_enabled = True
+        servers = list(data.get("servers") or [])
+        self._servers = servers
         if not servers:
             server_list.mount(Static("  （无已加载 server）", classes="mcp-server-row"))
             return
@@ -275,8 +290,8 @@ class McpPanel(ModalScreen[None]):
         except Exception:
             return "stdio"
 
-    def _validate_and_build_config(self) -> tuple[McpServerConfig | None, str | None]:
-        """校验输入并构建 McpServerConfig。返 (config, error)。"""
+    def _validate_and_build_payload(self) -> tuple[dict[str, Any] | None, str | None]:
+        """校验输入并构建 POST /mcp/servers 载荷。返 (payload, error)。"""
         name = self.query_one("#mcp-name", Input).value.strip()
         transport = self._get_transport()
         url_cmd = self.query_one("#mcp-url-cmd", Input).value.strip()
@@ -288,30 +303,32 @@ class McpPanel(ModalScreen[None]):
         if not url_cmd:
             return None, "URL/Cmd 不能为空"
 
-        # Name 重名检查
-        if self._mcp_manager and name in self._mcp_manager._config.servers:
+        existing_names = {s.get("name") for s in self._servers}
+        if name in existing_names:
             return None, f"server 名 '{name}' 已存在，请改名"
 
         kv = self._parse_headers_env(headers_env_raw)
 
         if transport == "stdio":
-            # Command 存在性仅警告
             cmd_base = url_cmd.split()[0] if " " in url_cmd else url_cmd
             if not shutil.which(cmd_base):
-                self._set_status(f"⚠️ Command '{cmd_base}' 不在 PATH（径下有，允许提交）")
+                self._set_status(f"⚠️ Command '{cmd_base}' 不在本地 PATH（仍允许提交给网关）")
             args = shlex.split(args_raw) if args_raw else []
-            return McpServerConfig(
-                name=name, transport="stdio",
-                command=url_cmd, args=args, env=kv,
-            ), None
-        else:
-            # URL 格式阻断
-            if not (url_cmd.startswith("http://") or url_cmd.startswith("https://")):
-                return None, f"{transport} transport 需以 http:// 或 https:// 开头"
-            return McpServerConfig(
-                name=name, transport=transport,
-                url=url_cmd, headers=kv,
-            ), None
+            return {
+                "name": name,
+                "transport": "stdio",
+                "command": url_cmd,
+                "args": args,
+                "env": kv,
+            }, None
+        if not (url_cmd.startswith("http://") or url_cmd.startswith("https://")):
+            return None, f"{transport} transport 需以 http:// 或 https:// 开头"
+        return {
+            "name": name,
+            "transport": transport,
+            "url": url_cmd,
+            "headers": kv,
+        }, None
 
     def _get_app_safe(self) -> Any | None:
         try:
@@ -320,9 +337,9 @@ class McpPanel(ModalScreen[None]):
             return None
 
     async def _do_add(self) -> None:
-        """执行 add_server + 反馈。"""
+        """经由 Gateway POST /mcp/servers 添加并重载 MCP server。"""
         try:
-            config, error = self._validate_and_build_config()
+            payload, error = self._validate_and_build_payload()
         except Exception as exc:
             self._set_status(f"❌ 输入解析失败: {exc}")
             return
@@ -330,49 +347,29 @@ class McpPanel(ModalScreen[None]):
             self._set_status(f"❌ {error}")
             return
 
-        assert config is not None
-        if self._mcp_manager is None:
-            self._set_status("❌ MCP 未启用（设置 ENGRAM_MCP_ENABLED=true）")
+        assert payload is not None
+        if self._gateway is None or not self._mcp_enabled:
+            self._set_status("❌ MCP 未启用或网关离线")
             return
 
         self._set_status("connecting...")
         try:
-            success = await self._mcp_manager.add_server(config)
+            result = await asyncio.to_thread(self._gateway.add_mcp_server, payload)
         except Exception as exc:
             self._set_status(f"❌ 加载失败: {exc}")
             return
 
-        if success:
-            tool_count = sum(
-                1 for e in self._mcp_manager.registry._entries.values()
-                if e.server_name == config.name
+        added_server = result.get("server") or {}
+        tool_count = int(added_server.get("tool_count", 0) or 0)
+        self._set_status(f"✅ 加载成功，{tool_count} 个工具可用，下轮生效")
+        self._refresh_server_list()
+        app = self._get_app_safe()
+        if app is not None and hasattr(app, "_sync_mcp_ui_state"):
+            app._sync_mcp_ui_state(
+                servers=result.get("servers"),
+                mcp_tool_count=result.get("mcp_tool_count"),
             )
-            self._set_status(f"✅ 加载成功，{tool_count} 个工具可用，下轮生效")
-            self._refresh_server_list()
-            app = self._get_app_safe()
-            runtime = getattr(app, "runtime", None) if app is not None else None
-            if runtime is None:
-                runtime = self._runtime
-            if runtime is not None:
-                try:
-                    import inspect
-
-                    sig = inspect.signature(runtime.reload_mcp_tools)
-                    if "refresh" in sig.parameters:
-                        new_runtime = runtime.reload_mcp_tools(refresh=False)
-                    else:
-                        new_runtime = runtime.reload_mcp_tools()
-                    self._runtime = new_runtime
-                    if app is not None and hasattr(app, "runtime"):
-                        app.runtime = new_runtime
-                    if app is not None and hasattr(app, "_sync_mcp_ui_state"):
-                        app._sync_mcp_ui_state()
-                except Exception as exc:
-                    self._set_status(f"⚠️ 加载成功但 graph 重建失败: {exc}")
-                    return
-            self.set_timer(1.5, lambda: self.dismiss(None))
-        else:
-            self._set_status("❌ 加载失败（连接超时或 server 无响应），可修改后重试")
+        self.set_timer(1.5, lambda: self.dismiss(None))
 
     def action_focus_next(self) -> None:
         """下箭头：按视觉顺序聚焦下一表单项。"""

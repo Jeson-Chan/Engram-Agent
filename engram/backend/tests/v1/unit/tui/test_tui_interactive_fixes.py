@@ -156,8 +156,8 @@ def test_quit_removed_from_registry():
     import io
     console = Console(file=io.StringIO(), force_terminal=False, width=120)
     state: dict[str, Any] = {"mode": "default", "model": "m", "provider": ""}
-    assert handle_command("/exit", console, None, state, runtime=None) is False
-    assert handle_command("/quit", console, None, state, runtime=None) is False
+    assert handle_command("/exit", console, None, state, None) is False
+    assert handle_command("/quit", console, None, state, None) is False
 
 
 # ---------------------------------------------------------------------------

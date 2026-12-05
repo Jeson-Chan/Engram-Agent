@@ -19,6 +19,7 @@ INVARIANT:
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
@@ -26,6 +27,8 @@ from pydantic import BaseModel, Field
 
 from engram.backend.agents.journal.events import RunEvent
 from engram.backend.agents.memory.schema import MemoryTrace
+
+logger = logging.getLogger(__name__)
 
 
 def _iso_or_none(value: Any) -> str | None:
@@ -101,6 +104,12 @@ class RuntimeStatus(BaseModel):
     sandbox: dict[str, Any] = Field(default_factory=dict)
     # web-config-surface：模型/模式选择器的候选（可用 provider；不含密钥）
     models: list[dict[str, Any]] = Field(default_factory=list)
+    # Phase 4 客户端初始化所需只读运行时元数据（向后兼容增量字段）
+    context_window: int = 128000
+    mcp_tool_count: int = 0
+    tools: list[dict[str, Any]] = Field(default_factory=list)
+    startup_warnings: list[str] = Field(default_factory=list)
+    default_max_loop_steps: int = 20
 
 
 # ---------------------------------------------------------------------------
@@ -246,6 +255,75 @@ def runtime_status_from_runtime(runtime: Any) -> RuntimeStatus:
     except Exception:
         models = []
 
+    context_window = 128000
+    reg = getattr(runtime, "capability_registry", None)
+    if reg is not None and hasattr(reg, "get_model"):
+        try:
+            from engram.backend.agents.context_engineering.utilities import resolve_window_size
+
+            w = resolve_window_size(reg.get_model("researcher"))
+            if isinstance(w, int) and w > 0:
+                context_window = w
+        except Exception as exc:
+            logger.debug("resolve_window_size fallback to default: %s", type(exc).__name__)
+
+    mcp_tool_count = 0
+    try:
+        from engram.backend.agents.agent_tools.mcp_metadata import count_mcp_tools
+
+        mcp_tool_count = int(count_mcp_tools(runtime))
+    except Exception as exc:
+        logger.debug("count_mcp_tools fallback to 0: %s", type(exc).__name__)
+
+    tools: list[dict[str, Any]] = []
+    try:
+        from engram.backend.agents.agent_tools.available import get_available_tools
+        from engram.backend.agents.agent_tools.mcp_metadata import is_mcp_tool
+
+        seen_tools: set[str] = set()
+        raw_tools: list[Any] = []
+        reg_tools = getattr(reg, "tools", None) if reg is not None else None
+        if isinstance(reg_tools, dict) and reg_tools:
+            for tkey, tool in reg_tools.items():
+                if tkey == "web_search_mcp":
+                    continue
+                raw_tools.append(tool)
+        else:
+            leader_tools = getattr(getattr(runtime, "leader_agent", None), "tools", None)
+            if isinstance(leader_tools, (list, tuple)):
+                raw_tools.extend(leader_tools)
+            else:
+                raw_tools.extend(get_available_tools(include_mcp=True))
+
+        if mcp_manager is not None and hasattr(mcp_manager, "get_tools"):
+            try:
+                mcp_extra = mcp_manager.get_tools(["core", "deferred"])
+                if isinstance(mcp_extra, (list, tuple, set)):
+                    raw_tools.extend(mcp_extra)
+            except Exception as exc:
+                logger.debug("mcp_manager.get_tools fallback: %s", type(exc).__name__)
+
+        for tool in raw_tools:
+            name = str(getattr(tool, "name", None) or tool)
+            if name in seen_tools:
+                continue
+            seen_tools.add(name)
+            desc = (getattr(tool, "description", None) or "").strip()
+            first_line = desc.splitlines()[0][:120] if desc else ""
+            tools.append({
+                "name": name,
+                "description": first_line,
+                "source": "mcp" if (hasattr(tool, "metadata") and is_mcp_tool(tool)) else "builtin",
+            })
+    except Exception as exc:
+        logger.debug("get_available_tools fallback to empty: %s", type(exc).__name__)
+
+    startup_warnings = [
+        str(w) for w in (getattr(runtime, "startup_warnings", ()) or ()) if str(w).strip()
+    ]
+    raw_steps = getattr(runtime_cfg, "max_loop_steps", None) if runtime_cfg is not None else None
+    default_max_loop_steps = int(raw_steps) if isinstance(raw_steps, int) and raw_steps > 0 else 20
+
     return RuntimeStatus(
         model=getattr(runtime, "researcher_model_name", None),
         provider=os.environ.get("ENGRAM_PROVIDER") or None,
@@ -255,4 +333,9 @@ def runtime_status_from_runtime(runtime: Any) -> RuntimeStatus:
         mcp=mcp,
         sandbox=sandbox,
         models=models,
+        context_window=context_window,
+        mcp_tool_count=mcp_tool_count,
+        tools=tools,
+        startup_warnings=startup_warnings,
+        default_max_loop_steps=default_max_loop_steps,
     )

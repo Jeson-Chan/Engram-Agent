@@ -226,6 +226,7 @@ def create_app(
     app.state.auth_config = auth_config
     app.state.shutdown_callback = None
     app.state.execution_registry = RunExecutionRegistry()
+    app.state.runtime_mutation_lock = asyncio.Lock()
 
     # PG DSN 配置时构造期先用轻量内存占位，待 lifespan 统一建/收 PGSessionStore，
     # 避免 PG 模式下在构造期提前打开多余 SQLite 文件句柄；未配 PG 时默认本地 SQLite。
@@ -240,9 +241,14 @@ def create_app(
         else build_default_session_store()
     )
     app.state.session_registry = SessionRegistry(store=initial_store)
+    from engram.backend.app.gateway.mcp_api import mount_mcp_routes
+    from engram.backend.app.gateway.skill_api import mount_skill_routes
+
     mount_memory_routes(app)
     mount_status_routes(app)
     mount_execution_routes(app)
+    mount_mcp_routes(app)
+    mount_skill_routes(app)
     app.state.runtime = None  # lifespan 填充；会话 CRUD 不依赖它
     app.state.run_store = None  # lifespan 填充（PG 或本地 SQLite）
 

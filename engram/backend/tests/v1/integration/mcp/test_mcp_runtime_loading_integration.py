@@ -173,9 +173,7 @@ def test_mcp_panel_import():
 def test_parse_headers_env():
     """_parse_headers_env 解析 key=val,key=val。"""
     from engram.backend.app.tui.mcp_panel import McpPanel
-    mcp_mgr = MagicMock(spec=McpManager)
-    mcp_mgr._config = McpConfig()
-    panel = McpPanel(mcp_mgr)
+    panel = McpPanel(None)
     result = panel._parse_headers_env("Authorization=Bearer xxx, X-Custom=val")
     assert result == {"Authorization": "Bearer xxx", "X-Custom": "val"}
 
@@ -183,24 +181,19 @@ def test_parse_headers_env():
 def test_parse_headers_env_empty():
     """空输入返空 dict。"""
     from engram.backend.app.tui.mcp_panel import McpPanel
-    mcp_mgr = MagicMock(spec=McpManager)
-    mcp_mgr._config = McpConfig()
-    panel = McpPanel(mcp_mgr)
+    panel = McpPanel(None)
     assert panel._parse_headers_env("") == {}
 
 
 def test_validate_url_format_blocking():
     """URL 格式非法阻断。"""
     from engram.backend.app.tui.mcp_panel import McpPanel
-    mcp_mgr = MagicMock(spec=McpManager)
-    mcp_mgr._config = McpConfig()
-    panel = McpPanel(mcp_mgr)
-    # mock query_one 返回测试值
+    panel = McpPanel(None)
     with patch.object(panel, "query_one") as mock_q:
         mock_q.side_effect = lambda selector, *args, **kw: MagicMock(value=_get_input_value(selector))
-        config, error = panel._validate_and_build_config()
-        assert config is None
-        assert "http://" in error or "https://" in error
+        payload, error = panel._validate_and_build_payload()
+        assert payload is None
+        assert error is not None and ("http://" in error or "https://" in error)
 
 
 def _get_input_value(selector: str) -> str:
@@ -217,17 +210,13 @@ def _get_input_value(selector: str) -> str:
 def test_validate_name_dup_blocking():
     """Name 重名阻断。"""
     from engram.backend.app.tui.mcp_panel import McpPanel
-    cfg = McpConfig(servers={
-        "existing": McpServerConfig(name="existing", transport="http", url="https://example.com"),
-    })
-    mcp_mgr = MagicMock(spec=McpManager)
-    mcp_mgr._config = cfg
-    panel = McpPanel(mcp_mgr)
+    panel = McpPanel(None)
+    panel._servers = [{"name": "existing", "transport": "http", "tool_count": 1, "health_state": "healthy"}]
     with patch.object(panel, "query_one") as mock_q:
         mock_q.side_effect = lambda selector, *args, **kw: MagicMock(value=_get_name_dup_value(selector))
-        config, error = panel._validate_and_build_config()
-        assert config is None
-        assert "已存在" in error
+        payload, error = panel._validate_and_build_payload()
+        assert payload is None
+        assert error is not None and "已存在" in error
 
 
 def _get_name_dup_value(selector: str) -> str:

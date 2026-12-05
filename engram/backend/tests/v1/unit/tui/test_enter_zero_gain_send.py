@@ -14,30 +14,34 @@ App 级 CSS/焦点链路问题）。
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 
 from engram.backend.app.tui.app import EngramTUI
+from engram.backend.app.tui.cockpit import GatewayClient
 from engram.backend.app.tui.suggestion_popup import SuggestionPopup
 
 
-def _fake_runtime() -> SimpleNamespace:
-    """最小 runtime：__init__/compose 只读这些属性，其余探测路径均被
-    try/except 兜底（test_welcome_popup_layout.py 同款）。"""
-    return SimpleNamespace(
-        thread_id="t-test",
-        config=SimpleNamespace(
-            runtime=SimpleNamespace(expert_mode=False, max_loop_steps=4),
-        ),
-        capability_registry=SimpleNamespace(get_model=lambda *_: None),
-        skill_manager=SimpleNamespace(list_skills=lambda: []),
-    )
+def _fake_tui() -> EngramTUI:
+    gw = GatewayClient(base_url="http://127.0.0.1:1")
+    gw.status = lambda: {
+        "model": "test-model",
+        "mode": "lightweight",
+        "context_window": 128000,
+        "mcp_tool_count": 0,
+        "mcp": [],
+        "skills": [],
+        "models": [],
+        "tools": [],
+        "startup_warnings": [],
+        "default_max_loop_steps": 4,
+    }
+    return EngramTUI(gateway_client=gw)
 
 
 def test_full_command_enter_sends_first_press() -> None:
     """完整命令（选中项 == 当前词，零增益）：单次 Enter 即发送。"""
 
     async def check() -> None:
-        app = EngramTUI(_fake_runtime())
+        app = _fake_tui()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             inp = app.query_one("#welcome-input")
@@ -66,7 +70,7 @@ def test_paste_complete_command_auto_collapses() -> None:
     """粘贴完整命令（浮层此前为空）：新候选仍要判零增益、自动收起。"""
 
     async def check() -> None:
-        app = EngramTUI(_fake_runtime())
+        app = _fake_tui()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             inp = app.query_one("#welcome-input")
@@ -87,7 +91,7 @@ def test_backspace_to_complete_command_auto_collapses() -> None:
     """退格到完整命令：候选由无到有，也要判零增益并收起。"""
 
     async def check() -> None:
-        app = EngramTUI(_fake_runtime())
+        app = _fake_tui()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             inp = app.query_one("#welcome-input")
@@ -112,7 +116,7 @@ def test_uppercase_complete_command_sends_first_press() -> None:
     """/HELP：零增益比较大小写不敏感（命令派发本身不区分大小写）。"""
 
     async def check() -> None:
-        app = EngramTUI(_fake_runtime())
+        app = _fake_tui()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             inp = app.query_one("#welcome-input")
@@ -134,7 +138,7 @@ def test_hint_candidate_not_inserted_and_enter_sends() -> None:
     """/rounds 参数位：<n> 是纯提示候选，Enter 发送而不是把 <n> 写进去。"""
 
     async def check() -> None:
-        app = EngramTUI(_fake_runtime())
+        app = _fake_tui()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             inp = app.query_one("#welcome-input")
@@ -159,7 +163,7 @@ def test_tab_completes_after_zero_gain_collapse() -> None:
     """Tab 的补全语义不随浮层自动收起而丢失（D3）：补上尾随空格。"""
 
     async def check() -> None:
-        app = EngramTUI(_fake_runtime())
+        app = _fake_tui()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             inp = app.query_one("#welcome-input")
@@ -181,7 +185,7 @@ def test_prefix_enter_still_completes() -> None:
     """前缀真补全（选中项 != 当前词）：Enter 补全选中项、不发送。"""
 
     async def check() -> None:
-        app = EngramTUI(_fake_runtime())
+        app = _fake_tui()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             inp = app.query_one("#welcome-input")

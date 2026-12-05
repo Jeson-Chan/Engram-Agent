@@ -16,10 +16,7 @@ TUI 本体的对话/研究流（进程内 runtime）不受影响——Web 故障
 
 from __future__ import annotations
 
-import json
 import os
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +27,11 @@ from textual import events
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Input, Label, ListItem, ListView, LoadingIndicator, Static
+
+from engram.backend.app.client.gateway_client import (
+    GatewayClient as _CoreGatewayClient,
+    GatewayClientError,
+)
 
 
 def capability_lines(report: Any) -> list[Text]:
@@ -54,7 +56,10 @@ def capability_lines(report: Any) -> list[Text]:
 
 
 class GatewayClient:
-    """网关只读 API 的最小同步客户端（TUI 侧，支持 Bearer Token 自动鉴权）。"""
+    """驾驶舱容错适配器：统一委托 `engram/backend/app/client/gateway_client.GatewayClient`。
+
+    保持面板层容错语义（网络离线或超时返回 None / False，由面板展示离线态而不崩溃）。
+    """
 
     def __init__(
         self,
@@ -62,125 +67,100 @@ class GatewayClient:
         *,
         token: str | None = None,
         runtime_dir: Path | None = None,
+        timeout: float = 3.0,
+        core_client: _CoreGatewayClient | None = None,
     ) -> None:
         self.base = (
             base_url
             or os.environ.get("ENGRAM_GATEWAY_URL", "http://127.0.0.1:8000").rstrip("/")
         ).rstrip("/")
-        self.timeout = 3
+        self.timeout = timeout
         self._explicit_token = token
         self._runtime_dir = runtime_dir
+        self._injected_core = core_client
+
+    def _resolve_token(self) -> str | None:
+        if self._explicit_token is not None:
+            return self._explicit_token
+        from engram.backend.app.client.gateway_supervisor import (
+            resolve_gateway_token,
+        )
+
+        return resolve_gateway_token(self.base, runtime_dir=self._runtime_dir)
 
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         headers = {"Accept": "application/json"}
-        token = self._explicit_token
-        if token is None:
-            from engram.backend.app.client.gateway_supervisor import (
-                resolve_gateway_token,
-            )
-
-            token = resolve_gateway_token(self.base, runtime_dir=self._runtime_dir)
+        token = self._resolve_token()
         if token:
             headers["Authorization"] = f"Bearer {token}"
         if extra:
             headers.update(extra)
         return headers
 
-    def _get(self, path: str) -> Any | None:
+    def _client(self) -> _CoreGatewayClient:
+        if self._injected_core is not None:
+            return self._injected_core
+        return _CoreGatewayClient(
+            self.base,
+            token=self._resolve_token(),
+            timeout=float(self.timeout),
+        )
+
+    def _call(self, fn: Any, default: Any = None) -> Any:
+        if self._injected_core is not None:
+            try:
+                return fn(self._injected_core)
+            except (GatewayClientError, OSError, ValueError):
+                return default
         try:
-            req = urllib.request.Request(
-                self.base + path, headers=self._headers(),
-            )
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, OSError, ValueError):
-            return None
+            with self._client() as cli:
+                return fn(cli)
+        except (GatewayClientError, OSError, ValueError):
+            return default
 
     def sessions(self, user_id: str | None = None) -> list[dict] | None:
-        q = f"?user_id={user_id}" if user_id else ""
-        return self._get(f"/sessions{q}")
+        return self._call(lambda c: c.list_sessions(user_id=user_id), None)
 
     def create_session(
-        self, thread_id: str, title: str, user_id: str = "default-user",
+        self,
+        thread_id: str | None = None,
+        title: str = "会话 1",
+        user_id: str = "default-user",
     ) -> dict | None:
-        """POST /sessions（TUI 会话注册，fix-tui-smoke-issues）。
+        return self._call(
+            lambda c: c.create_session(
+                user_id=user_id,
+                thread_id=thread_id,
+                metadata={"title": title},
+            ),
+            None,
+        )
 
-        携带 TUI 侧 thread_id（两侧同键，幂等）；失败（网关离线等）返 None，
-        调用方静默跳过——注册失败不影响对话。
-        """
-        body = json.dumps(
-            {
-                "user_id": user_id,
-                "thread_id": thread_id,
-                "metadata": {"title": title},
-            },
-            ensure_ascii=False,
-        ).encode("utf-8")
-        try:
-            req = urllib.request.Request(
-                self.base + "/sessions",
-                data=body,
-                headers=self._headers({"Content-Type": "application/json"}),
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, OSError, ValueError):
-            return None
+    def get_messages(self, session_id: str) -> list[dict] | None:
+        return self._call(lambda c: c.get_messages(session_id), None)
 
     def runs(self, session_id: str) -> list[dict] | None:
-        return self._get(f"/sessions/{session_id}/runs")
+        return self._call(lambda c: c.get_runs(session_id), None)
 
     def run_events(self, run_id: str) -> dict | None:
-        return self._get(f"/runs/{run_id}/events?limit=300")
+        return self._call(lambda c: c.run_events(run_id, limit=300), None)
 
     def memory_stats(self, user_id: str | None = None) -> dict | None:
-        q = f"?user_id={user_id}" if user_id else ""
-        return self._get(f"/memory/stats{q}")
+        return self._call(lambda c: c.memory_stats(user_id=user_id), None)
 
-    def memory_traces(self, user_id: str | None = None, q: str | None = None) -> list[dict] | None:
-        params = ["limit=50"]
-        if user_id:
-            params.append(f"user_id={user_id}")
-        if q:
-            from urllib.parse import quote
-
-            params.append(f"q={quote(q)}")
-        return self._get("/memory/traces?" + "&".join(params))
+    def memory_traces(
+        self, user_id: str | None = None, q: str | None = None
+    ) -> list[dict] | None:
+        return self._call(lambda c: c.memory_traces(user_id=user_id, q=q, limit=50), None)
 
     def status(self) -> dict | None:
-        return self._get("/status")
+        return self._call(lambda c: c.status(), None)
 
     def delete_session(self, session_id: str) -> bool:
-        """DELETE /sessions/{id}：204 → True；404/网络失败 → False。
-
-        网关端点删除注册表记录并 drop SSE 缓冲；这里只做薄封装。
-        """
-        try:
-            req = urllib.request.Request(
-                self.base + f"/sessions/{session_id}",
-                headers=self._headers(),
-                method="DELETE",
-            )
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return resp.status == 204
-        except (urllib.error.URLError, OSError, ValueError):
-            return False
+        return bool(self._call(lambda c: c.delete_session(session_id), False))
 
     def patch_session(self, session_id: str, title: str) -> dict | None:
-        """PATCH /sessions/{id}（surface-parity：TUI 会话重命名）。成功返记录。"""
-        body = json.dumps({"title": title}, ensure_ascii=False).encode("utf-8")
-        try:
-            req = urllib.request.Request(
-                self.base + f"/sessions/{session_id}",
-                data=body,
-                headers=self._headers({"Content-Type": "application/json"}),
-                method="PATCH",
-            )
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, OSError, ValueError):
-            return None
+        return self._call(lambda c: c.patch_session(session_id, title=title), None)
 
     def memory_delete(
         self,
@@ -188,34 +168,95 @@ class GatewayClient:
         user_id: str | None = None,
         preview: bool = False,
     ) -> dict | None:
-        """DELETE /memory/traces（surface-parity：TUI 记忆删除/清空）。
+        return self._call(
+            lambda c: c.memory_delete(trace_id=trace_id, user_id=user_id, preview=preview),
+            None,
+        )
 
-        trace_id=单条；user_id=user 粒度（TUI 面板的分区即当前用户）；
-        preview=true 只返将删计数。失败 → None。
-        """
-        from urllib.parse import quote
+    def list_mcp_servers(self) -> dict | None:
+        return self._call(lambda c: c.list_mcp_servers(), None)
 
-        params: list[str] = []
-        if trace_id is not None:
-            params.append(f"trace_id={quote(trace_id)}")
-        if user_id is not None:
-            params.append(f"user_id={quote(user_id)}")
-        if preview:
-            params.append("preview=true")
-        q = ("?" + "&".join(params)) if params else ""
-        try:
-            req = urllib.request.Request(
-                self.base + "/memory/traces" + q,
-                headers=self._headers(),
-                method="DELETE",
+    def add_mcp_server(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """添加 MCP Server（异常向上透传以便面板展示脱敏后的具体错误）。"""
+        if self._injected_core is not None:
+            return self._injected_core.add_mcp_server(payload)
+        with _CoreGatewayClient(
+            self.base,
+            token=self._resolve_token(),
+            timeout=max(float(self.timeout), 60.0),
+        ) as cli:
+            return cli.add_mcp_server(payload)
+
+    def remove_mcp_server(self, name: str) -> dict[str, Any]:
+        if self._injected_core is not None:
+            return self._injected_core.remove_mcp_server(name)
+        with _CoreGatewayClient(
+            self.base,
+            token=self._resolve_token(),
+            timeout=max(float(self.timeout), 30.0),
+        ) as cli:
+            return cli.remove_mcp_server(name)
+
+    def reload_mcp(self) -> dict[str, Any]:
+        if self._injected_core is not None:
+            return self._injected_core.reload_mcp()
+        with _CoreGatewayClient(
+            self.base,
+            token=self._resolve_token(),
+            timeout=max(float(self.timeout), 60.0),
+        ) as cli:
+            return cli.reload_mcp()
+
+    def list_skills(self, q: str | None = None) -> dict | None:
+        return self._call(lambda c: c.list_skills(q=q), None)
+
+    def list_skills_info(self) -> dict | None:
+        return self._call(lambda c: c.list_skills_info(), None)
+
+    def get_skill_info(self, name: str) -> dict[str, Any]:
+        if self._injected_core is not None:
+            return self._injected_core.get_skill_info(name)
+        with self._client() as cli:
+            return cli.get_skill_info(name)
+
+    def evolve_skills(
+        self,
+        *,
+        mode: str = "cycle",
+        skill_name: str | None = None,
+        pattern: str | None = None,
+    ) -> dict[str, Any]:
+        if self._injected_core is not None:
+            return self._injected_core.evolve_skills(
+                mode=mode, skill_name=skill_name, pattern=pattern
             )
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, OSError, ValueError):
-            return None
+        with _CoreGatewayClient(
+            self.base,
+            token=self._resolve_token(),
+            timeout=max(float(self.timeout), 120.0),
+        ) as cli:
+            return cli.evolve_skills(mode=mode, skill_name=skill_name, pattern=pattern)
+
+    def steer(self, session_id: str, message: str) -> dict[str, Any]:
+        if self._injected_core is not None:
+            return self._injected_core.steer(session_id, message=message)
+        with self._client() as cli:
+            return cli.steer(session_id, message=message)
+
+    def generate_report(
+        self, session_id: str, topic: str | None = None
+    ) -> dict[str, Any]:
+        if self._injected_core is not None:
+            return self._injected_core.generate_report(session_id, topic=topic)
+        with _CoreGatewayClient(
+            self.base,
+            token=self._resolve_token(),
+            timeout=max(float(self.timeout), 120.0),
+        ) as cli:
+            return cli.generate_report(session_id, topic=topic)
 
 
-_OFFLINE = "网关离线（ENGRAM_GATEWAY_URL）——面板数据不可用，对话流不受影响"
+_OFFLINE = "网关离线（ENGRAM_GATEWAY_URL）——面板数据不可用，请确认网关已启动后重试"
 
 
 class CockpitPanel(ModalScreen):

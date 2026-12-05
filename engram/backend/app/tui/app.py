@@ -10,10 +10,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
 from typing import Any
 
+from rich.markdown import Markdown
 from rich.text import Text
 
 from textual import work
@@ -27,9 +29,14 @@ from textual import events
 
 from engram.backend.app.cli.banner import render_logo
 from engram.backend.app.cli.commands import get_registry, handle_command
+from engram.backend.app.client.gateway_client import (
+    AsyncGatewayClient,
+    GatewayClientError,
+    GatewayStreamIncompleteError,
+    sse_frame_to_stream_event,
+)
 from engram.backend.app.tui.completion_host import CompletionHost
 from engram.backend.app.tui.suggestion_popup import SuggestionPopup
-from engram.backend.app.services.stream_service import EngramStreamClient
 from engram.backend.app.tui import theme
 from engram.backend.app.tui.cockpit import (
     GatewayClient,
@@ -439,79 +446,85 @@ class EngramTUI(CompletionHost, App):
         Binding("ctrl+u", "inspector", "Inspector", show=True, priority=True),
     ]
 
-    def __init__(self, runtime: Any, provider: str | None = None, model: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        gateway_url: str | None = None,
+        gateway_token: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        user_id: str = "default-user",
+        gateway_client: Any = None,
+        async_gateway_client: Any = None,
+        is_remote_gateway: bool = False,
+    ) -> None:
         super().__init__()
-        self.runtime = runtime
+        self._gateway_url = (gateway_url or "").rstrip("/") or None
+        self._gateway_token = gateway_token
+        self._is_remote_gateway = is_remote_gateway
+        self._user_id = user_id
         self.provider = provider
         self.model = model
         self._first_input = True
         self._startup_warnings_flushed = False
+        self._startup_warnings: list[str] = []
         self.draft = DraftState()
-        # 驾驶舱状态：当前活跃 thread（可切换）+ 网关客户端（只读面板数据源）
-        self.active_thread_id = runtime.thread_id
-        self.active_thread_title = "会话 1"
+        # 驾驶舱状态：完全以 Gateway 为唯一状态与执行后端
+        self.active_thread_id: str = ""
+        self.active_thread_title: str = "会话 1"
         self._thread_count = 1
-        self._gateway = GatewayClient()
+        self._gateway = gateway_client or GatewayClient(
+            base_url=self._gateway_url,
+            token=self._gateway_token,
+        )
+        self._async_gateway: Any = async_gateway_client
+        self._owns_async_gateway = async_gateway_client is None
         self._gateway_session_id: str | None = None
-        self._active_thread_dir = None  # 切换会话时重派生（review medium）
+        self._active_run_id: str | None = None
         self.cli_state: dict[str, Any] = {
             "pending_expert_mode": None,
             "pending_report": None,
             "pending_mcp_reload": None,
-            "mode": "expert" if runtime.config.runtime.expert_mode else "default",
-            "model": self._resolve_model_name(),
+            "pending_model_switch": None,
+            "skill_override": [],
+            "max_loop_steps": None,
+            "reasoning_effort": None,
+            "context_window": None,
+            "default_max_loop_steps": 20,
+            "mode": "default",
+            "model": model or "connecting...",
             "provider": provider or "",
             "current_tokens": 0,
             "current_fraction": 0.0,
-            "current_window": self._resolve_window(),
+            "current_window": 128000,
             "mcp_count": 0,
             "msg_count": 0,
             "sandbox_id": "",
             "mcp_servers": [],
+            "skills": [],
+            "available_models": [],
+            "tools": [],
             "_running": False,
         }
         self.registry = get_registry()
 
-    def _resolve_model_name(self) -> str:
-        """Build 信息行展示的模型名——取当前活跃 provider 的真实 model 名
-        （如 deepseek-v4-flash），不是 provider 链名（如 openai,qwen,deepseek）。
-        与 _resolve_window 用同一模型对象来源，保证两处展示互相一致。
-        """
-        try:
-            model = self.runtime.capability_registry.get_model("researcher")
-            from engram.backend.agents.context_engineering.utilities import resolve_model_name
-            name = resolve_model_name(model)
-            if name:
-                return name
-        except Exception:
-            pass
-        try:
-            from engram.backend.agents.leader.agent import _resolve_actual_model_name
-            return _resolve_actual_model_name(self.runtime.capability_registry)
-        except Exception:
-            return "?"
+    def _get_async_gateway(self) -> AsyncGatewayClient:
+        if self._async_gateway is None:
+            token = self._gateway_token
+            if token is None and hasattr(self._gateway, "_resolve_token"):
+                token = self._gateway._resolve_token()
+            base_url = self._gateway_url or getattr(self._gateway, "base", "http://127.0.0.1:8000")
+            self._async_gateway = AsyncGatewayClient(base_url, token=token)
+            self._owns_async_gateway = True
+        return self._async_gateway
 
-    def _resolve_window(self) -> int:
-        """上下文容量：与治理策略同一来源——registry.get_model("researcher") →
-        resolve_window_size 穿透 FallbackChatModel 取活跃 provider 真实窗口。
-        首个 budget 事件回流后会用 governance 的 window 覆盖此初始值。"""
-        try:
-            model = self.runtime.capability_registry.get_model("researcher")
-            from engram.backend.agents.context_engineering.utilities import resolve_window_size
-            w = resolve_window_size(model)
-            if w > 0:
-                return w
-        except Exception:
-            pass
-        return 128000
-
-    def _resolve_mcp_count(self) -> int:
-        try:
-            from engram.backend.agents.agent_tools.mcp_metadata import count_mcp_tools
-
-            return count_mcp_tools(self.runtime)
-        except Exception:
-            return 0
+    async def on_unmount(self) -> None:
+        if self._owns_async_gateway and self._async_gateway is not None:
+            try:
+                await self._async_gateway.aclose()
+            except Exception:
+                pass
+            self._async_gateway = None
 
     def _input_info(self) -> str:
         model = self.cli_state["model"]
@@ -519,26 +532,15 @@ class EngramTUI(CompletionHost, App):
         base = f"■ Build · {model}"
         return f"{base}  {provider}" if provider else base
 
-    # ---- 补全宿主数据源（command-completion；候选/按键逻辑在 CompletionHost mixin）----
+    # ---- 补全宿主数据源（command-completion；全部来自 Gateway /status 缓存）----
 
     def _skill_names(self) -> list[str]:
-        mgr = getattr(self.runtime, "skill_manager", None)
-        if mgr is None:
-            return []
-        try:
-            return [s["name"] for s in mgr.list_skills()]
-        except Exception:
-            return []
+        skills = self.cli_state.get("skills") or []
+        return [str(s["name"]) for s in skills if isinstance(s, dict) and s.get("name")]
 
     def _provider_names(self) -> list[str]:
-        try:
-            from engram.backend.agents.config.provider_config import (
-                discover_available_providers,
-            )
-
-            return [p.provider for p in discover_available_providers()]
-        except Exception:
-            return []
+        models = self.cli_state.get("available_models") or []
+        return [str(m["provider"]) for m in models if isinstance(m, dict) and m.get("provider")]
 
     def compose(self) -> ComposeResult:
         # 欢迎页（居中 logo + 副标题 + 输入框 + 提示）
@@ -578,12 +580,11 @@ class EngramTUI(CompletionHost, App):
         self._apply_markdown_theme()
         self.add_class("welcome-mode")
         self._apply_responsive(self.size.width)
-        self._emit_startup_warnings()
-        self._load_mcp_count()
+        self._load_gateway_status()
         self.query_one("#welcome-input", ConversationInput).focus()
 
     def _emit_startup_warnings(self) -> None:
-        warnings = list(getattr(self.runtime, "startup_warnings", ()) or ())
+        warnings = list(self._startup_warnings)
         if not warnings:
             return
         try:
@@ -594,7 +595,7 @@ class EngramTUI(CompletionHost, App):
     def _flush_startup_warnings_to_conv(self) -> None:
         if self._startup_warnings_flushed:
             return
-        warnings = list(getattr(self.runtime, "startup_warnings", ()) or ())
+        warnings = list(self._startup_warnings)
         if not warnings:
             self._startup_warnings_flushed = True
             return
@@ -673,13 +674,12 @@ class EngramTUI(CompletionHost, App):
             self._last_esc_time = now
 
     def _cancel_run(self, action: str = "interrupt") -> None:
-        """Cancel current run: stop stream + journal + UI cleanup."""
-        from rich.text import Text
+        """Cancel current run: notify Gateway POST /sessions/{id}/cancel + stop local SSE stream."""
         conv = self.query_one(ConversationLog)
         label = "interrupted" if action == "interrupt" else "abandoned"
         conv.write(Text(f"⏹ Run {label} by user.", style=theme.ACCENT_WARN))
-        # 真正取消后台 worker（旧实现只改 UI 状态，graph/LLM 请求仍在跑：
-        # ESC 后旧 run 继续占着模型连接，新请求排队 → “模型不回应”）。
+        if self._gateway_session_id:
+            self._send_gateway_cancel(self._gateway_session_id)
         worker = getattr(self, "_research_worker", None)
         if worker is not None and worker.is_running:
             worker.cancel()
@@ -689,31 +689,82 @@ class EngramTUI(CompletionHost, App):
         self._update_exec_panel(None)
         self._focus_conv_input()
 
-    def _sync_mcp_ui_state(self) -> None:
+    @work(exclusive=False, group="cancel")
+    async def _send_gateway_cancel(self, session_id: str) -> None:
+        try:
+            await self._get_async_gateway().cancel(session_id)
+        except Exception:
+            pass
+
+    def _sync_mcp_ui_state(
+        self,
+        *,
+        servers: list[dict[str, Any]] | None = None,
+        mcp_tool_count: int | None = None,
+    ) -> None:
         """同步更新 cli_state 的 MCP 工具数与 server 列表、欢迎页提示与侧边栏。"""
-        count = self._resolve_mcp_count()
+        if servers is None or mcp_tool_count is None:
+            data = self._gateway.list_mcp_servers() if self._gateway else None
+            if isinstance(data, dict):
+                servers = list(data.get("servers") or [])
+                mcp_tool_count = int(data.get("mcp_tool_count", 0) or 0)
+        count = int(mcp_tool_count or 0)
         self.cli_state["mcp_count"] = count
-        mcp_mgr = getattr(self.runtime, "mcp_manager", None) if self.runtime else None
-        self.cli_state["mcp_servers"] = mcp_mgr.list_servers() if mcp_mgr else []
+        if servers is not None:
+            self.cli_state["mcp_servers"] = list(servers)
         try:
             self._apply_mcp_count(count)
         except Exception:
             self._refresh_side_panel()
 
-    @work(thread=True)
-    def _load_mcp_count(self) -> None:
-        count = self._resolve_mcp_count()
-        self.cli_state["mcp_count"] = count
-        mcp_mgr = getattr(self.runtime, "mcp_manager", None) if self.runtime else None
-        self.cli_state["mcp_servers"] = mcp_mgr.list_servers() if mcp_mgr else []
-        self.call_from_thread(self._apply_mcp_count, count)
+    @work(thread=True, exclusive=True, group="status")
+    def _load_gateway_status(self) -> None:
+        data = self._gateway.status() if self._gateway else None
+        self.call_from_thread(self._apply_gateway_status, data)
+
+    def _apply_gateway_status(self, data: dict[str, Any] | None) -> None:
+        if isinstance(data, dict):
+            if not self.model and data.get("model"):
+                self.cli_state["model"] = str(data["model"])
+            if not self.provider and data.get("provider"):
+                self.cli_state["provider"] = str(data["provider"])
+            if data.get("mode"):
+                self.cli_state["mode"] = "expert" if data["mode"] == "expert" else "default"
+            if data.get("context_window"):
+                self.cli_state["current_window"] = int(data["context_window"])
+            if data.get("default_max_loop_steps"):
+                self.cli_state["default_max_loop_steps"] = int(data["default_max_loop_steps"])
+            self.cli_state["mcp_count"] = int(data.get("mcp_tool_count", 0) or 0)
+            self.cli_state["mcp_servers"] = list(data.get("mcp") or [])
+            self.cli_state["skills"] = list(data.get("skills") or [])
+            self.cli_state["available_models"] = list(data.get("models") or [])
+            self.cli_state["tools"] = list(data.get("tools") or [])
+            self._startup_warnings = [str(w) for w in (data.get("startup_warnings") or [])]
+            self._emit_startup_warnings()
+            try:
+                subtitle = f"v1.0.0 · {self.cli_state['mode']} · {self.cli_state['model']}"
+                self.query_one("#subtitle", Static).update(subtitle)
+            except Exception:
+                pass
+            try:
+                self.query_one("#input-info", Static).update(self._input_info())
+                self.query_one(StatusBar).update_state(self.cli_state)
+            except Exception:
+                pass
+        self._apply_mcp_count(int(self.cli_state.get("mcp_count", 0) or 0))
 
     def _apply_mcp_count(self, count: int) -> None:
         tip = self.query_one("#tip", Static)
         mcp_hint = f"{count} MCP tools" if count else "no MCP tools"
-        warnings = list(getattr(self.runtime, "startup_warnings", ()) or ())
-        warn_hint = f"  ·  ⚠ {len(warnings)} startup warning(s)" if warnings else ""
-        tip.update(f"{mcp_hint}{warn_hint}  ·  Shift+拖动选取复制  ·  /help 命令  ·  Ctrl+C 退出")
+        warn_hint = (
+            f"  ·  ⚠ {len(self._startup_warnings)} startup warning(s)"
+            if self._startup_warnings
+            else ""
+        )
+        remote_hint = "  ·  remote gateway" if self._is_remote_gateway else ""
+        tip.update(
+            f"{mcp_hint}{warn_hint}{remote_hint}  ·  Shift+拖动选取复制  ·  /help 命令  ·  Ctrl+C 退出"
+        )
         self._refresh_side_panel()
 
     def action_clear_screen(self) -> None:
@@ -721,12 +772,11 @@ class EngramTUI(CompletionHost, App):
             self.query_one(ConversationLog).clear()
 
     def action_toggle_mcp_panel(self) -> None:
-        """Ctrl+N 弹出/收起 MCP 管理面板（运行时加载 MCP server）。"""
+        """Ctrl+N 弹出/收起 MCP 管理面板（经由 Gateway /mcp/* 端点）。"""
         if isinstance(self.screen, McpPanel):
             self.pop_screen()
         else:
-            mcp_manager = getattr(self.runtime, "mcp_manager", None) if self.runtime else None
-            self.push_screen(McpPanel(mcp_manager, self.runtime), self._on_mcp_panel_closed)
+            self.push_screen(McpPanel(self._gateway), self._on_mcp_panel_closed)
 
     def _on_mcp_panel_closed(self, _result: Any = None) -> None:
         self._sync_mcp_ui_state()
@@ -734,91 +784,82 @@ class EngramTUI(CompletionHost, App):
     # ---- 研究驾驶舱（tui-research-cockpit） ----
 
     def _register_gateway_session(self, thread_id: str | None = None, title: str | None = None) -> None:
-        """把当前会话注册进网关注册表（fix-tui-smoke-issues，方案 A）。
-
-        幂等（同 thread_id 网关侧返回既有记录）；网关离线静默跳过——
-        注册失败不影响对话主链路。注册后 Ctrl+K 列表、运行时间线、
-        记忆面板的数据源一致（gateway.db）。
-        """
-        tid = thread_id or self.active_thread_id
-        if not tid or self._gateway_session_id:
-            return  # 无 thread 或已注册本会话
+        """在 Gateway 创建或绑定当前会话（同步接口，供测试与新建会话调用）。"""
+        if self._gateway_session_id:
+            return
         try:
             record = self._gateway.create_session(
-                tid, title or self.active_thread_title,
+                thread_id=thread_id or self.active_thread_id or None,
+                title=title or self.active_thread_title,
+                user_id=self._user_id,
             )
         except Exception:
             record = None
-        if record and record.get("thread_id") == tid:
-            self._gateway_session_id = record.get("session_id")
+        if isinstance(record, dict) and record.get("session_id"):
+            self._gateway_session_id = str(record["session_id"])
+            self.active_thread_id = str(record.get("thread_id") or self.active_thread_id)
+            self.cli_state["session_id"] = self._gateway_session_id
+            self.cli_state["thread_id"] = self.active_thread_id
+
+    async def _ensure_gateway_session_async(self) -> str:
+        """确保当前会话已在 Gateway 注册，返回 session_id。"""
+        if self._gateway_session_id:
+            return self._gateway_session_id
+        record = await self._get_async_gateway().create_session(
+            user_id=self._user_id,
+            thread_id=self.active_thread_id or None,
+            metadata={"title": self.active_thread_title},
+        )
+        sid = str(record["session_id"])
+        self._gateway_session_id = sid
+        self.active_thread_id = str(record.get("thread_id") or self.active_thread_id)
+        self.cli_state["session_id"] = sid
+        self.cli_state["thread_id"] = self.active_thread_id
+        return sid
 
     def action_session_switcher(self) -> None:
-        """Ctrl+K：会话切换器（网关会话列表 + 新建 + 离线回退）。"""
+        """Ctrl+K：会话切换器（Gateway /sessions 为唯一数据源）。"""
         if isinstance(self.screen, SessionSwitcher):
             self.pop_screen()
         else:
-            user_id = "default-user"
             self.push_screen(
                 SessionSwitcher(
-                    self._gateway, user_id,
+                    self._gateway,
+                    self._user_id,
                     active_session_id=self._gateway_session_id,
-                    fallback_threads=self._checkpoint_thread_ids(),
                 ),
                 self._on_session_picked,
             )
 
-    def _checkpoint_thread_ids(self) -> list[str]:
-        """checkpointer 里的 distinct thread_id（最近优先，上限 30）。
-
-        网关离线时切换器的回退数据源（fix-tui-smoke-issues 方案 A）；
-        checkpointer 缺失/异常静默返空——回退列表只是增强，不能挡住面板。
-        """
-        try:
-            graph = getattr(self.runtime.leader_agent, "graph", None)
-            checkpointer = getattr(graph, "checkpointer", None)
-            if checkpointer is None:
-                return []
-            from engram.backend.app.tui.checkpoint_threads import list_thread_ids
-
-            return list_thread_ids(checkpointer, limit=30)
-        except Exception:
-            return []
-
-    def _on_session_picked(self, result: str | None) -> None:
+    def _on_session_picked(self, result: Any) -> None:
         if result is None:
             return
-        # 切换前先退出欢迎态（review medium：welcome-mode 下 conv-body 隐藏，
-        # 否则 banner/历史回放写进不可见 log）
         self._enter_conversation_mode()
         if result == "__new__":
-            from engram.backend.app.bootstrap import _make_thread_id
-
             self._thread_count += 1
-            self.active_thread_id = _make_thread_id()
+            self.active_thread_id = ""
             self.active_thread_title = f"会话 {self._thread_count}"
             self._gateway_session_id = None
-            self._active_thread_dir = None
-            # 注册进网关注册表（方案 A）：切换器/时间线/记忆面板数据源一致
             self._register_gateway_session()
             conv = self.query_one(ConversationLog)
             conv.clear()
+            tid_label = self.active_thread_id or "(pending)"
             conv.write(Text(
-                f"◈ 新会话已创建（thread {self.active_thread_id}）——从空对话开始",
+                f"◈ 新会话已创建（thread {tid_label}）——从空对话开始",
                 style=theme.ACCENT_BRAND,
             ))
             self._focus_conv_input()
             return
-        # 切到网关已有会话：SessionSwitcher 直接 dismiss 记录（不再二次拉
-        # HTTP 列表——review medium：阻塞 + 无匹配时静默丢弃选择）
         record = result if isinstance(result, dict) else None
         if record is None:
             return
-        self.active_thread_id = record["thread_id"]
+        self.active_thread_id = str(record.get("thread_id") or "")
         self.active_thread_title = str(
-            (record.get("metadata") or {}).get("title") or f"会话 {record['session_id'][:8]}",
+            (record.get("metadata") or {}).get("title") or f"会话 {str(record['session_id'])[:8]}",
         )
-        self._gateway_session_id = record["session_id"]
-        self._active_thread_dir = None
+        self._gateway_session_id = str(record["session_id"])
+        self.cli_state["session_id"] = self._gateway_session_id
+        self.cli_state["thread_id"] = self.active_thread_id
         self._load_thread_history()
 
     def _enter_conversation_mode(self) -> None:
@@ -836,24 +877,19 @@ class EngramTUI(CompletionHost, App):
 
     @work(exclusive=True, group="history")
     async def _load_thread_history(self) -> None:
-        """复用 thread 加载历史：graph.aget_state(active_thread) → 对话区回放。
-
-        review high：必须在 worker 里 await（Textual 回调在事件循环内，
-        旧 asyncio.run 必抛 RuntimeError → except 吞成误导性"历史不可读"）。
-        """
+        """经由 Gateway GET /sessions/{id}/messages 加载并回放历史消息。"""
         conv = self.query_one(ConversationLog)
         conv.clear()
         conv.write(Text(
             f"◈ 会话「{self.active_thread_title}」（thread {self.active_thread_id}）",
             style=theme.ACCENT_BRAND,
         ))
+        if not self._gateway_session_id:
+            conv.write(Text("（空会话）", style="dim"))
+            self._focus_conv_input()
+            return
         try:
-            graph = self.runtime.leader_agent.graph
-            snapshot = await graph.aget_state(
-                {"configurable": {"thread_id": self.active_thread_id}},
-            )
-            values = getattr(snapshot, "values", None) or {}
-            messages = values.get("messages", []) if isinstance(values, dict) else []
+            messages = await self._get_async_gateway().get_messages(self._gateway_session_id)
             conv.render_history(messages)
             if not messages:
                 conv.write(Text("（空会话）", style="dim"))
@@ -886,18 +922,23 @@ class EngramTUI(CompletionHost, App):
             self.push_screen(InspectorPanel(self._gateway, self.cli_state))
 
     def action_toggle_settings(self) -> None:
-        """Ctrl+B 弹出/收起配置面板（编辑 API Key / Base URL，直写 .env）。"""
+        """Ctrl+B 弹出/收起配置面板（编辑本机 .env，绝不写入远端 Gateway）。"""
         from pathlib import Path
         from engram.backend.app.tui.settings_screen import SettingsScreen
 
         if isinstance(self.screen, SettingsScreen):
             self.pop_screen()
         else:
+            if self._is_remote_gateway:
+                self.notify(
+                    "当前连接远端 Gateway：Ctrl+B 仅修改本机 .env，不会修改远端服务端配置。",
+                    severity="warning",
+                    timeout=6,
+                )
             env_path = Path(__file__).parents[4] / ".env"
             if not env_path.exists():
-                from rich.text import Text
                 conv = self.query_one(ConversationLog)
-                conv.write(Text(".env not found — run setup wizard first.", style="dim"))
+                conv.write(Text(".env not found — run `engram init` on this host first.", style="dim"))
                 return
             self.push_screen(SettingsScreen(env_path))
 
@@ -978,22 +1019,22 @@ class EngramTUI(CompletionHost, App):
             self._handle_command(text)
             return
 
-        # 意图识别
+        # 意图识别（纯文本检测，不依赖客户端 AppRuntime）
         from engram.backend.agents.intent import default_intent_tree
         intent_tree = default_intent_tree(report_handler=self._handle_report_intent)
-        if intent_tree.detect_and_dispatch(text, self.runtime):
+        if intent_tree.detect_and_dispatch(text, None):
+            pending_report = self.cli_state.get("pending_report")
+            if pending_report is not None:
+                self.cli_state["pending_report"] = None
+                self._trigger_report(pending_report)
             return
 
-        # 研究流：先等上一轮 worker 真正取消，避免两个 graph 并发跑同一 thread
+        # 研究流：先等上一轮 worker 真正取消，避免并发打同一会话触发 409
         await self._stop_previous_research()
         self._research_worker = self._run_research(text)
 
     async def _stop_previous_research(self) -> None:
-        """取消并等待上一轮 research worker 完全退出。
-
-        仅 cancel() 不够：旧 worker 可能还在 await 内，两个 graph 并发操作同一
-        thread/模型客户端会让新请求排队或互踩。等待退出后再启动新 run。
-        """
+        """取消并等待上一轮 research worker 完全退出。"""
         worker = getattr(self, "_research_worker", None)
         if worker is None or not worker.is_running:
             return
@@ -1004,7 +1045,7 @@ class EngramTUI(CompletionHost, App):
             pass
 
     def _handle_command(self, cmd: str) -> None:
-        """处理 / 命令。"""
+        """处理 / 命令（全部通过 Gateway 客户端与会话级状态生效）。"""
         from pathlib import Path
         from rich.console import Console
         from io import StringIO
@@ -1021,29 +1062,54 @@ class EngramTUI(CompletionHost, App):
                 pass
 
         should_exit = handle_command(
-            cmd, temp_console, _MockRenderer(), self.cli_state, self.runtime,
+            cmd,
+            temp_console,
+            _MockRenderer(),
+            self.cli_state,
+            self._gateway,
+            session_id=self._gateway_session_id,
+            thread_id=self.active_thread_id,
+            is_remote_gateway=self._is_remote_gateway,
         )
 
         output = buf.getvalue().strip()
         if output:
-            from rich.text import Text
             conv.write(Text(output))
 
         if should_exit:
             self.exit()
 
-        # /guide：打开分步配置向导（commands.py 不依赖 TUI——pending 标记桥接）
+        # /guide：打开本机 .env 分步配置向导
         pending_guide = self.cli_state.get("pending_guide")
         if pending_guide is not None:
             self.cli_state["pending_guide"] = None
+            if self._is_remote_gateway:
+                self.notify(
+                    "当前连接远端 Gateway：/guide 仅修改本机 .env，不会修改远端服务端配置。",
+                    severity="warning",
+                    timeout=6,
+                )
             self.push_screen(GuideScreen(Path(__file__).resolve().parents[4] / ".env"))
 
+        # /expert /default：切换本会话执行模式（按请求传给 Gateway，不改全局默认）
         pending = self.cli_state.get("pending_expert_mode")
         if pending is not None:
-            self.runtime = self.runtime.switch_expert_mode(expert_mode=pending)
             self.cli_state["pending_expert_mode"] = None
             self.cli_state["mode"] = "expert" if pending else "default"
-            self.cli_state["model"] = self._resolve_model_name()
+            self.query_one("#input-info", Static).update(self._input_info())
+            self.query_one(StatusBar).update_state(self.cli_state)
+            self._refresh_side_panel()
+
+        # /model <provider> [model]：切换本会话模型路由（按请求传给 Gateway）
+        pending_model = self.cli_state.get("pending_model_switch")
+        if pending_model is not None:
+            self.cli_state["pending_model_switch"] = None
+            prov, mod = pending_model
+            self.provider = prov
+            self.model = mod
+            self.cli_state["provider"] = prov or ""
+            if mod:
+                self.cli_state["model"] = mod
             self.query_one("#input-info", Static).update(self._input_info())
             self.query_one(StatusBar).update_state(self.cli_state)
             self._refresh_side_panel()
@@ -1055,39 +1121,47 @@ class EngramTUI(CompletionHost, App):
 
         if self.cli_state.get("pending_mcp_reload"):
             self.cli_state["pending_mcp_reload"] = None
-            try:
-                self.runtime = self.runtime.reload_mcp_tools()
-                self._sync_mcp_ui_state()
-                count = self.cli_state.get("mcp_count", 0)
-                from rich.text import Text
-                conv.write(Text(f"✓ MCP tools reloaded ({count} MCP tools)", style="green"))
-            except Exception as exc:
-                from rich.text import Text
-                conv.write(Text(f"✗ MCP reload failed: {exc}", style=theme.ACCENT_WARN))
+            self._reload_mcp_via_gateway()
+
+    @work(exclusive=True, group="mcp_reload")
+    async def _reload_mcp_via_gateway(self) -> None:
+        conv = self.query_one(ConversationLog)
+        try:
+            res = await self._get_async_gateway().reload_mcp()
+            self._sync_mcp_ui_state(
+                servers=res.get("servers"),
+                mcp_tool_count=res.get("mcp_tool_count"),
+            )
+            count = int(res.get("mcp_tool_count", 0) or 0)
+            conv.write(Text(f"✓ MCP tools reloaded ({count} MCP tools)", style="green"))
+        except Exception as exc:
+            conv.write(Text(f"✗ MCP reload failed: {exc}", style=theme.ACCENT_WARN))
 
     def _handle_report_intent(self, intent: Any, rt: Any) -> bool:
-        self.cli_state["pending_report"] = ""
+        topic = intent.payload.get("topic", "") if getattr(intent, "payload", None) else ""
+        self.cli_state["pending_report"] = topic or ""
         return True
 
-    def _trigger_report(self, topic: str) -> None:
+    @work(exclusive=True, group="report")
+    async def _trigger_report(self, topic: str) -> None:
         conv = self.query_one(ConversationLog)
-        from rich.text import Text
         conv.write(Text(f"Generating report{' on: ' + topic if topic else ''}...", style="cyan"))
         try:
-            # surface-parity 修复：AppRuntime 无 generate_report——真实入口是
-            # 渠道无关的 generate_report_from_thread（此前 AttributeError 被吞，
-            # /report 实际从未生成过报告）。
-            from engram.backend.agents.reporting import generate_report_from_thread
-
-            result = generate_report_from_thread(runtime=self.runtime, topic=topic or None)
-            where = f" → {result.artifact_path}" if result.artifact_path else ""
+            sid = await self._ensure_gateway_session_async()
+            result = await self._get_async_gateway().generate_report(sid, topic=topic or None)
+            final_report = str(result.get("final_report") or "")
+            if final_report:
+                conv.write(Markdown(final_report))
+                conv.write("")
+            artifact_path = result.get("artifact_path")
+            where = f" → {artifact_path}" if artifact_path else ""
             conv.write(Text(f"Report generated{where}", style="green"))
         except Exception as exc:
             conv.write(Text(f"Report failed: {exc}", style="red"))
 
     @work(exclusive=True, group="research")
     async def _run_research(self, question: str) -> None:
-        """流式研究——EngramStreamClient → ConversationLog + StatusBar + SidePanel。"""
+        """流式对话/研究——经由 AsyncGatewayClient SSE 消费并渲染。"""
         conv = self.query_one(ConversationLog)
         status = self.query_one(StatusBar)
 
@@ -1101,29 +1175,39 @@ class EngramTUI(CompletionHost, App):
         self._run_start_time = time.monotonic()
 
         try:
-            # thread_dir 按活跃 thread 派生（review medium：固定 runtime.thread_dir
-            # 会把切换后的 run 日志写进旧 thread 目录，事件/产物解析找不到）
-            active_thread_dir = getattr(self, "_active_thread_dir", None)
-            if active_thread_dir is None:
-                from pathlib import Path as _Path
+            sid = await self._ensure_gateway_session_async()
+            is_expert = self.cli_state.get("mode") == "expert"
+            endpoint = "research" if is_expert else "chat"
+            client = self._get_async_gateway()
 
-                active_thread_dir = (
-                    _Path(self.runtime.config.runtime.logs_root)
-                    / "threads" / self.active_thread_id
-                )
-                self._active_thread_dir = active_thread_dir
-            ctx = self.runtime.run_manager.create_run(
-                thread_id=self.active_thread_id,
-                user_id="default-user",
-                run_id=None,
-                model_name=self.runtime.researcher_model_name,
-                thread_dir=active_thread_dir,
-            )
-            self.runtime.run_manager.mark_running(ctx.run_id)
-            config = self._build_stream_config(ctx)
-            client = EngramStreamClient(graph=self.runtime.leader_agent.graph, config=config)
+            async for frame in client.stream_execution(
+                sid,
+                message=question,
+                endpoint=endpoint,
+                expert_mode=is_expert,
+                provider=self.provider,
+                model=self.model,
+                skill_override=list(self.cli_state.get("skill_override") or []) or None,
+                max_loop_steps=self.cli_state.get("max_loop_steps"),
+                reasoning_effort=self.cli_state.get("reasoning_effort"),
+                context_window=self.cli_state.get("context_window"),
+            ):
+                if frame.event == "run_started":
+                    if frame.data.get("run_id"):
+                        self._active_run_id = str(frame.data["run_id"])
+                    continue
+                if frame.event == "buffer_truncated":
+                    conv.write(Text(
+                        "⚠ 事件流缓冲已裁剪，正在从网关消息快照刷新最新状态...",
+                        style=theme.ACCENT_WARN,
+                    ))
+                    self._load_thread_history()
+                    break
+                if frame.event == "cancelled":
+                    conv.write(Text("⏹ Run cancelled by gateway.", style=theme.ACCENT_WARN))
+                    break
 
-            async for event in client.stream(question):
+                event = sse_frame_to_stream_event(frame)
                 budget = event.get("budget")
                 if budget:
                     self.cli_state["current_tokens"] = budget.get("total", 0)
@@ -1142,22 +1226,24 @@ class EngramTUI(CompletionHost, App):
                     self._update_exec_panel(event)
                 conv.render_event(event)
 
-            self.runtime.run_manager.mark_success(ctx.run_id)
-
+        except asyncio.CancelledError:
+            raise
+        except GatewayStreamIncompleteError as exc:
+            conv.write(Text(
+                f"⚠ 流式连接提前中断（{exc}）——请查看 Run 面板或切换会话刷新快照。",
+                style=theme.ACCENT_WARN,
+            ))
+        except GatewayClientError as exc:
+            conv.write(Text(f"✗ Gateway error: {exc}", style=theme.ACCENT_WARN))
         except Exception as exc:
-            from rich.text import Text
             conv.write(Text(f"✗ {exc}", style=theme.ACCENT_WARN))
-            try:
-                self.runtime.run_manager.mark_failed(ctx.run_id, str(exc))
-            except Exception:
-                pass
         finally:
             self.cli_state["_running"] = False
+            self._active_run_id = None
             self.remove_class("running")
             status.update_state(self.cli_state)
             self._refresh_side_panel()
             self._update_exec_panel(None)
-            # 每轮结束后重新聚焦输入框，保证用户可继续输入
             self._focus_conv_input()
 
     def _update_exec_panel(self, event: Any) -> None:
@@ -1177,25 +1263,24 @@ class EngramTUI(CompletionHost, App):
             panel.update(f"● {tool_name} · {mins}m{secs:02d}s · Esc cancel")
         elif event.get("type") == "tool_end":
             panel.update(f"✓ {tool_name} · {mins}m{secs:02d}s")
-            self._flush_steer_queue()
 
     def _queue_steer(self, text: str) -> None:
-        """运行中插话：真实入队（real-steer），SteerMiddleware 在下一模型步注入。
-
-        此前实现只打印不注入（display-only）——已在 real-steer 中替换。
-        """
-        from engram.backend.agents.middlewares.steer_queue import get_steer_queues
-
-        get_steer_queues().put(self.runtime.thread_id, text)
-        from rich.text import Text
+        """运行中插话：经由 Gateway POST /sessions/{id}/steer 投递。"""
         conv = self.query_one(ConversationLog)
+        if not self._gateway_session_id:
+            conv.write(Text("✗ 无法插话：当前会话尚未注册", style=theme.ACCENT_WARN))
+            return
         conv.write(Text(f"⚡ Steer queued: {text[:80]}", style="dim"))
+        self._send_gateway_steer(self._gateway_session_id, text)
 
-    def _flush_steer_queue(self) -> None:
-        """占位保留（real-steer 后注入反馈由 steer_injected 事件驱动）。"""
-
-    def _build_stream_config(self, ctx: Any) -> dict:
-        from engram.backend.app.cli.main import _build_stream_config
-        # cli_state 携带 /skill override 与三旋钮（/rounds /effort /window）——
-        # 与 CLI 主循环同一合并语义（此前委托丢弃 cli_state，TUI 设置纯摆设）。
-        return _build_stream_config(self.runtime, ctx, self.cli_state)
+    @work(exclusive=False, group="steer")
+    async def _send_gateway_steer(self, session_id: str, text: str) -> None:
+        try:
+            await self._get_async_gateway().steer(session_id, message=text)
+        except Exception as exc:
+            try:
+                self.query_one(ConversationLog).write(
+                    Text(f"✗ Steer 投递失败: {exc}", style=theme.ACCENT_WARN)
+                )
+            except Exception:
+                pass

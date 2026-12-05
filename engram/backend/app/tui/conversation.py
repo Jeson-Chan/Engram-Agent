@@ -105,14 +105,24 @@ class ConversationLog(RichLog):
         self.write("")
 
     def render_history(self, messages: list) -> None:
-        """历史消息回放（会话切换 / thread 复用，tui-research-cockpit 任务 6.1）。
+        """历史消息回放（会话切换，支持 Gateway MessageView dict 与 LangChain BaseMessage）。
 
-        checkpointer 的 messages 即时间序；与实时渲染同款视觉语言：
-        用户 → 左竖条卡片；AI → Markdown；工具消息 → 摘要行。
-        只渲染 Human/AI 消息（工具调用结果并入相邻 AI 消息由实时流负责，
-        历史回放取最终形态）。
+        与实时渲染同款视觉语言：用户 → 左竖条卡片；AI → Markdown。
         """
         for msg in messages:
+            if isinstance(msg, dict):
+                role = str(msg.get("role", "")).lower()
+                raw_content = msg.get("content", "")
+                content = raw_content if isinstance(raw_content, str) else str(raw_content or "")
+                if not content:
+                    continue
+                if role in ("user", "human"):
+                    self.render_user_input(content)
+                elif role in ("assistant", "ai"):
+                    self.write(Markdown(content))
+                    self.write("")
+                continue
+
             cls_name = msg.__class__.__name__
             content = msg.content if isinstance(msg.content, str) else str(msg.content or "")
             if not content:

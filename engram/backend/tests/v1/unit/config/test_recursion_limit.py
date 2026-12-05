@@ -1,11 +1,11 @@
-"""Tests for recursion_limit derivation from RuntimeConfig."""
+"""Tests for recursion_limit derivation from RuntimeConfig in Gateway execution."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 
 from engram.backend.agents.config.schema import RuntimeConfig
-from engram.backend.app.cli.main import _build_stream_config
+from engram.backend.app.gateway.execution_api import _build_graph_config
 
 
 def _make_runtime_context(max_loop_steps: int = 50, multiplier: int = 10) -> SimpleNamespace:
@@ -20,30 +20,30 @@ def _make_runtime_context(max_loop_steps: int = 50, multiplier: int = 10) -> Sim
 
 
 def _make_app_runtime() -> SimpleNamespace:
-    return SimpleNamespace(capability_registry=SimpleNamespace())
+    return SimpleNamespace(researcher_model_name="deepseek-chat")
 
 
 class TestRecursionLimitDerivation:
     def test_default_multiplier_produces_500(self) -> None:
         ctx = _make_runtime_context(max_loop_steps=50, multiplier=10)
         rt = _make_app_runtime()
-        config = _build_stream_config(rt, ctx)
+        config = _build_graph_config(rt, ctx, expert_mode=None, model=None)
         assert config["recursion_limit"] == 500
 
     def test_expert_mode_100_steps_produces_1000(self) -> None:
         ctx = _make_runtime_context(max_loop_steps=100, multiplier=10)
         rt = _make_app_runtime()
-        config = _build_stream_config(rt, ctx)
+        config = _build_graph_config(rt, ctx, expert_mode=True, model=None)
         assert config["recursion_limit"] == 1000
 
     def test_custom_multiplier(self) -> None:
         ctx = _make_runtime_context(max_loop_steps=30, multiplier=20)
         rt = _make_app_runtime()
-        config = _build_stream_config(rt, ctx)
+        config = _build_graph_config(rt, ctx, expert_mode=None, model=None)
         assert config["recursion_limit"] == 600
 
     def test_not_hardcoded_300(self) -> None:
         ctx = _make_runtime_context(max_loop_steps=50, multiplier=10)
         rt = _make_app_runtime()
-        config = _build_stream_config(rt, ctx)
+        config = _build_graph_config(rt, ctx, expert_mode=None, model=None)
         assert config["recursion_limit"] != 300

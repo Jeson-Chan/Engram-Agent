@@ -12,28 +12,17 @@
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 
 from engram.backend.app.tui.app import EngramTUI
+from engram.backend.app.tui.cockpit import GatewayClient
 from engram.backend.app.tui.suggestion_popup import SuggestionPopup
-
-
-def _fake_runtime() -> SimpleNamespace:
-    """最小 runtime：__init__/compose 只读这些属性，其余探测路径均被
-    try/except 兜底（模型名解析失败返回 '?'，与本测试无关）。"""
-    return SimpleNamespace(
-        thread_id="t-test",
-        config=SimpleNamespace(runtime=SimpleNamespace(expert_mode=False)),
-        capability_registry=SimpleNamespace(get_model=lambda *_: None),
-        skill_manager=SimpleNamespace(list_skills=lambda: []),
-    )
 
 
 def test_welcome_popup_keeps_input_centered() -> None:
     """浮层显示/隐藏：#welcome-input 居中位置不变，浮层与输入框同宽对齐。"""
 
     async def check() -> None:
-        app = EngramTUI(_fake_runtime())
+        app = EngramTUI(gateway_client=GatewayClient(base_url="http://127.0.0.1:1"))
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             inp = app.query_one("#welcome-input")

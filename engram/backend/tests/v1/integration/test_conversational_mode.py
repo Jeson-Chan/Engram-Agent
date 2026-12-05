@@ -137,7 +137,7 @@ def test_commands_report_sets_pending_flag() -> None:
 
     state = {"pending_expert_mode": None, "pending_report": None}
     con = Console(file=StringIO(), width=120)
-    handle_command("/report 天气", con, None, state, runtime=None)
+    handle_command("/report 天气", con, None, state, None)
     assert state["pending_report"] == "天气"
 
 
@@ -148,7 +148,7 @@ def test_commands_expert_default_set_pending() -> None:
 
     state = {"pending_expert_mode": None, "pending_report": None}
     con = Console(file=StringIO(), width=120)
-    handle_command("/expert", con, None, state, runtime=None)
+    handle_command("/expert", con, None, state, None)
     assert state["pending_expert_mode"] is True
-    handle_command("/default", con, None, state, runtime=None)
+    handle_command("/default", con, None, state, None)
     assert state["pending_expert_mode"] is False

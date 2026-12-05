@@ -163,14 +163,21 @@ class TestBootstrapAndTuiDegradation:
         events_text = (runtime.thread_dir / "thread-events.jsonl").read_text(encoding="utf-8")
         assert "memory.degraded" in events_text
 
+        from engram.backend.app.gateway.views import runtime_status_from_runtime
+        from engram.backend.app.tui.cockpit import GatewayClient
+
+        status_payload = runtime_status_from_runtime(runtime).model_dump()
+        gw = GatewayClient(base_url="http://127.0.0.1:1")
+        gw.status = lambda: status_payload
+
         async def _check_tui() -> None:
-            app = EngramTUI(runtime=runtime)
+            app = EngramTUI(gateway_client=gw)
             async with app.run_test(size=(100, 30)) as pilot:
-                await pilot.pause()
+                await pilot.pause(0.1)
                 tip = app.query_one("#tip")
                 assert "startup warning" in str(tip.render())
                 app._enter_conversation_mode()
-                await pilot.pause()
+                await pilot.pause(0.1)
                 conv = app.query_one(ConversationLog)
                 rendered = "\n".join(line.text for line in conv.lines)
                 assert "⚠" in rendered

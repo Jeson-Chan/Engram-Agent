@@ -109,6 +109,17 @@ class McpManager:
             self._persist_server(server_config)
             return True
 
+    async def remove_server(self, name: str) -> bool:
+        """移除已配置的 MCP server 并持久化，串行复用生命周期互斥锁。"""
+        async with self._lifecycle_lock:
+            if name not in self._config.servers:
+                return False
+            self._registry.clear_server(name)
+            await self._loader.close_server(name)
+            self._config.servers.pop(name, None)
+            save_mcp_config(self._config, self._config_path)
+            return True
+
     def _persist_server(self, server_config: McpServerConfig) -> None:
         """写回 YAML（追加到 servers 段，不覆盖现有）。敏感信息转 ${VAR} 占位。"""
         save_mcp_config(self._config, self._config_path)

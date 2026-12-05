@@ -614,18 +614,25 @@ def test_evolution_persistence_failure_marks_rejected_emits_rejected_and_cleans_
             created_version_id=None,
             timestamp="2026-12-05T00:00:00Z",
         )
-        fake_evo = SimpleNamespace(
-            evolve_skill=lambda _name: rejected_evolve_rec,
-            capture_skill=lambda _pat, _name: rejected_cap_rec,
-        )
-        fake_skill_mgr = SimpleNamespace(get_evolution_manager=lambda: fake_evo)
-        fake_runtime = SimpleNamespace(skill_manager=fake_skill_mgr)
+        from engram.backend.app.gateway.skill_api import _serialize_evolution_record
+
+        def _fake_evolve_skills(
+            *,
+            mode: str = "cycle",
+            skill_name: str | None = None,
+            pattern: str | None = None,
+        ) -> dict:
+            if mode == "capture":
+                return _serialize_evolution_record(rejected_cap_rec)
+            return _serialize_evolution_record(rejected_evolve_rec)
+
+        fake_gateway = SimpleNamespace(evolve_skills=_fake_evolve_skills)
         _cmd_skill(
             SimpleNamespace(
                 arg="evolve demo",
                 console=_FakeConsole(),
                 state={},
-                runtime=fake_runtime,
+                gateway=fake_gateway,
             )
         )
         _cmd_skill(
@@ -633,7 +640,7 @@ def test_evolution_persistence_failure_marks_rejected_emits_rejected_and_cleans_
                 arg="evolve new new-skill reusable pattern",
                 console=_FakeConsole(),
                 state={},
-                runtime=fake_runtime,
+                gateway=fake_gateway,
             )
         )
         assert any("Evolution rejected" in line for line in printed)

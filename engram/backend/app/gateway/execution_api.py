@@ -65,6 +65,18 @@ class ExecutionRequest(BaseModel):
         }
 
 
+class SteerRequest(BaseModel):
+    """POST /sessions/{id}/steer 请求体。"""
+
+    message: str = Field(default="")
+
+
+class ReportRequest(BaseModel):
+    """POST /sessions/{id}/report 请求体。"""
+
+    topic: str | None = Field(default=None)
+
+
 def _build_request_runtime(
     base_runtime: Any,
     *,
@@ -484,6 +496,83 @@ def mount_execution_routes(app: FastAPI) -> None:
             "session_id": session_id,
             "run_id": active.run_id,
             "status": active.terminal_status,
+        }
+
+    @app.post("/sessions/{session_id}/steer")
+    async def steer_session_run(
+        session_id: str,
+        payload: SteerRequest,
+    ) -> dict[str, Any]:
+        """向会话所属 thread 的 Steer 队列投递运行时插话。"""
+        text = payload.message.strip()
+        if not text:
+            raise HTTPException(
+                status_code=422,
+                detail={"detail": "steer message must not be empty", "code": "invalid_request"},
+            )
+        session = app.state.session_registry.get(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="session not found")
+
+        from engram.backend.agents.middlewares.steer_queue import get_steer_queues
+
+        get_steer_queues().put(session.thread_id, text)
+        exec_registry: RunExecutionRegistry = app.state.execution_registry
+        active = exec_registry.get_active_for_session(session_id)
+        return {
+            "queued": True,
+            "session_id": session_id,
+            "thread_id": session.thread_id,
+            "run_id": active.run_id if active is not None else None,
+        }
+
+    @app.post("/sessions/{session_id}/report")
+    async def generate_session_report(
+        session_id: str,
+        payload: ReportRequest | None = None,
+    ) -> dict[str, Any]:
+        """基于会话持久化 thread 状态按需合成报告。"""
+        runtime = getattr(app.state, "runtime", None)
+        if runtime is None:
+            raise HTTPException(status_code=503, detail="agent runtime not ready")
+        session = app.state.session_registry.get(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="session not found")
+
+        topic = payload.topic.strip() if payload and payload.topic else None
+        cfg = getattr(runtime, "config", None)
+        rc = getattr(cfg, "runtime", None) if cfg is not None else None
+        logs_root = getattr(rc, "logs_root", None) if rc is not None else None
+        thread_dir = (
+            Path(str(logs_root)) / "threads" / session.thread_id
+            if logs_root
+            else getattr(runtime, "thread_dir", Path(".engram") / "threads" / session.thread_id)
+        )
+
+        from engram.backend.agents.reporting import agenerate_report_from_thread
+
+        try:
+            artifact = await agenerate_report_from_thread(
+                runtime,
+                topic=topic,
+                thread_id=session.thread_id,
+                thread_dir=thread_dir,
+            )
+        except Exception as exc:
+            logger.exception("generate_session_report failed for session %s", session_id)
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "detail": f"report generation failed: {type(exc).__name__}",
+                    "code": "service_unavailable",
+                },
+            ) from exc
+
+        return {
+            "session_id": session_id,
+            "thread_id": session.thread_id,
+            "final_report": artifact.final_report,
+            "artifact_path": artifact.artifact_path,
         }
 
     @app.get("/runs/{run_id}/stream")

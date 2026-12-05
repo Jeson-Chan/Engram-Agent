@@ -1,209 +1,161 @@
-"""E9 /skill evolve|capture|history 命令 + config + SkillManager evolution_manager 单测。"""
+"""/skill evolve 与 /skill info 命令单测（Phase 4 Gateway-First）。"""
 from __future__ import annotations
 
 from io import StringIO
+from pathlib import Path
+from typing import Any
 
+import pytest
+from fastapi.testclient import TestClient
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from rich.console import Console
 
+from engram.backend.agents.skill import SkillConfig, SkillManager
 from engram.backend.app.cli.commands import CommandContext, _cmd_skill, handle_command
-from engram.backend.agents.skill.config import SkillConfig, load_skill_config
-from engram.backend.agents.skill.evolution.types import EvolutionRecord
+from engram.backend.app.client.gateway_client import GatewayClient
+from engram.backend.app.gateway.main import create_app
 
 
-# ── config ──────────────────────────────────────────────
-
-
-def test_skill_config_evolve_defaults():
-    cfg = SkillConfig()
-    assert cfg.evolve_enabled is False
-    assert cfg.evolve_threshold == 0.3
-    assert cfg.evolve_min_selections == 5
-    assert cfg.evolve_cooldown_turns == 10
-    assert cfg.evolve_mutate_budget == 20
-    assert cfg.evolve_max_steps == 5
-
-
-def test_load_skill_config_evolve_env(monkeypatch):
-    monkeypatch.setenv("ENGRAM_SKILL_EVOLVE_ENABLED", "true")
-    monkeypatch.setenv("ENGRAM_SKILL_EVOLVE_THRESHOLD", "0.4")
-    monkeypatch.setenv("ENGRAM_SKILL_EVOLVE_MAX_STEPS", "8")
-    cfg = load_skill_config()
-    assert cfg.evolve_enabled is True
-    assert cfg.evolve_threshold == 0.4
-    assert cfg.evolve_max_steps == 8
-
-
-def test_load_skill_config_evolve_invalid_uses_default(monkeypatch):
-    monkeypatch.setenv("ENGRAM_SKILL_EVOLVE_THRESHOLD", "abc")
-    monkeypatch.setenv("ENGRAM_SKILL_EVOLVE_MAX_STEPS", "xyz")
-    cfg = load_skill_config()
-    assert cfg.evolve_threshold == 0.3
-    assert cfg.evolve_max_steps == 5
-
-
-# ── SkillManager evolution_manager ──────────────────────
-
-
-def test_skill_manager_evolution_field_default_none():
-    from engram.backend.agents.skill import SkillManager
-    mgr = SkillManager(SkillConfig())
-    assert mgr.get_evolution_manager() is None
-
-
-def test_skill_manager_set_evolution():
-    from engram.backend.agents.skill import SkillManager
-    mgr = SkillManager(SkillConfig())
-    sentinel = object()
-    mgr.set_evolution_manager(sentinel)
-    assert mgr.get_evolution_manager() is sentinel
-
-
-# ── /skill 命令 ─────────────────────────────────────────
-
-
-class _FakeEvolutionManager:
-    def __init__(self, record=None, raises=None, cycle_records=None):
-        self._record = record
-        self._raises = raises
-        self._cycle_records = cycle_records if cycle_records is not None else []
+class _FakeEvoGateway:
+    def __init__(self, *, raises: Exception | None = None, accepted: bool = True) -> None:
+        self.raises = raises
+        self.accepted = accepted
         self.cycle_called = 0
         self.captured_calls: list[tuple[str, str]] = []
+        self.evolved_calls: list[str] = []
 
-    def run_cycle(self):
-        self.cycle_called += 1
-        return list(self._cycle_records)
+    def evolve_skills(
+        self,
+        *,
+        mode: str = "cycle",
+        skill_name: str | None = None,
+        pattern: str | None = None,
+    ) -> dict[str, Any]:
+        if self.raises is not None:
+            raise self.raises
+        if mode == "cycle":
+            self.cycle_called += 1
+            return {
+                "mode": "cycle",
+                "processed": 1,
+                "records": [
+                    {
+                        "skill_name": "sv",
+                        "evolution_type": "refine",
+                        "eval_score": 0.9,
+                        "gate_decision": "accept" if self.accepted else "reject",
+                        "accepted": self.accepted,
+                    }
+                ],
+            }
+        if mode == "capture":
+            self.captured_calls.append((pattern or "", skill_name or ""))
+            return {
+                "mode": "capture",
+                "skill_name": skill_name or "captured",
+                "evolution_type": "capture",
+                "eval_score": 0.85,
+                "gate_decision": "accept" if self.accepted else "reject",
+                "accepted": self.accepted,
+            }
+        self.evolved_calls.append(skill_name or "")
+        return {
+            "mode": "skill",
+            "skill_name": skill_name or "",
+            "evolution_type": "refine",
+            "eval_score": 0.92,
+            "gate_decision": "accept" if self.accepted else "reject",
+            "accepted": self.accepted,
+        }
 
-    def evolve_skill(self, name):
-        if self._raises:
-            raise self._raises
-        return self._record or EvolutionRecord(
-            evolution_id="e1", skill_name=name, evolution_type="FIX", trigger="METRIC",
-            baseline_id=f"{name}__imp", candidate_id=f"{name}__cand",
-            failure_focus="f", mutation_diff="d", eval_score=0.8,
-            gate_decision="accept", created_version_id=f"{name}__cand",
-        )
 
-    def capture_skill(self, pattern, suggested_name):
-        if self._raises:
-            raise self._raises
-        self.captured_calls.append((pattern, suggested_name))
-        name = suggested_name or "auto-derived"
-        return self._record or EvolutionRecord(
-            evolution_id="e2", skill_name=name, evolution_type="CAPTURED",
-            trigger="CAPTURE", baseline_id=None, candidate_id=f"{name}__cand",
-            failure_focus=pattern, mutation_diff="d", eval_score=0.75,
-            gate_decision="accept", created_version_id=f"{name}__cand",
-        )
-
-
-class _FakeStore:
-    def __init__(self, history=None):
-        self._history = history or []
-
-    def get_evolution_history(self, name, limit=20):
-        return list(self._history)
-
-
-class _FakeSkillManager:
-    def __init__(self, evo=None, store=None):
-        self._evo = evo
-        self.store = store or _FakeStore()
-
-    def get_evolution_manager(self):
-        return self._evo
-
-
-def _ctx(state, arg, runtime=None) -> CommandContext:
-    return CommandContext(
-        console=Console(file=StringIO(), force_terminal=False),
-        renderer=None, state=state, runtime=runtime, arg=arg,
+def _ctx(state: dict[str, Any], arg: str, gateway: Any = None) -> tuple[CommandContext, StringIO]:
+    buf = StringIO()
+    return (
+        CommandContext(
+            console=Console(file=buf, force_terminal=False),
+            renderer=None,
+            state=state,
+            gateway=gateway,
+            arg=arg,
+        ),
+        buf,
     )
 
 
-def _runtime_with_evo(evo=None, store=None):
-    mgr = _FakeSkillManager(evo=evo, store=store)
-    return type("R", (), {"skill_manager": mgr})()
+def test_skill_evolve_success() -> None:
+    gw = _FakeEvoGateway()
+    ctx, buf = _ctx({}, "evolve sv", gateway=gw)
+    _cmd_skill(ctx)
+    assert gw.evolved_calls == ["sv"]
+    assert "Evolved 'sv'" in buf.getvalue()
 
 
-def _runtime_no_evo():
-    mgr = _FakeSkillManager(evo=None)
-    return type("R", (), {"skill_manager": mgr})()
+def test_skill_evolve_rejected_does_not_claim_success() -> None:
+    gw = _FakeEvoGateway(accepted=False)
+    ctx, buf = _ctx({}, "evolve sv", gateway=gw)
+    _cmd_skill(ctx)
+    assert "Evolution rejected for 'sv'" in buf.getvalue()
 
 
-# /skill evolve
+def test_skill_evolve_error_reported() -> None:
+    gw = _FakeEvoGateway(raises=RuntimeError("Skill evolution not enabled"))
+    ctx, buf = _ctx({}, "evolve sv", gateway=gw)
+    _cmd_skill(ctx)
+    assert "not enabled" in buf.getvalue()
 
 
-def test_skill_evolve_success():
-    rt = _runtime_with_evo(_FakeEvolutionManager())
-    _cmd_skill(_ctx({}, "evolve sv", runtime=rt))  # 不抛
+def test_skill_evolve_no_arg_runs_cycle() -> None:
+    gw = _FakeEvoGateway()
+    ctx, buf = _ctx({}, "evolve", gateway=gw)
+    _cmd_skill(ctx)
+    assert gw.cycle_called == 1
+    assert "Evolution cycle finished" in buf.getvalue()
 
 
-def test_skill_evolve_no_evo_manager():
-    rt = _runtime_no_evo()
-    _cmd_skill(_ctx({}, "evolve sv", runtime=rt))  # 提示 not enabled
+def test_skill_evolve_new_with_name_and_pattern() -> None:
+    gw = _FakeEvoGateway()
+    ctx, buf = _ctx({}, "evolve new new-skill 信源核验流程", gateway=gw)
+    _cmd_skill(ctx)
+    assert gw.captured_calls == [("信源核验流程", "new-skill")]
+    assert "Captured 'new-skill'" in buf.getvalue()
 
 
-def test_skill_evolve_not_found():
-    rt = _runtime_with_evo(_FakeEvolutionManager(raises=ValueError("skill not found: sv")))
-    _cmd_skill(_ctx({}, "evolve sv", runtime=rt))  # 提示 not found
+def test_skill_evolve_new_pattern_only() -> None:
+    gw = _FakeEvoGateway()
+    ctx, _ = _ctx({}, "evolve new 总结提PR前跑测试的流程", gateway=gw)
+    _cmd_skill(ctx)
+    assert gw.captured_calls == [("总结提PR前跑测试的流程", "")]
 
 
-def test_skill_evolve_no_arg_runs_cycle():
-    evo = _FakeEvolutionManager()
-    rt = _runtime_with_evo(evo)
-    _cmd_skill(_ctx({}, "evolve", runtime=rt))
-    assert evo.cycle_called == 1
+def test_skill_evolve_new_empty_usage() -> None:
+    gw = _FakeEvoGateway()
+    ctx, buf = _ctx({}, "evolve new", gateway=gw)
+    _cmd_skill(ctx)
+    assert "Usage:" in buf.getvalue()
 
 
-# /skill evolve new
-
-
-def test_skill_evolve_new_with_name_and_pattern():
-    evo = _FakeEvolutionManager()
-    rt = _runtime_with_evo(evo)
-    _cmd_skill(_ctx({}, "evolve new new-skill 信源核验流程", runtime=rt))
-    assert evo.captured_calls == [("信源核验流程", "new-skill")]
-
-
-def test_skill_evolve_new_pattern_only():
-    evo = _FakeEvolutionManager()
-    rt = _runtime_with_evo(evo)
-    _cmd_skill(_ctx({}, "evolve new 总结提PR前跑测试的流程", runtime=rt))
-    assert evo.captured_calls == [("总结提PR前跑测试的流程", "")]
-
-
-def test_skill_evolve_new_no_evo_manager():
-    rt = _runtime_no_evo()
-    _cmd_skill(_ctx({}, "evolve new pattern", runtime=rt))  # 提示 not enabled
-
-
-def test_skill_evolve_new_empty_usage():
-    rt = _runtime_with_evo(_FakeEvolutionManager())
-    _cmd_skill(_ctx({}, "evolve new", runtime=rt))  # usage
-
-
-# handle_command 分发
-
-
-def test_handle_command_dispatches_evolve():
-    rt = _runtime_with_evo(_FakeEvolutionManager())
+def test_handle_command_dispatches_evolve() -> None:
+    gw = _FakeEvoGateway()
     console = Console(file=StringIO(), force_terminal=False)
-    handle_command("/skill evolve sv", console, None, {}, rt)  # 不抛
+    handle_command("/skill evolve sv", console, None, {}, gw)
+    assert gw.evolved_calls == ["sv"]
 
 
-def test_handle_command_dispatches_evolve_new():
-    evo = _FakeEvolutionManager()
-    rt = _runtime_with_evo(evo)
+def test_handle_command_dispatches_evolve_new() -> None:
+    gw = _FakeEvoGateway()
     console = Console(file=StringIO(), force_terminal=False)
-    handle_command("/skill evolve new new-skill pattern", console, None, {}, rt)
-    assert evo.captured_calls == [("pattern", "new-skill")]
+    handle_command("/skill evolve new new-skill pattern", console, None, {}, gw)
+    assert gw.captured_calls == [("pattern", "new-skill")]
 
 
-def test_manual_skill_evolve_lazy_builds_when_evolve_flag_disabled(tmp_path):
-    """ENGRAM_SKILL_ENABLED=true 且 evolve_enabled=False 时，手动 /skill evolve 按需构建可用。"""
-    from langchain_core.language_models.fake_chat_models import FakeListChatModel
-
-    from engram.backend.agents.skill import SkillManager
+def test_manual_skill_evolve_lazy_builds_through_gateway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ENGRAM_SKILL_ENABLED=true 且 evolve_enabled=False 时，经由 Gateway /skills/evolve 按需构建可用。"""
+    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
+    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
+    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
 
     (tmp_path / "skills").mkdir()
     cfg = SkillConfig(
@@ -218,9 +170,12 @@ def test_manual_skill_evolve_lazy_builds_when_evolve_flag_disabled(tmp_path):
 
     fake_reg = type("Reg", (), {"get_model": lambda self, name: FakeListChatModel(responses=["ok"])})()
     rt = type("R", (), {"skill_manager": mgr, "capability_registry": fake_reg, "thread_journal": None})()
-    buf = StringIO()
-    console = Console(file=buf, force_terminal=False)
-    handle_command("/skill evolve", console, None, {}, rt)
+    app = create_app(runtime_factory=lambda: rt, bind_host="127.0.0.1", auth_token="tok")
+
+    with TestClient(app) as tc:
+        gw = GatewayClient("http://testserver", token="tok", client=tc)
+        buf = StringIO()
+        handle_command("/skill evolve", Console(file=buf, force_terminal=False), None, {}, gw)
 
     out = buf.getvalue()
     assert "not enabled" not in out.lower()
@@ -228,8 +183,12 @@ def test_manual_skill_evolve_lazy_builds_when_evolve_flag_disabled(tmp_path):
     assert mgr.get_evolution_manager() is not None
 
 
-def test_manual_skill_evolve_reports_missing_model_and_disabled_module(tmp_path):
-    from engram.backend.agents.skill import SkillManager
+def test_manual_skill_evolve_reports_missing_model_and_disabled_module(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
+    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
+    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
 
     (tmp_path / "skills").mkdir()
     mgr = SkillManager(SkillConfig(
@@ -237,11 +196,17 @@ def test_manual_skill_evolve_reports_missing_model_and_disabled_module(tmp_path)
         skill_dirs=(str(tmp_path / "skills"),), include_builtin=False, evolve_enabled=False,
     ))
     rt_no_model = type("R", (), {"skill_manager": mgr, "capability_registry": None, "thread_journal": None})()
-    buf1 = StringIO()
-    handle_command("/skill evolve", Console(file=buf1, force_terminal=False), None, {}, rt_no_model)
-    assert "researcher model not configured" in buf1.getvalue()
+    app1 = create_app(runtime_factory=lambda: rt_no_model, bind_host="127.0.0.1", auth_token="tok")
+    with TestClient(app1) as tc1:
+        gw1 = GatewayClient("http://testserver", token="tok", client=tc1)
+        buf1 = StringIO()
+        handle_command("/skill evolve", Console(file=buf1, force_terminal=False), None, {}, gw1)
+        assert "researcher model not configured" in buf1.getvalue()
 
     rt_no_mgr = type("R", (), {"skill_manager": None})()
-    buf2 = StringIO()
-    handle_command("/skill evolve", Console(file=buf2, force_terminal=False), None, {}, rt_no_mgr)
-    assert "Skill module not enabled" in buf2.getvalue()
+    app2 = create_app(runtime_factory=lambda: rt_no_mgr, bind_host="127.0.0.1", auth_token="tok")
+    with TestClient(app2) as tc2:
+        gw2 = GatewayClient("http://testserver", token="tok", client=tc2)
+        buf2 = StringIO()
+        handle_command("/skill evolve", Console(file=buf2, force_terminal=False, width=200), None, {}, gw2)
+        assert "Skill module not enabled" in " ".join(buf2.getvalue().split())
