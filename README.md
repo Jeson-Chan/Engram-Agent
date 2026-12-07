@@ -22,11 +22,11 @@ A terminal research assistant that remembers your work. Ask questions, run multi
 
 ## What It Does
 
-- **Industrial Brutalism full-screen TUI**: Always-welcome startup with `[ ^K ] RESUME SESSION (N)` trigger, bilingual `zh`/`en` hot-switch via `/lang`, live `Round X/Y` execution progress, and per-command inline completion & usage hints.
-- **Deep research reports**: Breaks down complex questions, gathers sources, and saves structured Markdown reports with compact `/report [--full]` summary cards.
-- **Active + automatic tiered memory**: Agent-callable `save_memory` tool, `/memory save [n]` & `Ctrl+G` interactive panel, local Markdown storage out of the box, optional Redis + Postgres hot/cold tiers, and Phase 2 auto-consolidation (default every `3` turns).
-- **Conservative Skill & MCP orchestration**: Lightweight mode avoids unwanted auto-selection; Expert mode uses per-`run_id` deduplicated LLM selection with no blind fallback, plus `/skill info` visual health cards.
-- **Three terminal modes**: Full-screen TUI (`engram`), scrolling CLI (`engram cli`), and one-shot commands (`engram run "question"`).
+- **Deep research, delivered as clear reports**: Breaks down complex questions, gathers and cross-checks sources across multiple steps, and turns findings into well-structured reports with concise summaries—no manual tab juggling.
+- **Long-term memory that actually sticks**: Remembers your preferences, project context, and key takeaways automatically or whenever you ask, with easy browsing and editing. Come back days later and pick up right where you left off.
+- **Focused full-screen workspace with full control**: Opens cleanly to start a fresh chat or resume any past conversation in one step. Watch live progress as it works, steer or stop a run mid-way, and switch between English and Chinese anytime.
+- **Skills & external tools, only when needed**: Keeps everyday chat fast and uncluttered, while bringing in specialized workflows and external tools on demand for deeper research—without unnecessary detours.
+- **Zero-setup local start, room to scale**: Works out of the box locally with no database setup required, and smoothly upgrades to a full containerized deployment whenever you want shared persistence and faster recall.
 
 ## 3-Minute Quick Start
 
@@ -121,9 +121,15 @@ engram --gateway-url http://127.0.0.1:8000
 docker compose run --rm agent
 ```
 
-**Note:** PowerShell's `$env:ENGRAM_GATEWAY_AUTH_TOKEN` only applies to that terminal and its child processes. When running `engram` on the host, it must receive the exact same token used by the Gateway. If you use another terminal, put `ENGRAM_GATEWAY_AUTH_TOKEN=...` in the project-root `.env` and keep the same value there. After changing the token, run `docker compose up -d --force-recreate gateway`, then connect with `engram --gateway-url http://127.0.0.1:8000`.
+---
 
-Containers disable host sandbox by default (`ENGRAM_SANDBOX_USE=${ENGRAM_GATEWAY_SANDBOX_USE:-}`) so host `.env` Docker/Local sandbox paths are not clobbered; set `ENGRAM_GATEWAY_SANDBOX_USE` when you intentionally want to enable a sandbox inside the container. After changing other `.env` settings, `docker compose up -d` is usually enough for Compose to update the containers; use `docker compose up -d --build` when image contents have changed. Compose injects the internal Redis and Postgres DSNs automatically, so you do not need database DSNs in `.env`.
+## Important Notes
+
+- **Keep auth tokens identical**: In PowerShell, `$env:ENGRAM_GATEWAY_AUTH_TOKEN` only applies to the current terminal. When connecting from another terminal, put the same `ENGRAM_GATEWAY_AUTH_TOKEN` in root `.env` and run `docker compose up -d --force-recreate gateway` after changing it.
+- **Container sandbox is off by default**: Docker Compose disables the in-container sandbox to avoid host `.env` path conflicts. Set `ENGRAM_GATEWAY_SANDBOX_USE` explicitly if you want sandbox execution inside containers.
+- **No manual DB DSNs needed**: Docker Compose automatically injects internal Redis and Postgres connection strings—keep them out of `.env`.
+- **Applying Docker updates**: After editing `.env`, `docker compose up -d` is usually enough; run `docker compose up -d --build` only when image or code contents change.
+- **Local settings stay local**: `Ctrl+B` and `/guide` in the TUI only edit your local `.env` and never modify a remote gateway.
 
 ---
 

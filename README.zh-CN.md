@@ -22,11 +22,11 @@
 
 ## 能做什么
 
-- **Industrial Brutalism 全屏 TUI**：始终进入欢迎页并提供 `[ ^K ] 恢复已有对话 (N)` 触发按钮，支持 `/lang` 中英文实时热切换、实时 `Round X/Y` 轮次进度、逐命令补全浮层与用法提示。
-- **深度研究报告**：拆解复杂问题、检索信源，生成结构化 Markdown 报告，并支持 `/report [--full]` 紧凑摘要卡片展示。
-- **主动 + 自动分层长时记忆**：内置 Agent `save_memory` 工具、`/memory save [n]` 与 `Ctrl+G` 交互式记忆面板；零外部数据库即可用本地 Markdown 持久化，也支持接入 Redis + Postgres 冷热分层与 Phase 2 自动沉淀（默认每 `3` 轮触发）。
-- **克制式 Skill 激活与可视化卡片**：轻量模式关闭自动选技能，Expert 模式按 `run_id` 去重由 LLM 精选且不做盲目兜底；`/skill info` 提供双语可视化状态卡片。
-- **三种使用方式**：全屏交互界面 `engram`、传统滚动命令行 `engram cli`，以及单次命令 `engram run "问题"`。
+- **把复杂问题查透，直接交出一份可读报告**：面对需要多方查证的问题，它会自动拆解思路、多轮检索核对，最终整理成结构清晰、带重点摘要的研究报告，不用自己反复开网页拼凑。
+- **真正记得住的长期记忆**：对话里提到的个人偏好、项目背景和重要结论，既能自动沉淀，也能随时让它记住或手动增删；隔天重新打开，不用把前情再讲一遍。
+- **专注的全屏工作区，过程透明且随时可控**：每次打开都能直接开新对话或一键续接历史记录；查资料时实时看到进度，支持中途插话纠偏、随时中断，也支持中英文即时切换。
+- **按需启用专业能力，不瞎折腾**：日常问答保持轻快流畅，遇到深度研究或专业任务时才调用对应技能与外部工具，减少多余步骤和干扰。
+- **零配置本地开跑，也留足升级空间**：装好就能在本地直接用，不需要额外搭数据库；需要多端持久化和更强记忆能力时，也能一键切到完整容器版。
 
 ## 3 分钟快速上手
 
@@ -121,9 +121,15 @@ engram --gateway-url http://127.0.0.1:8000
 docker compose run --rm agent
 ```
 
-**注意：** PowerShell 的 `$env:ENGRAM_GATEWAY_AUTH_TOKEN` 仅对当前终端及其子进程生效。在宿主机运行 `engram` 时，必须保证客户端拿到的 Token 与 Gateway 一致。如果你在其他终端窗口连接，请把 `ENGRAM_GATEWAY_AUTH_TOKEN=...` 写入项目根目录 `.env` 并保持一致；修改 Token 后执行 `docker compose up -d --force-recreate gateway`，再运行 `engram --gateway-url http://127.0.0.1:8000` 连接。
+---
 
-容器编排默认通过 `ENGRAM_SANDBOX_USE=${ENGRAM_GATEWAY_SANDBOX_USE:-}` 禁用容器内沙箱，避免宿主机 `.env` 里的沙箱路径在容器内冲突；如需在容器内启用沙箱，请显式设置 `ENGRAM_GATEWAY_SANDBOX_USE`。修改其他 `.env` 配置后一般执行 `docker compose up -d` 即可更新，镜像代码变动时再使用 `docker compose up -d --build`。Compose 会自动注入容器内的 Redis 和 Postgres 连接地址，不需要在 `.env` 里手写数据库连接串。
+## 注意事项
+
+- **Token 必须一致**：PowerShell 用 `$env:ENGRAM_GATEWAY_AUTH_TOKEN` 设置的令牌仅对当前窗口有效。跨终端连接容器网关时，请将相同的 `ENGRAM_GATEWAY_AUTH_TOKEN` 写入根目录 `.env`，修改后执行 `docker compose up -d --force-recreate gateway`。
+- **容器默认关闭沙箱**：Docker 编排默认禁用容器内沙箱，避免与宿主机 `.env` 路径冲突；如需在容器内启用，请显式设置 `ENGRAM_GATEWAY_SANDBOX_USE`。
+- **数据库地址无需手写**：Docker Compose 会自动注入容器内的 Redis 和 Postgres 连接串，无需写入 `.env`。
+- **配置更新方式**：修改 `.env` 后通常执行 `docker compose up -d` 即可生效；仅当镜像或代码变动时，才需要 `docker compose up -d --build`。
+- **本机设置不改远端**：界面里的 `Ctrl+B` 与 `/guide` 仅修改本机 `.env`，不会影响远端已部署的网关。
 
 ---
 
