@@ -106,7 +106,7 @@ def _build_memory_config() -> MemoryConfig:
         token_budget=int(os.environ.get("ENGRAM_MEMORY_TOKEN_BUDGET", "2000") or "2000"),
         phase2={
             "enabled": os.environ.get("ENGRAM_MEMORY_PHASE2_ENABLED", "false").lower() == "true",
-            "trigger_every_n_turns": int(os.environ.get("ENGRAM_MEMORY_PHASE2_TURNS", "10") or "10"),
+            "trigger_every_n_turns": int(os.environ.get("ENGRAM_MEMORY_PHASE2_TURNS", "3") or "3"),
             "trigger_on_session_end": True,
         },
     )

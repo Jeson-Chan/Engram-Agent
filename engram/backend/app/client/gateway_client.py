@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,14 @@ class GatewayClientError(RuntimeError):
 
 class GatewayConnectionError(GatewayClientError):
     """网关连接、超时或鉴权失败（CLI 退出码 2）。"""
+
+
+class GatewayTimeoutError(GatewayConnectionError):
+    """网关请求超时。"""
+
+
+class GatewayAuthError(GatewayConnectionError):
+    """网关鉴权失败（HTTP 401/403）。"""
 
 
 class GatewayStreamIncompleteError(GatewayConnectionError):
@@ -83,6 +91,10 @@ def sse_frame_to_stream_event(frame: SSEFrame) -> dict[str, Any]:
     event.setdefault("tool_name", None)
     event.setdefault("tool_args", None)
     event.setdefault("tool_result", None)
+    if "round" in data:
+        event["round"] = data["round"]
+    if "max_rounds" in data:
+        event["max_rounds"] = data["max_rounds"]
     if frame.event_id is not None:
         event.setdefault("event_id", frame.event_id)
     return event
@@ -145,6 +157,19 @@ def _iter_sse_frames(lines: Iterator[str]) -> Iterator[SSEFrame]:
         yield SSEFrame(event=event_type, data=parsed, event_id=event_id)
 
 
+def _check_response_status(resp: httpx.Response, *, context: str) -> None:
+    if resp.status_code in (401, 403):
+        raise GatewayAuthError(
+            f"{context}: authentication failed (HTTP {resp.status_code})"
+        )
+    if resp.status_code >= 500:
+        detail = _extract_error_detail(resp)
+        raise GatewayRunError(f"{context}: gateway error (HTTP {resp.status_code}): {detail}")
+    if resp.status_code >= 400:
+        detail = _extract_error_detail(resp)
+        raise GatewayRunError(f"{context}: request failed (HTTP {resp.status_code}): {detail}")
+
+
 class GatewayClient:
     """同步 HTTP + SSE Gateway 客户端（供 `engram run` 与脚本使用）。"""
 
@@ -166,7 +191,7 @@ class GatewayClient:
         self._client = client or httpx.Client(
             base_url=self.base_url,
             headers=headers,
-            timeout=httpx.Timeout(timeout, connect=10.0),
+            timeout=httpx.Timeout(timeout, connect=min(float(timeout), 5.0)),
             trust_env=False,
         )
 
@@ -189,22 +214,21 @@ class GatewayClient:
         return out
 
     def _check_status(self, resp: httpx.Response, *, context: str) -> None:
-        if resp.status_code in (401, 403):
-            raise GatewayConnectionError(
-                f"{context}: authentication failed (HTTP {resp.status_code})"
-            )
-        if resp.status_code >= 500:
-            detail = _extract_error_detail(resp)
-            raise GatewayRunError(f"{context}: gateway error (HTTP {resp.status_code}): {detail}")
-        if resp.status_code >= 400:
-            detail = _extract_error_detail(resp)
-            raise GatewayRunError(f"{context}: request failed (HTTP {resp.status_code}): {detail}")
+        _check_response_status(resp, context=context)
+
+    def _send(self, fn: Callable[[], httpx.Response], *, context: str) -> httpx.Response:
+        try:
+            return fn()
+        except httpx.TimeoutException as exc:
+            raise GatewayTimeoutError(f"{context} timed out: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise GatewayConnectionError(f"{context} failed: {exc}") from exc
 
     def health(self) -> dict[str, Any]:
-        try:
-            resp = self._client.get("/health", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"gateway health check failed: {exc}") from exc
+        resp = self._send(
+            lambda: self._client.get("/health", headers=self._headers()),
+            context="gateway health check",
+        )
         self._check_status(resp, context="health")
         return resp.json()
 
@@ -218,112 +242,113 @@ class GatewayClient:
         body: dict[str, Any] = {"user_id": user_id, "metadata": metadata or {}}
         if thread_id:
             body["thread_id"] = thread_id
-        try:
-            resp = self._client.post("/sessions", json=body, headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"create_session failed: {exc}") from exc
+        resp = self._send(
+            lambda: self._client.post("/sessions", json=body, headers=self._headers()),
+            context="create_session",
+        )
         self._check_status(resp, context="create_session")
         return resp.json()
 
     def list_sessions(self, *, user_id: str | None = None) -> list[dict[str, Any]]:
         params = {"user_id": user_id} if user_id else None
-        try:
-            resp = self._client.get("/sessions", params=params, headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"list_sessions failed: {exc}") from exc
+        resp = self._send(
+            lambda: self._client.get("/sessions", params=params, headers=self._headers()),
+            context="list_sessions",
+        )
         self._check_status(resp, context="list_sessions")
         return resp.json()
 
     def get_messages(self, session_id: str) -> list[dict[str, Any]]:
-        try:
-            resp = self._client.get(
+        resp = self._send(
+            lambda: self._client.get(
                 f"/sessions/{_seg(session_id)}/messages", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"get_messages failed: {exc}") from exc
+            ),
+            context="get_messages",
+        )
         self._check_status(resp, context="get_messages")
         return resp.json()
 
     def get_runs(self, session_id: str) -> list[dict[str, Any]]:
-        try:
-            resp = self._client.get(
+        resp = self._send(
+            lambda: self._client.get(
                 f"/sessions/{_seg(session_id)}/runs", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"get_runs failed: {exc}") from exc
+            ),
+            context="get_runs",
+        )
         self._check_status(resp, context="get_runs")
         return resp.json()
 
     def cancel(self, session_id: str) -> dict[str, Any]:
-        try:
-            resp = self._client.post(
+        resp = self._send(
+            lambda: self._client.post(
                 f"/sessions/{_seg(session_id)}/cancel", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"cancel failed: {exc}") from exc
+            ),
+            context="cancel",
+        )
         self._check_status(resp, context="cancel")
         return resp.json()
 
     def patch_session(self, session_id: str, *, title: str) -> dict[str, Any]:
-        try:
-            resp = self._client.patch(
+        resp = self._send(
+            lambda: self._client.patch(
                 f"/sessions/{_seg(session_id)}",
                 json={"title": title},
                 headers=self._headers(),
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"patch_session failed: {exc}") from exc
+            ),
+            context="patch_session",
+        )
         self._check_status(resp, context="patch_session")
         return resp.json()
 
     def delete_session(self, session_id: str) -> bool:
-        try:
-            resp = self._client.delete(
+        resp = self._send(
+            lambda: self._client.delete(
                 f"/sessions/{_seg(session_id)}", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"delete_session failed: {exc}") from exc
+            ),
+            context="delete_session",
+        )
         if resp.status_code == 404:
             return False
         self._check_status(resp, context="delete_session")
         return resp.status_code == 204
 
     def status(self) -> dict[str, Any]:
-        try:
-            resp = self._client.get("/status", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"status failed: {exc}") from exc
+        resp = self._send(
+            lambda: self._client.get("/status", headers=self._headers()),
+            context="status",
+        )
         self._check_status(resp, context="status")
         return resp.json()
 
-    def capabilities(self) -> dict[str, Any]:
-        try:
-            resp = self._client.get("/capabilities", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"capabilities failed: {exc}") from exc
+    def capabilities(self, refresh: bool = False) -> dict[str, Any]:
+        params = {"refresh": "true"} if refresh else None
+        resp = self._send(
+            lambda: self._client.get("/capabilities", params=params, headers=self._headers()),
+            context="capabilities",
+        )
         self._check_status(resp, context="capabilities")
         return resp.json()
 
     def run_events(self, run_id: str, *, limit: int = 300) -> dict[str, Any]:
-        try:
-            resp = self._client.get(
+        resp = self._send(
+            lambda: self._client.get(
                 f"/runs/{_seg(run_id)}/events",
                 params={"limit": limit},
                 headers=self._headers(),
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"run_events failed: {exc}") from exc
+            ),
+            context="run_events",
+        )
         self._check_status(resp, context="run_events")
         return resp.json()
 
     def memory_stats(self, *, user_id: str | None = None) -> dict[str, Any]:
         params = {"user_id": user_id} if user_id else None
-        try:
-            resp = self._client.get(
+        resp = self._send(
+            lambda: self._client.get(
                 "/memory/stats", params=params, headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"memory_stats failed: {exc}") from exc
+            ),
+            context="memory_stats",
+        )
         self._check_status(resp, context="memory_stats")
         return resp.json()
 
@@ -339,12 +364,12 @@ class GatewayClient:
             params["user_id"] = user_id
         if q:
             params["q"] = q
-        try:
-            resp = self._client.get(
+        resp = self._send(
+            lambda: self._client.get(
                 "/memory/traces", params=params, headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"memory_traces failed: {exc}") from exc
+            ),
+            context="memory_traces",
+        )
         self._check_status(resp, context="memory_traces")
         return resp.json()
 
@@ -362,24 +387,92 @@ class GatewayClient:
             params["user_id"] = user_id
         if preview:
             params["preview"] = "true"
-        try:
-            resp = self._client.delete(
+        resp = self._send(
+            lambda: self._client.delete(
                 "/memory/traces", params=params, headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"memory_delete failed: {exc}") from exc
+            ),
+            context="memory_delete",
+        )
         self._check_status(resp, context="memory_delete")
         return resp.json()
 
+    def create_memory_trace(
+        self,
+        *,
+        content: str,
+        type: str = "episodic",
+        importance: float = 0.7,
+        user_id: str = "default-user",
+        thread_id: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "content": content,
+            "type": type,
+            "importance": importance,
+            "user_id": user_id,
+        }
+        if thread_id is not None:
+            body["thread_id"] = thread_id
+        resp = self._send(
+            lambda: self._client.post(
+                "/memory/traces", json=body, headers=self._headers()
+            ),
+            context="create_memory_trace",
+        )
+        self._check_status(resp, context="create_memory_trace")
+        return resp.json()
+
+    def consolidate_memory(
+        self,
+        *,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        force: bool = True,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"force": force}
+        if session_id is not None:
+            body["session_id"] = session_id
+        if user_id is not None:
+            body["user_id"] = user_id
+        resp = self._send(
+            lambda: self._client.post(
+                "/memory/consolidate", json=body, headers=self._headers()
+            ),
+            context="consolidate_memory",
+        )
+        self._check_status(resp, context="consolidate_memory")
+        return resp.json()
+
+    def save_memory_turns(
+        self,
+        session_id: str,
+        *,
+        turns: int = 1,
+        user_id: str = "default-user",
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "session_id": session_id,
+            "turns": turns,
+            "user_id": user_id,
+        }
+        resp = self._send(
+            lambda: self._client.post(
+                "/memory/save-turns", json=body, headers=self._headers()
+            ),
+            context="save_memory_turns",
+        )
+        self._check_status(resp, context="save_memory_turns")
+        return resp.json()
+
     def steer(self, session_id: str, *, message: str) -> dict[str, Any]:
-        try:
-            resp = self._client.post(
+        resp = self._send(
+            lambda: self._client.post(
                 f"/sessions/{_seg(session_id)}/steer",
                 json={"message": message},
                 headers=self._headers(),
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"steer failed: {exc}") from exc
+            ),
+            context="steer",
+        )
         self._check_status(resp, context="steer")
         return resp.json()
 
@@ -389,77 +482,77 @@ class GatewayClient:
         body: dict[str, Any] = {}
         if topic is not None:
             body["topic"] = topic
-        try:
-            resp = self._client.post(
+        resp = self._send(
+            lambda: self._client.post(
                 f"/sessions/{_seg(session_id)}/report",
                 json=body,
                 headers=self._headers(),
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"generate_report failed: {exc}") from exc
+            ),
+            context="generate_report",
+        )
         self._check_status(resp, context="generate_report")
         return resp.json()
 
     def list_mcp_servers(self) -> dict[str, Any]:
-        try:
-            resp = self._client.get("/mcp/servers", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"list_mcp_servers failed: {exc}") from exc
+        resp = self._send(
+            lambda: self._client.get("/mcp/servers", headers=self._headers()),
+            context="list_mcp_servers",
+        )
         self._check_status(resp, context="list_mcp_servers")
         return resp.json()
 
     def add_mcp_server(self, payload: dict[str, Any]) -> dict[str, Any]:
-        try:
-            resp = self._client.post(
+        resp = self._send(
+            lambda: self._client.post(
                 "/mcp/servers", json=payload, headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"add_mcp_server failed: {exc}") from exc
+            ),
+            context="add_mcp_server",
+        )
         self._check_status(resp, context="add_mcp_server")
         return resp.json()
 
     def remove_mcp_server(self, name: str) -> dict[str, Any]:
-        try:
-            resp = self._client.delete(
+        resp = self._send(
+            lambda: self._client.delete(
                 f"/mcp/servers/{_seg(name)}", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"remove_mcp_server failed: {exc}") from exc
+            ),
+            context="remove_mcp_server",
+        )
         self._check_status(resp, context="remove_mcp_server")
         return resp.json()
 
     def reload_mcp(self) -> dict[str, Any]:
-        try:
-            resp = self._client.post("/mcp/reload", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"reload_mcp failed: {exc}") from exc
+        resp = self._send(
+            lambda: self._client.post("/mcp/reload", headers=self._headers()),
+            context="reload_mcp",
+        )
         self._check_status(resp, context="reload_mcp")
         return resp.json()
 
     def list_skills(self, *, q: str | None = None) -> dict[str, Any]:
         params = {"q": q} if q else None
-        try:
-            resp = self._client.get("/skills", params=params, headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"list_skills failed: {exc}") from exc
+        resp = self._send(
+            lambda: self._client.get("/skills", params=params, headers=self._headers()),
+            context="list_skills",
+        )
         self._check_status(resp, context="list_skills")
         return resp.json()
 
     def list_skills_info(self) -> dict[str, Any]:
-        try:
-            resp = self._client.get("/skills/info", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"list_skills_info failed: {exc}") from exc
+        resp = self._send(
+            lambda: self._client.get("/skills/info", headers=self._headers()),
+            context="list_skills_info",
+        )
         self._check_status(resp, context="list_skills_info")
         return resp.json()
 
     def get_skill_info(self, name: str) -> dict[str, Any]:
-        try:
-            resp = self._client.get(
+        resp = self._send(
+            lambda: self._client.get(
                 f"/skills/{_seg(name)}/info", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"get_skill_info failed: {exc}") from exc
+            ),
+            context="get_skill_info",
+        )
         self._check_status(resp, context="get_skill_info")
         return resp.json()
 
@@ -475,32 +568,32 @@ class GatewayClient:
             body["skill_name"] = skill_name
         if pattern is not None:
             body["pattern"] = pattern
-        try:
-            resp = self._client.post(
+        resp = self._send(
+            lambda: self._client.post(
                 "/skills/evolve", json=body, headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"evolve_skills failed: {exc}") from exc
+            ),
+            context="evolve_skills",
+        )
         self._check_status(resp, context="evolve_skills")
         return resp.json()
 
     def download_events_raw(self, run_id: str) -> str:
-        try:
-            resp = self._client.get(
+        resp = self._send(
+            lambda: self._client.get(
                 f"/runs/{_seg(run_id)}/events/raw", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"download_events_raw failed: {exc}") from exc
+            ),
+            context="download_events_raw",
+        )
         self._check_status(resp, context="download_events_raw")
         return resp.text
 
     def download_report(self, run_id: str) -> str | None:
-        try:
-            resp = self._client.get(
+        resp = self._send(
+            lambda: self._client.get(
                 f"/runs/{_seg(run_id)}/report", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"download_report failed: {exc}") from exc
+            ),
+            context="download_report",
+        )
         if resp.status_code == 404:
             return None
         self._check_status(resp, context="download_report")
@@ -579,6 +672,8 @@ class GatewayClient:
                     elif frame.event == "error":
                         err = data.get("error") or data.get("detail") or "unknown gateway error"
                         raise GatewayRunError(str(err))
+        except httpx.TimeoutException as exc:
+            raise GatewayTimeoutError(f"SSE stream timed out: {exc}") from exc
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"SSE stream failed: {exc}") from exc
 
@@ -723,7 +818,7 @@ class AsyncGatewayClient:
         self._client = client or httpx.AsyncClient(
             base_url=self.base_url,
             headers=headers,
-            timeout=httpx.Timeout(timeout, connect=10.0),
+            timeout=httpx.Timeout(timeout, connect=min(float(timeout), 5.0)),
             trust_env=False,
         )
 
@@ -746,22 +841,23 @@ class AsyncGatewayClient:
         return out
 
     def _check_status(self, resp: httpx.Response, *, context: str) -> None:
-        if resp.status_code in (401, 403):
-            raise GatewayConnectionError(
-                f"{context}: authentication failed (HTTP {resp.status_code})"
-            )
-        if resp.status_code >= 500:
-            detail = _extract_error_detail(resp)
-            raise GatewayRunError(f"{context}: gateway error (HTTP {resp.status_code}): {detail}")
-        if resp.status_code >= 400:
-            detail = _extract_error_detail(resp)
-            raise GatewayRunError(f"{context}: request failed (HTTP {resp.status_code}): {detail}")
+        _check_response_status(resp, context=context)
+
+    async def _send(
+        self, coro_fn: Callable[[], Awaitable[httpx.Response]], *, context: str
+    ) -> httpx.Response:
+        try:
+            return await coro_fn()
+        except httpx.TimeoutException as exc:
+            raise GatewayTimeoutError(f"{context} timed out: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise GatewayConnectionError(f"{context} failed: {exc}") from exc
 
     async def health(self) -> dict[str, Any]:
-        try:
-            resp = await self._client.get("/health", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"gateway health check failed: {exc}") from exc
+        resp = await self._send(
+            lambda: self._client.get("/health", headers=self._headers()),
+            context="gateway health check",
+        )
         self._check_status(resp, context="health")
         return resp.json()
 
@@ -775,112 +871,113 @@ class AsyncGatewayClient:
         body: dict[str, Any] = {"user_id": user_id, "metadata": metadata or {}}
         if thread_id:
             body["thread_id"] = thread_id
-        try:
-            resp = await self._client.post("/sessions", json=body, headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"create_session failed: {exc}") from exc
+        resp = await self._send(
+            lambda: self._client.post("/sessions", json=body, headers=self._headers()),
+            context="create_session",
+        )
         self._check_status(resp, context="create_session")
         return resp.json()
 
     async def list_sessions(self, *, user_id: str | None = None) -> list[dict[str, Any]]:
         params = {"user_id": user_id} if user_id else None
-        try:
-            resp = await self._client.get("/sessions", params=params, headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"list_sessions failed: {exc}") from exc
+        resp = await self._send(
+            lambda: self._client.get("/sessions", params=params, headers=self._headers()),
+            context="list_sessions",
+        )
         self._check_status(resp, context="list_sessions")
         return resp.json()
 
     async def get_messages(self, session_id: str) -> list[dict[str, Any]]:
-        try:
-            resp = await self._client.get(
+        resp = await self._send(
+            lambda: self._client.get(
                 f"/sessions/{_seg(session_id)}/messages", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"get_messages failed: {exc}") from exc
+            ),
+            context="get_messages",
+        )
         self._check_status(resp, context="get_messages")
         return resp.json()
 
     async def get_runs(self, session_id: str) -> list[dict[str, Any]]:
-        try:
-            resp = await self._client.get(
+        resp = await self._send(
+            lambda: self._client.get(
                 f"/sessions/{_seg(session_id)}/runs", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"get_runs failed: {exc}") from exc
+            ),
+            context="get_runs",
+        )
         self._check_status(resp, context="get_runs")
         return resp.json()
 
     async def cancel(self, session_id: str) -> dict[str, Any]:
-        try:
-            resp = await self._client.post(
+        resp = await self._send(
+            lambda: self._client.post(
                 f"/sessions/{_seg(session_id)}/cancel", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"cancel failed: {exc}") from exc
+            ),
+            context="cancel",
+        )
         self._check_status(resp, context="cancel")
         return resp.json()
 
     async def patch_session(self, session_id: str, *, title: str) -> dict[str, Any]:
-        try:
-            resp = await self._client.patch(
+        resp = await self._send(
+            lambda: self._client.patch(
                 f"/sessions/{_seg(session_id)}",
                 json={"title": title},
                 headers=self._headers(),
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"patch_session failed: {exc}") from exc
+            ),
+            context="patch_session",
+        )
         self._check_status(resp, context="patch_session")
         return resp.json()
 
     async def delete_session(self, session_id: str) -> bool:
-        try:
-            resp = await self._client.delete(
+        resp = await self._send(
+            lambda: self._client.delete(
                 f"/sessions/{_seg(session_id)}", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"delete_session failed: {exc}") from exc
+            ),
+            context="delete_session",
+        )
         if resp.status_code == 404:
             return False
         self._check_status(resp, context="delete_session")
         return resp.status_code == 204
 
     async def status(self) -> dict[str, Any]:
-        try:
-            resp = await self._client.get("/status", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"status failed: {exc}") from exc
+        resp = await self._send(
+            lambda: self._client.get("/status", headers=self._headers()),
+            context="status",
+        )
         self._check_status(resp, context="status")
         return resp.json()
 
-    async def capabilities(self) -> dict[str, Any]:
-        try:
-            resp = await self._client.get("/capabilities", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"capabilities failed: {exc}") from exc
+    async def capabilities(self, refresh: bool = False) -> dict[str, Any]:
+        params = {"refresh": "true"} if refresh else None
+        resp = await self._send(
+            lambda: self._client.get("/capabilities", params=params, headers=self._headers()),
+            context="capabilities",
+        )
         self._check_status(resp, context="capabilities")
         return resp.json()
 
     async def run_events(self, run_id: str, *, limit: int = 300) -> dict[str, Any]:
-        try:
-            resp = await self._client.get(
+        resp = await self._send(
+            lambda: self._client.get(
                 f"/runs/{_seg(run_id)}/events",
                 params={"limit": limit},
                 headers=self._headers(),
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"run_events failed: {exc}") from exc
+            ),
+            context="run_events",
+        )
         self._check_status(resp, context="run_events")
         return resp.json()
 
     async def memory_stats(self, *, user_id: str | None = None) -> dict[str, Any]:
         params = {"user_id": user_id} if user_id else None
-        try:
-            resp = await self._client.get(
+        resp = await self._send(
+            lambda: self._client.get(
                 "/memory/stats", params=params, headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"memory_stats failed: {exc}") from exc
+            ),
+            context="memory_stats",
+        )
         self._check_status(resp, context="memory_stats")
         return resp.json()
 
@@ -896,12 +993,12 @@ class AsyncGatewayClient:
             params["user_id"] = user_id
         if q:
             params["q"] = q
-        try:
-            resp = await self._client.get(
+        resp = await self._send(
+            lambda: self._client.get(
                 "/memory/traces", params=params, headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"memory_traces failed: {exc}") from exc
+            ),
+            context="memory_traces",
+        )
         self._check_status(resp, context="memory_traces")
         return resp.json()
 
@@ -919,24 +1016,92 @@ class AsyncGatewayClient:
             params["user_id"] = user_id
         if preview:
             params["preview"] = "true"
-        try:
-            resp = await self._client.delete(
+        resp = await self._send(
+            lambda: self._client.delete(
                 "/memory/traces", params=params, headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"memory_delete failed: {exc}") from exc
+            ),
+            context="memory_delete",
+        )
         self._check_status(resp, context="memory_delete")
         return resp.json()
 
+    async def create_memory_trace(
+        self,
+        *,
+        content: str,
+        type: str = "episodic",
+        importance: float = 0.7,
+        user_id: str = "default-user",
+        thread_id: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "content": content,
+            "type": type,
+            "importance": importance,
+            "user_id": user_id,
+        }
+        if thread_id is not None:
+            body["thread_id"] = thread_id
+        resp = await self._send(
+            lambda: self._client.post(
+                "/memory/traces", json=body, headers=self._headers()
+            ),
+            context="create_memory_trace",
+        )
+        self._check_status(resp, context="create_memory_trace")
+        return resp.json()
+
+    async def consolidate_memory(
+        self,
+        *,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        force: bool = True,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"force": force}
+        if session_id is not None:
+            body["session_id"] = session_id
+        if user_id is not None:
+            body["user_id"] = user_id
+        resp = await self._send(
+            lambda: self._client.post(
+                "/memory/consolidate", json=body, headers=self._headers()
+            ),
+            context="consolidate_memory",
+        )
+        self._check_status(resp, context="consolidate_memory")
+        return resp.json()
+
+    async def save_memory_turns(
+        self,
+        session_id: str,
+        *,
+        turns: int = 1,
+        user_id: str = "default-user",
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "session_id": session_id,
+            "turns": turns,
+            "user_id": user_id,
+        }
+        resp = await self._send(
+            lambda: self._client.post(
+                "/memory/save-turns", json=body, headers=self._headers()
+            ),
+            context="save_memory_turns",
+        )
+        self._check_status(resp, context="save_memory_turns")
+        return resp.json()
+
     async def steer(self, session_id: str, *, message: str) -> dict[str, Any]:
-        try:
-            resp = await self._client.post(
+        resp = await self._send(
+            lambda: self._client.post(
                 f"/sessions/{_seg(session_id)}/steer",
                 json={"message": message},
                 headers=self._headers(),
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"steer failed: {exc}") from exc
+            ),
+            context="steer",
+        )
         self._check_status(resp, context="steer")
         return resp.json()
 
@@ -946,77 +1111,77 @@ class AsyncGatewayClient:
         body: dict[str, Any] = {}
         if topic is not None:
             body["topic"] = topic
-        try:
-            resp = await self._client.post(
+        resp = await self._send(
+            lambda: self._client.post(
                 f"/sessions/{_seg(session_id)}/report",
                 json=body,
                 headers=self._headers(),
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"generate_report failed: {exc}") from exc
+            ),
+            context="generate_report",
+        )
         self._check_status(resp, context="generate_report")
         return resp.json()
 
     async def list_mcp_servers(self) -> dict[str, Any]:
-        try:
-            resp = await self._client.get("/mcp/servers", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"list_mcp_servers failed: {exc}") from exc
+        resp = await self._send(
+            lambda: self._client.get("/mcp/servers", headers=self._headers()),
+            context="list_mcp_servers",
+        )
         self._check_status(resp, context="list_mcp_servers")
         return resp.json()
 
     async def add_mcp_server(self, payload: dict[str, Any]) -> dict[str, Any]:
-        try:
-            resp = await self._client.post(
+        resp = await self._send(
+            lambda: self._client.post(
                 "/mcp/servers", json=payload, headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"add_mcp_server failed: {exc}") from exc
+            ),
+            context="add_mcp_server",
+        )
         self._check_status(resp, context="add_mcp_server")
         return resp.json()
 
     async def remove_mcp_server(self, name: str) -> dict[str, Any]:
-        try:
-            resp = await self._client.delete(
+        resp = await self._send(
+            lambda: self._client.delete(
                 f"/mcp/servers/{_seg(name)}", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"remove_mcp_server failed: {exc}") from exc
+            ),
+            context="remove_mcp_server",
+        )
         self._check_status(resp, context="remove_mcp_server")
         return resp.json()
 
     async def reload_mcp(self) -> dict[str, Any]:
-        try:
-            resp = await self._client.post("/mcp/reload", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"reload_mcp failed: {exc}") from exc
+        resp = await self._send(
+            lambda: self._client.post("/mcp/reload", headers=self._headers()),
+            context="reload_mcp",
+        )
         self._check_status(resp, context="reload_mcp")
         return resp.json()
 
     async def list_skills(self, *, q: str | None = None) -> dict[str, Any]:
         params = {"q": q} if q else None
-        try:
-            resp = await self._client.get("/skills", params=params, headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"list_skills failed: {exc}") from exc
+        resp = await self._send(
+            lambda: self._client.get("/skills", params=params, headers=self._headers()),
+            context="list_skills",
+        )
         self._check_status(resp, context="list_skills")
         return resp.json()
 
     async def list_skills_info(self) -> dict[str, Any]:
-        try:
-            resp = await self._client.get("/skills/info", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"list_skills_info failed: {exc}") from exc
+        resp = await self._send(
+            lambda: self._client.get("/skills/info", headers=self._headers()),
+            context="list_skills_info",
+        )
         self._check_status(resp, context="list_skills_info")
         return resp.json()
 
     async def get_skill_info(self, name: str) -> dict[str, Any]:
-        try:
-            resp = await self._client.get(
+        resp = await self._send(
+            lambda: self._client.get(
                 f"/skills/{_seg(name)}/info", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"get_skill_info failed: {exc}") from exc
+            ),
+            context="get_skill_info",
+        )
         self._check_status(resp, context="get_skill_info")
         return resp.json()
 
@@ -1032,32 +1197,32 @@ class AsyncGatewayClient:
             body["skill_name"] = skill_name
         if pattern is not None:
             body["pattern"] = pattern
-        try:
-            resp = await self._client.post(
+        resp = await self._send(
+            lambda: self._client.post(
                 "/skills/evolve", json=body, headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"evolve_skills failed: {exc}") from exc
+            ),
+            context="evolve_skills",
+        )
         self._check_status(resp, context="evolve_skills")
         return resp.json()
 
     async def download_events_raw(self, run_id: str) -> str:
-        try:
-            resp = await self._client.get(
+        resp = await self._send(
+            lambda: self._client.get(
                 f"/runs/{_seg(run_id)}/events/raw", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"download_events_raw failed: {exc}") from exc
+            ),
+            context="download_events_raw",
+        )
         self._check_status(resp, context="download_events_raw")
         return resp.text
 
     async def download_report(self, run_id: str) -> str | None:
-        try:
-            resp = await self._client.get(
+        resp = await self._send(
+            lambda: self._client.get(
                 f"/runs/{_seg(run_id)}/report", headers=self._headers()
-            )
-        except httpx.HTTPError as exc:
-            raise GatewayConnectionError(f"download_report failed: {exc}") from exc
+            ),
+            context="download_report",
+        )
         if resp.status_code == 404:
             return None
         self._check_status(resp, context="download_report")
@@ -1087,6 +1252,8 @@ class AsyncGatewayClient:
                     self._check_status(resp, context="resume_stream")
                 async for frame in _aiter_sse_frames(resp.aiter_lines()):
                     yield frame
+        except httpx.TimeoutException as exc:
+            raise GatewayTimeoutError(f"resume_stream timed out: {exc}") from exc
         except httpx.HTTPError as exc:
             raise GatewayConnectionError(f"resume_stream failed: {exc}") from exc
 
@@ -1154,6 +1321,13 @@ class AsyncGatewayClient:
                     elif frame.event == _SNAPSHOT_REQUIRED_SSE_EVENT:
                         seen_truncated = True
                     yield frame
+        except httpx.TimeoutException as exc:
+            if seen_valid_terminal:
+                raise GatewayTimeoutError(
+                    f"SSE connection timeout after terminal event: {exc}"
+                ) from exc
+            if seen_truncated or not auto_resume or not resolved_run_id:
+                raise GatewayTimeoutError(f"SSE stream timed out: {exc}") from exc
         except httpx.HTTPError as exc:
             if seen_valid_terminal:
                 raise GatewayConnectionError(

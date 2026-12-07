@@ -151,6 +151,16 @@ def test_memory_stats_counts():
     assert stats["cold"] == 3  # s1/s3/s4 仅冷
     assert stats["forgotten"] == 1
     assert stats["consolidation"] == 1
+    assert stats["tiered"] is True
+
+
+def test_memory_stats_single_tier_flag_false():
+    store = _FakeCold([_trace("m1", "single tier item", user_id="alice")])
+    client, _ = _client(_make_runtime(store))
+    with client as c:
+        stats = c.get("/memory/stats", params={"user_id": "alice"}).json()
+    assert stats["total"] == 1
+    assert stats["tiered"] is False
 
 
 def test_strength_and_forgotten_filters():

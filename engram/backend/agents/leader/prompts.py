@@ -51,11 +51,25 @@ You have the following specialist agents available for delegation:
 """
 
 
+def _build_memory_guidance_section(memory_enabled: bool) -> str:
+    """Conditionally inject <memory_guidance> when long-term memory / save_memory is available."""
+    if not memory_enabled:
+        return ""
+    return (
+        "<memory_guidance>\n"
+        "You have access to the `save_memory` tool for long-term memory persistence. "
+        "Invoke `save_memory` proactively when the user explicitly asks you to remember something, "
+        "or shares durable facts, preferences, constraints, or reusable workflows worth retaining across sessions.\n"
+        "</memory_guidance>"
+    )
+
+
 def apply_prompt_template(
     expert_mode: bool = False,
     *,
     specialist_registry: Any | None = None,
     skills_enabled: bool = False,
+    memory_enabled: bool = False,
     **context: Any,
 ) -> str:
     """Render the system prompt based on expert_mode flag.
@@ -73,11 +87,13 @@ def apply_prompt_template(
     - <mode_expert>         : expert 模式追加深度研究策略（仅 expert_mode=True）
     - <specialist_routing>  : specialist 启用时条件注入（Bug B 修复，仅 specialist_registry 非空）
     - <skill_first_principle>: skills 启用时条件注入（F2 改造，仅 skills_enabled=True）
+    - <memory_guidance>     : memory/save_memory 启用时条件注入（仅 memory_enabled=True）
 
     specialist_registry: SpecialistRegistry | None。非空时条件注入 routing 段
     （保护 prompt caching：空时不注入，system prompt 不变）。
     skills_enabled: bool。True 时条件注入 Skill-First Principle 段
     （保护 prompt caching：False 时不注入）。
+    memory_enabled: bool。True 时条件注入 save_memory 使用指引。
     """
     pm = get_prompt_manager()
     parts = [
@@ -94,4 +110,7 @@ def apply_prompt_template(
     # F2 改造：条件注入 Skill-First Principle 段（skills 启用时）
     if skills_enabled:
         parts.append(pm.load("leader", "skill_first_principle"))
+    memory_section = _build_memory_guidance_section(memory_enabled)
+    if memory_section:
+        parts.append(memory_section)
     return "\n\n".join(parts)

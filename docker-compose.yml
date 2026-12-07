@@ -46,9 +46,12 @@ services:
       - path: .env        # 宿主机 .env（不存在则忽略）
         required: false
     environment:
-      # Gateway-First 执行面连接（容器内直连 gateway 服务，遵循 Fail-closed Bearer 鉴权）
+      # Gateway-First 执行面连接（容器内直连 gateway 服务，遵循 Fail-closed Bearer 鉴权；
+      # ENGRAM_GATEWAY_AUTH_TOKEN 由 .env env_file 透传，不用 ${...:-} 覆盖为空串）
       - ENGRAM_GATEWAY_URL=http://gateway:8000
-      - ENGRAM_GATEWAY_AUTH_TOKEN=${ENGRAM_GATEWAY_AUTH_TOKEN:-}
+      # 宿主机 .env 中的 DockerSandboxProvider 无法在 slim 容器内（无 docker.sock/CLI）运行，
+      # 容器默认关闭沙箱（off），除非显式设置 ENGRAM_GATEWAY_SANDBOX_USE
+      - ENGRAM_SANDBOX_USE=${ENGRAM_GATEWAY_SANDBOX_USE:-}
       # 容器内默认开启 memory + multiagent（可被 .env 覆盖）
       - ENGRAM_MEMORY_USE=default
       - ENGRAM_MEMORY_PHASE2_ENABLED=true
@@ -94,7 +97,10 @@ services:
     environment:
       - ENGRAM_GATEWAY_HOST=0.0.0.0
       - ENGRAM_GATEWAY_PORT=8000
-      - ENGRAM_GATEWAY_AUTH_TOKEN=${ENGRAM_GATEWAY_AUTH_TOKEN:-}
+      # ENGRAM_GATEWAY_AUTH_TOKEN 由 .env env_file 注入，不用 ${...:-} 覆写为空串
+      # 宿主机 .env 中的 DockerSandboxProvider 无法在 slim 容器内（无 docker.sock/CLI）运行，
+      # 容器默认关闭沙箱（off），除非显式设置 ENGRAM_GATEWAY_SANDBOX_USE
+      - ENGRAM_SANDBOX_USE=${ENGRAM_GATEWAY_SANDBOX_USE:-}
       - ENGRAM_MEMORY_USE=default
       - ENGRAM_MEMORY_PHASE2_ENABLED=true
       - ENGRAM_MULTIAGENT_ENABLED=true

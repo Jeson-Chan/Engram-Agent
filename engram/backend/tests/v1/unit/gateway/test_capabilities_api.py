@@ -88,3 +88,45 @@ def test_capabilities_response_has_no_secrets(monkeypatch):
     text = resp.text.lower()
     for marker in ("api_key", "apikey", "sk-", "password", "authorization"):
         assert marker not in text
+
+
+def test_capabilities_ttl_cache_and_refresh_param(monkeypatch):
+    import engram.backend.app.gateway.status_api as status_api_mod
+
+    report, _, _ = _fake_report()
+    calls = 0
+
+    def _counting_build(_root):
+        nonlocal calls
+        calls += 1
+        return report
+
+    now = [100.0]
+    monkeypatch.setattr("engram.backend.app.cli.doctor.build_report", _counting_build)
+    monkeypatch.setattr(status_api_mod.time, "monotonic", lambda: now[0])
+
+    app1 = create_app(runtime_factory=lambda: object())
+    client1 = TestClient(app1)
+
+    assert client1.get("/capabilities").status_code == 200
+    assert calls == 1
+
+    # TTL 内命中缓存
+    now[0] += 5.0
+    assert client1.get("/capabilities").status_code == 200
+    assert calls == 1
+
+    # ?refresh=true 绕过缓存
+    assert client1.get("/capabilities", params={"refresh": "true"}).status_code == 200
+    assert calls == 2
+
+    # 超过 TTL 后重新探测
+    now[0] += 21.0
+    assert client1.get("/capabilities").status_code == 200
+    assert calls == 3
+
+    # 独立 FastAPI app 实例之间不共享缓存
+    app2 = create_app(runtime_factory=lambda: object())
+    client2 = TestClient(app2)
+    assert client2.get("/capabilities").status_code == 200
+    assert calls == 4

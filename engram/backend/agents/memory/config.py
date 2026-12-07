@@ -55,7 +55,7 @@ class MemoryConfig:
     })
     phase2: dict[str, Any] = field(default_factory=lambda: {
         "enabled": False,
-        "trigger_every_n_turns": 10,
+        "trigger_every_n_turns": 3,
         "trigger_on_session_end": True,
     })
     vector_store: str = ""                     # 可选 Vector adapter（空=不启用，叠加模式）

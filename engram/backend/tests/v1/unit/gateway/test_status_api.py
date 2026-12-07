@@ -143,6 +143,32 @@ def test_status_endpoint_shape():
     assert body["skills"] == [{"skill_id": "s1", "name": "find-skills"}]
     assert body["mcp"] == [{"name": "local", "tool_count": 2}]
     assert body["sandbox"]["timeout"] == 60
+    assert body["sandbox"]["enabled"] is True
     # 红线：不含密钥明文
     lowered = resp.text.lower()
     assert "api_key" not in lowered and "secret" not in lowered and "sk-" not in lowered
+
+
+def test_status_resolves_routed_model_and_provider(monkeypatch):
+    monkeypatch.delenv("ENGRAM_PROVIDER", raising=False)
+    rt = SimpleNamespace(
+        researcher_model_name="routed:custom,deepseek",
+        capability_registry=SimpleNamespace(
+            get_model=lambda role: SimpleNamespace(
+                models=[SimpleNamespace(bound=SimpleNamespace(model="real-custom-model"))],
+                _active=0,
+            )
+        ),
+        config=SimpleNamespace(
+            runtime=SimpleNamespace(logs_root=".", expert_mode=False),
+            sandbox=SimpleNamespace(use="", timeout=60),
+        ),
+    )
+    client, _ = _client(rt)
+    with client as c:
+        resp = c.get("/status")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["provider"] == "custom"
+    assert body["model"] == "real-custom-model"
+    assert body["sandbox"]["enabled"] is False

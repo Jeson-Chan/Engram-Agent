@@ -1,12 +1,13 @@
 """/skill info [name] 命令单测（Phase 4 Gateway-First）— 经由 Gateway /skills/info 聚合健康/演化/评估。"""
 from __future__ import annotations
 
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
+from rich.console import Console
 
 from engram.backend.agents.skill import SkillManager
 from engram.backend.agents.skill.config import SkillConfig
@@ -37,8 +38,12 @@ class _Ctx:
     def __init__(self, arg: str, gateway):
         self.arg = arg
         self.gateway = gateway
-        self.console = MagicMock()
+        self._buf = StringIO()
+        self.console = Console(file=self._buf, force_terminal=False, width=120)
         self.state: dict = {}
+
+    def output(self) -> str:
+        return self._buf.getvalue()
 
 
 def _gateway_for_mgr(mgr: SkillManager | None, monkeypatch: pytest.MonkeyPatch):
@@ -86,10 +91,10 @@ def test_info_specific_skill_aggregates_health_evolution_and_judgments(
         gw = GatewayClient("http://testserver", token="tok", client=tc)
         ctx = _Ctx("info test-skill", gw)
         _cmd_skill(ctx)
-    output = " ".join(str(c) for c in ctx.console.print.call_args_list)
+    output = ctx.output()
     assert "test-skill" in output
-    assert "Recent evolutions" in output
-    assert "Recent evals" in output
+    assert "最近演进记录" in output
+    assert "最近评估记录" in output
     assert "t1" in output
 
 
@@ -101,8 +106,9 @@ def test_info_all_skills(mgr: SkillManager, monkeypatch: pytest.MonkeyPatch) -> 
         gw = GatewayClient("http://testserver", token="tok", client=tc)
         ctx = _Ctx("info", gw)
         _cmd_skill(ctx)
-    output = " ".join(str(c) for c in ctx.console.print.call_args_list)
+    output = ctx.output()
     assert "test-skill" in output
+    assert "Skill 健康概览" in output
 
 
 def test_info_skill_not_found(mgr: SkillManager, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -113,7 +119,7 @@ def test_info_skill_not_found(mgr: SkillManager, monkeypatch: pytest.MonkeyPatch
         gw = GatewayClient("http://testserver", token="tok", client=tc)
         ctx = _Ctx("info nonexistent", gw)
         _cmd_skill(ctx)
-    output = " ".join(str(c) for c in ctx.console.print.call_args_list)
+    output = ctx.output()
     assert "not found" in output.lower()
 
 
@@ -125,5 +131,5 @@ def test_info_no_skill_manager(monkeypatch: pytest.MonkeyPatch) -> None:
         gw = GatewayClient("http://testserver", token="tok", client=tc)
         ctx = _Ctx("info", gw)
         _cmd_skill(ctx)
-    output = " ".join(str(c) for c in ctx.console.print.call_args_list)
+    output = ctx.output()
     assert "not enabled" in output.lower()

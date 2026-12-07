@@ -110,6 +110,7 @@ class AppRuntime:
     artifact_server: Any = None
     skill_manager: Any = None
     multiagent_setup: MultiAgentSetup | None = None
+    memory_worker: Any = None
     startup_warnings: list[str] = field(default_factory=list)
 
     def run_question(
@@ -201,6 +202,7 @@ class AppRuntime:
             artifact_server=self.artifact_server,
             skill_manager=self.skill_manager,
             multiagent_setup=self.multiagent_setup,
+            memory_worker=self.memory_worker or get_memory_worker(),
             startup_warnings=list(self.startup_warnings),
         )
 
@@ -299,6 +301,7 @@ class AppRuntime:
             artifact_server=self.artifact_server,
             skill_manager=self.skill_manager,
             multiagent_setup=self.multiagent_setup,
+            memory_worker=self.memory_worker or get_memory_worker(),
             startup_warnings=list(self.startup_warnings),
         )
 
@@ -363,6 +366,7 @@ class AppRuntime:
             artifact_server=self.artifact_server,
             skill_manager=self.skill_manager,
             multiagent_setup=self.multiagent_setup,
+            memory_worker=self.memory_worker or get_memory_worker(),
             startup_warnings=list(self.startup_warnings),
         )
 
@@ -738,6 +742,13 @@ def bootstrap_runtime(
             thread_journal.append("memory.degraded", {"warnings": provider_warnings})
     memory_worker = None
     if memory_provider is not None:
+        from engram.backend.agents.agent_tools.builtin.save_memory import (
+            make_save_memory_tool,
+        )
+
+        save_memory_tool = make_save_memory_tool(memory_provider)
+        tools["save_memory"] = save_memory_tool
+        all_tools["save_memory"] = save_memory_tool
         memory_worker = start_memory_worker(memory_provider.manager(), researcher_model)
         import atexit
         atexit.register(shutdown_memory_worker)
@@ -786,5 +797,6 @@ def bootstrap_runtime(
         artifact_server=artifact_server,
         skill_manager=skill_manager,
         multiagent_setup=ma_setup,
+        memory_worker=memory_worker,
         startup_warnings=startup_warnings,
     )

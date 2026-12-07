@@ -66,7 +66,11 @@ class InMemorySessionStore:
 
     def load_all(self) -> list[SessionRecord]:
         with self._lock:
-            return list(self._records.values())
+            return sorted(
+                self._records.values(),
+                key=lambda r: r.created_at or "",
+                reverse=True,
+            )
 
 
 class SqliteSessionStore:
@@ -126,7 +130,7 @@ class SqliteSessionStore:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT session_id, thread_id, user_id, created_at, status,"
-                " metadata FROM sessions ORDER BY created_at"
+                " metadata FROM sessions ORDER BY created_at DESC"
             ).fetchall()
         out: list[SessionRecord] = []
         for session_id, thread_id, user_id, created_at, status, metadata_json in rows:
@@ -206,7 +210,7 @@ class PGSessionStore:
                 """
                 SELECT session_id, thread_id, user_id, created_at, status, metadata
                 FROM sessions
-                ORDER BY created_at
+                ORDER BY created_at DESC
                 """
             ).fetchall()
         out: list[SessionRecord] = []

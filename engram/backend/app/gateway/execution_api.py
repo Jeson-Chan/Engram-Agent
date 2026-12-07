@@ -109,6 +109,7 @@ def _build_graph_config(
     *,
     expert_mode: bool | None,
     model: str | None,
+    user_id: str | None = None,
     knobs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from engram.backend.app.gateway.stream_knobs import apply_stream_knobs
@@ -131,8 +132,11 @@ def _build_graph_config(
         "timezone": str(getattr(rc, "timezone", "Asia/Shanghai")),
         "model": model or getattr(runtime, "researcher_model_name", None),
     }
+    if user_id:
+        configurable["user_id"] = user_id
     knob_loop = apply_stream_knobs(configurable, knobs or {})
     effective_steps = knob_loop if knob_loop else default_loop_steps
+    configurable["max_loop_steps"] = effective_steps
     return {
         "configurable": configurable,
         "recursion_limit": effective_steps * multiplier,
@@ -299,7 +303,8 @@ def mount_execution_routes(app: FastAPI) -> None:
 
         # 按单次请求隔离执行视图，绝不修改 app.state.runtime
         try:
-            req_runtime = _build_request_runtime(
+            req_runtime = await asyncio.to_thread(
+                _build_request_runtime,
                 runtime,
                 expert_mode=effective_expert,
                 provider=payload.provider,
@@ -309,14 +314,15 @@ def mount_execution_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=400, detail=f"invalid request parameters: {exc}") from exc
 
         run_manager = runtime.run_manager
-        run_context = run_manager.create_run(
+        run_context = await asyncio.to_thread(
+            run_manager.create_run,
             thread_id=session.thread_id,
             user_id=session.user_id,
             run_id=payload.run_id,
             session_id=session_id,
             model_name=payload.model or getattr(req_runtime, "researcher_model_name", None),
         )
-        run_manager.mark_running(run_context.run_id)
+        await asyncio.to_thread(run_manager.mark_running, run_context.run_id)
 
         active = exec_registry.register(
             run_id=run_context.run_id,
@@ -324,6 +330,11 @@ def mount_execution_routes(app: FastAPI) -> None:
             thread_id=session.thread_id,
             idempotency_key=payload.idempotency_key,
             events_path=str(run_context.events_path),
+        )
+        rc = getattr(getattr(run_context, "config", None), "runtime", None)
+        default_loop_steps = int(getattr(rc, "max_loop_steps", 20) or 20)
+        effective_steps = (
+            int(payload.max_loop_steps) if payload.max_loop_steps else default_loop_steps
         )
         active.buffer.append(
             "run_started",
@@ -334,6 +345,7 @@ def mount_execution_routes(app: FastAPI) -> None:
                 "expert_mode": effective_expert,
                 "provider": payload.provider,
                 "model": payload.model,
+                "max_loop_steps": effective_steps,
             },
         )
 
@@ -346,6 +358,7 @@ def mount_execution_routes(app: FastAPI) -> None:
                     run_context,
                     expert_mode=effective_expert,
                     model=payload.model,
+                    user_id=session.user_id,
                     knobs=payload.runtime_knobs(),
                 )
                 stream_client = EngramStreamClient(graph=graph, config=graph_cfg)
@@ -589,6 +602,11 @@ def mount_execution_routes(app: FastAPI) -> None:
             "thread_id": session.thread_id,
             "final_report": artifact.final_report,
             "artifact_path": artifact.artifact_path,
+            "title": artifact.title,
+            "summary_bullets": artifact.summary_bullets,
+            "sections": artifact.sections,
+            "char_count": artifact.char_count,
+            "source_count": artifact.source_count,
         }
 
     @app.get("/runs/{run_id}/stream")

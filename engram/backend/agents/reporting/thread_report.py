@@ -10,9 +10,14 @@ CLI/API/IM 均可调用 generate_report_from_thread，各自负责 presentation�
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
+
+from engram.backend.agents.reporting.markdown_reporter import (
+    extract_report_summary,
+    synthesize_report_with_llm,
+)
 
 
 @dataclass
@@ -21,6 +26,11 @@ class ReportArtifact:
 
     final_report: str
     artifact_path: str | None
+    title: str = ""
+    summary_bullets: list[str] = field(default_factory=list)
+    sections: list[str] = field(default_factory=list)
+    char_count: int = 0
+    source_count: int = 0
 
 
 class _ReportRuntime(Protocol):
@@ -33,6 +43,30 @@ class _ReportRuntime(Protocol):
     config: Any  # 含 .reporting.save_artifact
 
 
+def _resolve_report_llm(registry: Any) -> Any | None:
+    if registry is None or not hasattr(registry, "get_model"):
+        return None
+    for role in ("reporter", "researcher"):
+        try:
+            llm = registry.get_model(role)
+            if llm is not None and callable(getattr(llm, "invoke", None)):
+                return llm
+        except Exception:
+            continue
+    return None
+
+
+def _build_report_text(runtime: _ReportRuntime, state: dict[str, Any]) -> str:
+    if not state.get("final_report") and (state.get("observations") or state.get("messages")):
+        llm = _resolve_report_llm(getattr(runtime, "capability_registry", None))
+        if llm is not None:
+            synthesized = synthesize_report_with_llm(llm, state)
+            if synthesized:
+                return synthesized
+    reporter = runtime.capability_registry.get_reporter()
+    return reporter.generate_report(state, run_context=None).final_report
+
+
 def generate_report_from_thread(
     runtime: _ReportRuntime,
     topic: str | None = None,
@@ -41,7 +75,7 @@ def generate_report_from_thread(
 
     1. graph.get_state({"configurable":{"thread_id":runtime.thread_id}}) 取 checkpointer 累积 state
     2. topic 非空 → 覆盖 state["research_question"]
-    3. reporter.generate_report(state) 合成（三级 fallback：final_report → observations/sources → last AIMessage）
+    3. 有 observations/messages 且无 final_report 时尝试 LLM 合成；失败回退 reporter.generate_report
     4. save_artifact → artifact_store.save_artifact(...)
     """
     config = {"configurable": {"thread_id": runtime.thread_id}}
@@ -52,20 +86,33 @@ def generate_report_from_thread(
     if topic:
         state["research_question"] = topic
 
-    reporter = runtime.capability_registry.get_reporter()
-    result = reporter.generate_report(state, run_context=None)
+    final_report = _build_report_text(runtime, state)
+    raw_sources = state.get("sources") or []
+    summary = extract_report_summary(
+        final_report,
+        topic=topic,
+        source_count=len(raw_sources) if raw_sources else None,
+    )
 
     artifact_path: str | None = None
     if runtime.config.reporting.save_artifact:
         artifact = runtime.capability_registry.get_artifact_store().save_artifact(
-            content=result.final_report,
+            content=final_report,
             output_dir=runtime.thread_dir,
-            title=topic or "Report",
+            title=topic or summary["title"] or "Report",
             filename="report.md",
             metadata={"mode": "default", "topic": topic or ""},
         )
         artifact_path = artifact.path
-    return ReportArtifact(final_report=result.final_report, artifact_path=artifact_path)
+    return ReportArtifact(
+        final_report=final_report,
+        artifact_path=artifact_path,
+        title=summary["title"],
+        summary_bullets=summary["summary_bullets"],
+        sections=summary["sections"],
+        char_count=summary["char_count"],
+        source_count=summary["source_count"],
+    )
 
 
 async def agenerate_report_from_thread(
@@ -92,8 +139,13 @@ async def agenerate_report_from_thread(
     if topic:
         state["research_question"] = topic
 
-    reporter = runtime.capability_registry.get_reporter()
-    result = await asyncio.to_thread(reporter.generate_report, state, None)
+    final_report = await asyncio.to_thread(_build_report_text, runtime, state)
+    raw_sources = state.get("sources") or []
+    summary = extract_report_summary(
+        final_report,
+        topic=topic,
+        source_count=len(raw_sources) if raw_sources else None,
+    )
 
     artifact_path: str | None = None
     save_artifact = bool(
@@ -102,11 +154,19 @@ async def agenerate_report_from_thread(
     if save_artifact:
         artifact = await asyncio.to_thread(
             runtime.capability_registry.get_artifact_store().save_artifact,
-            content=result.final_report,
+            content=final_report,
             output_dir=resolved_dir,
-            title=topic or "Report",
+            title=topic or summary["title"] or "Report",
             filename="report.md",
             metadata={"mode": "default", "topic": topic or ""},
         )
         artifact_path = artifact.path
-    return ReportArtifact(final_report=result.final_report, artifact_path=artifact_path)
+    return ReportArtifact(
+        final_report=final_report,
+        artifact_path=artifact_path,
+        title=summary["title"],
+        summary_bullets=summary["summary_bullets"],
+        sections=summary["sections"],
+        char_count=summary["char_count"],
+        source_count=summary["source_count"],
+    )

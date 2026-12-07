@@ -96,11 +96,12 @@ class SessionRegistry:
             return self._sessions.get(session_id)
 
     def list(self, user_id: str | None = None) -> list[SessionRecord]:
-        """按创建序返回会话；user_id 给定时过滤（多用户隔离的最小形态）。"""
+        """按创建时间倒序返回会话（最新在前）；user_id 给定时过滤（多用户隔离的最小形态）。"""
         with self._lock:
             records = list(self._sessions.values())
         if user_id:
             records = [r for r in records if r.user_id == user_id]
+        records.sort(key=lambda r: r.created_at or "", reverse=True)
         return records
 
     def rename(self, session_id: str, title: str) -> "SessionRecord | None":

@@ -143,3 +143,21 @@ def test_registry_find_by_thread() -> None:
     record = registry.create(user_id="u", thread_id="thread-x")
     assert registry.find_by_thread("thread-x") is record
     assert registry.find_by_thread("thread-y") is None
+
+
+def test_list_sessions_ordered_newest_first() -> None:
+    from engram.backend.app.gateway.registry import SessionRecord
+
+    with _client_with_counting_factory([]) as client:
+        reg = client.app.state.session_registry
+        reg._sessions["s1"] = SessionRecord(
+            "s1", "t1", "alice", "2026-11-16T09:00:00+08:00", {}
+        )
+        reg._sessions["s2"] = SessionRecord(
+            "s2", "t2", "alice", "2026-11-16T11:00:00+08:00", {}
+        )
+        reg._sessions["s3"] = SessionRecord(
+            "s3", "t3", "alice", "2026-11-16T10:00:00+08:00", {}
+        )
+        listed = client.get("/sessions", params={"user_id": "alice"}).json()
+    assert [item["session_id"] for item in listed] == ["s2", "s3", "s1"]

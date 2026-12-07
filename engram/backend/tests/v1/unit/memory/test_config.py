@@ -72,7 +72,7 @@ class TestMemoryConfigDecayForgetPhase2:
     def test_phase2_defaults(self) -> None:
         phase2 = MemoryConfig().phase2
         assert phase2["enabled"] is False
-        assert phase2["trigger_every_n_turns"] == 10
+        assert phase2["trigger_every_n_turns"] == 3
         assert phase2["trigger_on_session_end"] is True
 
     def test_decay_default_is_independent_per_instance(self) -> None:

@@ -211,6 +211,7 @@ class TestRuntimeStatus:
         assert view.skills[0]["skill_id"] == "s1"
         assert view.mcp[0]["name"] == "local"
         assert view.sandbox["timeout"] == 60
+        assert view.sandbox["enabled"] is True
         dump = view.model_dump_json()
         assert "key" not in dump.lower()
         assert "secret" not in dump.lower()
@@ -231,6 +232,32 @@ class TestRuntimeStatus:
         view = runtime_status_from_runtime(runtime)
         assert view.skills == []
         assert view.mcp == []
+
+    def test_routed_model_resolves_real_provider_and_model(self, monkeypatch):
+        monkeypatch.delenv("ENGRAM_PROVIDER", raising=False)
+        wrapped_model = SimpleNamespace(
+            runnable=SimpleNamespace(bound=SimpleNamespace(model_name="gpt-4.1-mini"))
+        )
+        rt = SimpleNamespace(
+            researcher_model_name="routed:custom,deepseek",
+            capability_registry=SimpleNamespace(get_model=lambda role: wrapped_model),
+            config=SimpleNamespace(sandbox=SimpleNamespace(use="", timeout=30)),
+        )
+        view = runtime_status_from_runtime(rt)
+        assert view.provider == "custom"
+        assert view.model == "gpt-4.1-mini"
+        assert view.sandbox["enabled"] is False
+
+    def test_routed_model_falls_back_to_available_providers(self, monkeypatch):
+        monkeypatch.delenv("ENGRAM_PROVIDER", raising=False)
+        monkeypatch.setattr(
+            "engram.backend.agents.config.provider_config.discover_available_providers",
+            lambda: [SimpleNamespace(provider="custom", model="my-custom-model", default=False)],
+        )
+        rt = SimpleNamespace(researcher_model_name="routed:custom")
+        view = runtime_status_from_runtime(rt)
+        assert view.provider == "custom"
+        assert view.model == "my-custom-model"
 
 
 @pytest.mark.parametrize("cls", [SessionSummary, MessageView, MemoryTraceView, RunEventView, RuntimeStatus])

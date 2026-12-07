@@ -9,10 +9,14 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from langchain.agents.middleware.types import AgentMiddleware
+from langchain_core.messages import HumanMessage
 from langgraph.runtime import Runtime
+
+from engram.backend.agents.middlewares.run_journal_middleware import _get_runtime_value
 
 
 # 关键词 → 候选 skill name 映射（与 find-skills SKILL.md 的 keyword 表一致）
@@ -46,12 +50,22 @@ class SkillActivationMiddleware(AgentMiddleware):
     lead agent 看到建议后自己决定是否调 skill_search / 读 SKILL.md。
     """
 
+    def __init__(self, *, expert_mode: bool = True) -> None:
+        self._expert_mode = expert_mode
+
     def before_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
+        runtime_expert = _get_runtime_value(runtime, "expert_mode", None)
+        effective_expert = runtime_expert if isinstance(runtime_expert, bool) else self._expert_mode
+        if not effective_expert:
+            return None
+
         messages = state.get("messages") or []
         if not messages:
             return None
 
         last_msg = messages[-1]
+        if not isinstance(last_msg, HumanMessage) or getattr(last_msg, "name", None):
+            return None
         content = getattr(last_msg, "content", "")
         if not isinstance(content, str):
             return None
@@ -70,7 +84,8 @@ class SkillActivationMiddleware(AgentMiddleware):
         suggestions: list[dict] = []
         seen_skills: set[str] = set()
         for keyword, skill_names in _KEYWORD_MAP.items():
-            if keyword in text:
+            pattern = rf"(?<![a-z0-9_]){re.escape(keyword)}(?![a-z0-9_])"
+            if re.search(pattern, text):
                 for skill_name in skill_names:
                     if skill_name not in seen_skills:
                         seen_skills.add(skill_name)

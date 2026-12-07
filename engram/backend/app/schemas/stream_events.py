@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 
 class _StreamEventBase(TypedDict):
@@ -22,6 +22,8 @@ class StreamEvent(_StreamEventBase, total=False):
 
     budget: dict | None
     skills: list | None
+    round: NotRequired[int | None]
+    max_rounds: NotRequired[int | None]
 
 
 def _strip_skills_leak(text: str) -> str:

@@ -142,6 +142,10 @@ class EngramStreamClient:
                     )
                     if chunk.get("skills") is not None:
                         ev["skills"] = chunk.get("skills", [])
+                    if chunk.get("round") is not None:
+                        ev["round"] = chunk.get("round")
+                    if chunk.get("max_rounds") is not None:
+                        ev["max_rounds"] = chunk.get("max_rounds")
                     yield ev
                 continue
 

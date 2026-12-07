@@ -93,6 +93,13 @@ class TestSqliteSessionStore:
         loaded = store.load_all()
         assert loaded[0].metadata == {}  # 坏 JSON → 空 dict，不抛
 
+    def test_load_all_orders_newest_first(self, tmp_path):
+        store = SqliteSessionStore(tmp_path / "gateway.db")
+        store.save(_make_record(session_id="s-old", created_at="2026-11-16T09:00:00+08:00"))
+        store.save(_make_record(session_id="s-new", created_at="2026-11-16T11:00:00+08:00"))
+        store.save(_make_record(session_id="s-mid", created_at="2026-11-16T10:00:00+08:00"))
+        assert [r.session_id for r in store.load_all()] == ["s-new", "s-mid", "s-old"]
+
 
 class TestRegistryPersistence:
     def test_registry_reload_sees_prior_sessions(self, tmp_path):
@@ -122,6 +129,14 @@ class TestRegistryPersistence:
         assert registry.get(record.session_id) is record
         assert registry.delete(record.session_id) is True
 
+    def test_registry_list_orders_newest_first(self):
+        store = InMemorySessionStore()
+        store.save(_make_record(session_id="s-old", created_at="2026-11-16T09:00:00+08:00"))
+        store.save(_make_record(session_id="s-new", created_at="2026-11-16T11:00:00+08:00"))
+        store.save(_make_record(session_id="s-mid", created_at="2026-11-16T10:00:00+08:00"))
+        registry = SessionRegistry(store=store)
+        assert [r.session_id for r in registry.list()] == ["s-new", "s-mid", "s-old"]
+
 
 class TestBuildDefaultStore:
     def test_env_path_override(self, tmp_path, monkeypatch):
@@ -143,6 +158,13 @@ class TestInMemoryStore:
         assert [r.session_id for r in store.load_all()] == ["sess-1"]
         store.delete("sess-1")
         assert store.load_all() == []
+
+    def test_load_all_orders_newest_first(self):
+        store = InMemorySessionStore()
+        store.save(_make_record(session_id="s-old", created_at="2026-11-16T09:00:00+08:00"))
+        store.save(_make_record(session_id="s-new", created_at="2026-11-16T11:00:00+08:00"))
+        store.save(_make_record(session_id="s-mid", created_at="2026-11-16T10:00:00+08:00"))
+        assert [r.session_id for r in store.load_all()] == ["s-new", "s-mid", "s-old"]
 
 
 class TestGatewayRestart:

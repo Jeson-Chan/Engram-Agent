@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
@@ -30,6 +32,8 @@ from engram.backend.app.gateway.views import (
 )
 
 logger = logging.getLogger(__name__)
+
+_CAPABILITIES_CACHE_TTL = 20.0
 
 
 def _logs_root(app) -> Path | None:
@@ -104,6 +108,8 @@ def _events_path(app, run_id: str) -> Path | None:
 
 def mount_status_routes(app: FastAPI) -> None:
     """Run 事件 + 状态端点挂载（main.create_app 内调用）。"""
+    app.state.capabilities_cache_lock = threading.Lock()
+    app.state.capabilities_cache = None
 
     @app.get("/sessions/{session_id}/runs")
     def list_runs(session_id: str) -> list[dict]:
@@ -209,23 +215,37 @@ def mount_status_routes(app: FastAPI) -> None:
         return runtime_status_from_runtime(runtime)
 
     @app.get("/capabilities")
-    def read_capabilities() -> dict:
+    def read_capabilities(refresh: bool = Query(default=False)) -> dict:
         """能力三态矩阵 + 连通性（engram doctor 同源，只读、无密钥）。
 
         与 CLI doctor / TUI Ctrl+U 消费同一份 DoctorReport——Web 只做展示。
-        探测含网络检查（秒级），同步端点跑线程池可接受；前端按需拉取。
+        带短 TTL 缓存（_CAPABILITIES_CACHE_TTL=20s），传 ?refresh=true 可强制刷新。
         """
-        from engram.backend.app.cli.doctor import build_report
+        lock = getattr(app.state, "capabilities_cache_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            app.state.capabilities_cache_lock = lock
 
-        project_root = Path(__file__).resolve().parents[4]
-        try:
-            report = build_report(project_root)
-        except Exception as exc:  # noqa: BLE001 - 端点绝不 500 裸栈
-            logger.exception("capabilities report failed")
-            raise HTTPException(status_code=503, detail=f"probe failed: {exc}") from exc
-        payload = report.to_dict()
-        payload["has_broken"] = report.has_broken
-        return payload
+        with lock:
+            if not refresh:
+                cached = getattr(app.state, "capabilities_cache", None)
+                if cached is not None:
+                    cached_at, cached_payload = cached
+                    if (time.monotonic() - cached_at) < _CAPABILITIES_CACHE_TTL:
+                        return dict(cached_payload)
+
+            from engram.backend.app.cli.doctor import build_report
+
+            project_root = Path(__file__).resolve().parents[4]
+            try:
+                report = build_report(project_root)
+            except Exception as exc:  # noqa: BLE001 - 端点绝不 500 裸栈
+                logger.exception("capabilities report failed")
+                raise HTTPException(status_code=503, detail=f"probe failed: {exc}") from exc
+            payload = report.to_dict()
+            payload["has_broken"] = report.has_broken
+            app.state.capabilities_cache = (time.monotonic(), dict(payload))
+            return payload
 
 
 class _AsRunEvent:

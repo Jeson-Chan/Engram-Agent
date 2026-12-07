@@ -203,6 +203,31 @@ def run_event_view_from(event: _RunEventLike) -> RunEventView:
     )
 
 
+def _extract_model_identifier(model_obj: Any) -> str | None:
+    """从 BaseChatModel / FallbackChatModel / RunnableBinding 提取真实模型名。"""
+    inner = model_obj
+    for _ in range(8):
+        if inner is None:
+            return None
+        if getattr(inner, "runnable", None) is not None:
+            inner = inner.runnable
+        elif getattr(inner, "bound", None) is not None:
+            inner = inner.bound
+        elif isinstance(getattr(inner, "models", None), (list, tuple)) and inner.models:
+            active_idx = getattr(inner, "_active", 0)
+            if not isinstance(active_idx, int) or not (0 <= active_idx < len(inner.models)):
+                active_idx = 0
+            inner = inner.models[active_idx]
+        else:
+            break
+    candidate = getattr(inner, "model_name", None) or getattr(inner, "model", None)
+    if isinstance(candidate, str):
+        cleaned = candidate.strip()
+        if cleaned and not cleaned.startswith("routed:"):
+            return cleaned
+    return None
+
+
 def runtime_status_from_runtime(runtime: Any) -> RuntimeStatus:
     """AppRuntime → RuntimeStatus（防御式读取；能力未装配时给空态）。
 
@@ -237,9 +262,11 @@ def runtime_status_from_runtime(runtime: Any) -> RuntimeStatus:
     sandbox: dict[str, Any] = {}
     sandbox_cfg = getattr(config, "sandbox", None) if config is not None else None
     if sandbox_cfg is not None:
+        use_val = getattr(sandbox_cfg, "use", None)
         sandbox = {
-            "use": getattr(sandbox_cfg, "use", None),
+            "use": use_val,
             "timeout": getattr(sandbox_cfg, "timeout", None),
+            "enabled": bool(use_val),
         }
 
     from engram.backend.app.cli.probes import probe_deployment
@@ -346,9 +373,55 @@ def runtime_status_from_runtime(runtime: Any) -> RuntimeStatus:
         except Exception as exc:
             logger.debug("reasoning_effort_supported probe skipped: %s", type(exc).__name__)
 
+    raw_model = getattr(runtime, "researcher_model_name", None)
+    provider: str | None = (os.environ.get("ENGRAM_PROVIDER") or "").strip() or None
+    if isinstance(raw_model, str) and raw_model.startswith("routed:"):
+        chain_first = raw_model.removeprefix("routed:").split(",")[0].strip()
+        if provider is None and chain_first:
+            provider = chain_first
+
+    researcher_model: Any = None
+    extracted_model: str | None = None
+    if reg is not None and hasattr(reg, "get_model"):
+        try:
+            researcher_model = reg.get_model("researcher")
+            extracted_model = _extract_model_identifier(researcher_model)
+        except Exception as exc:
+            logger.debug("extract_model_identifier skipped: %s", type(exc).__name__)
+
+    matched_entry: dict[str, Any] | None = None
+    if provider is not None:
+        for entry in models:
+            if entry.get("provider") == provider:
+                matched_entry = entry
+                break
+    if provider is None and models:
+        for entry in models:
+            if entry.get("is_default"):
+                matched_entry = entry
+                provider = entry.get("provider") or None
+                break
+        if matched_entry is None and len(models) == 1:
+            matched_entry = models[0]
+            provider = models[0].get("provider") or None
+
+    if extracted_model:
+        resolved_model: str | None = extracted_model
+    elif (
+        isinstance(raw_model, str)
+        and raw_model.strip()
+        and not raw_model.startswith("routed:")
+        and raw_model != provider
+    ):
+        resolved_model = raw_model
+    elif matched_entry is not None and (raw_model is not None or reg is not None):
+        resolved_model = matched_entry.get("model") or raw_model
+    else:
+        resolved_model = raw_model
+
     return RuntimeStatus(
-        model=getattr(runtime, "researcher_model_name", None),
-        provider=os.environ.get("ENGRAM_PROVIDER") or None,
+        model=resolved_model,
+        provider=provider,
         mode=mode,
         deployment="docker" if deployment_probe.available else "venv",
         skills=skills,

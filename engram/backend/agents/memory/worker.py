@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from dataclasses import dataclass
 from queue import Empty, Queue
@@ -180,6 +181,52 @@ class MemoryWorker:
         finally:
             set_turn_id(None)
 
+    def consolidate_now(self, task: MemoryTask, *, force: bool = True) -> dict[str, Any]:
+        """Synchronously extract (when messages provided) and consolidate memories."""
+        set_turn_id(f"worker:{task.thread_id}:{task.turn_count}")
+        try:
+            encoded_ids = self._extract_and_encode(task) if task.messages else []
+            consolidated = self._maybe_consolidate(task, force=force)
+            return {
+                "encoded_ids": encoded_ids,
+                "encoded_count": len(encoded_ids),
+                "consolidated": consolidated,
+            }
+        finally:
+            set_turn_id(None)
+
+    @staticmethod
+    def _extract_json_payload(text: str) -> str:
+        """Strip markdown code fences and extract the first JSON array or object."""
+        cleaned = (text or "").strip()
+        fence_match = re.search(
+            r"```(?:json)?\s*\n?(.*?)\n?```",
+            cleaned,
+            flags=re.DOTALL | re.IGNORECASE,
+        )
+        if fence_match:
+            cleaned = fence_match.group(1).strip()
+
+        arr_idx = cleaned.find("[")
+        obj_idx = cleaned.find("{")
+        candidates = [idx for idx in (arr_idx, obj_idx) if idx != -1]
+        if not candidates:
+            return cleaned
+
+        start = min(candidates)
+        decoder = json.JSONDecoder()
+        try:
+            _, end_offset = decoder.raw_decode(cleaned[start:])
+            return cleaned[start : start + end_offset]
+        except json.JSONDecodeError:
+            open_ch = cleaned[start]
+            close_ch = "]" if open_ch == "[" else "}"
+            if cleaned.startswith(open_ch):
+                end = cleaned.rfind(close_ch)
+                if end > start:
+                    return cleaned[start : end + 1]
+            return cleaned
+
     def _extract_and_encode(self, task: MemoryTask) -> list[str]:
         """LLM 抽取 episodic + manager.encode。返 encoded trace id 列表。"""
         conversation = self._format_messages(task.messages)
@@ -187,7 +234,7 @@ class MemoryWorker:
         try:
             response = self._llm.invoke(prompt)
             content = response.content if hasattr(response, "content") else str(response)
-            items = json.loads(content)
+            items = json.loads(self._extract_json_payload(content))
         except (json.JSONDecodeError, Exception) as exc:  # noqa: BLE001
             logger.warning(f"worker: LLM extract failed (not JSON): {exc}")
             return []
@@ -218,14 +265,15 @@ class MemoryWorker:
                 logger.warning(f"worker: encode failed for item {item}: {exc}")
         return ids
 
-    def _maybe_consolidate(self, task: MemoryTask) -> None:
+    def _maybe_consolidate(self, task: MemoryTask, *, force: bool = False) -> int:
         """检查 consolidate 条件 + LLM 生成 merged + manager.consolidate。
 
         查 store 中非 forgotten episodic trace 总量,
         总量 ≥ threshold 时取最旧 max=10 条做 consolidate。
+        force=True 时只要求 >= 2 条即可合并。
         """
         config = get_memory_config()
-        threshold = int(config.phase2.get("trigger_every_n_turns", 10))
+        threshold = int(config.phase2.get("trigger_every_n_turns", 3))
 
         # 查 store 中所有非 forgotten episodic trace(不是单轮候选数)
         # E2E 缺陷 C：按用户过滤候选——不同用户的记忆不互相合并；
@@ -239,23 +287,39 @@ class MemoryWorker:
                 t for t in all_episodic
                 if (t.metadata.get("user_id") or "default-user") == task.user_id
             ]
-        if len(all_episodic) < threshold:
-            return
+        if not force and len(all_episodic) < threshold:
+            return 0
 
         # 取最旧的 max=10 条(按 created_at 升序,旧记忆优先合并)
         all_episodic.sort(key=lambda t: t.created_at)
         to_consolidate = all_episodic[:_MAX_CONSOLIDATE]
         if len(to_consolidate) < 2:
-            return
+            return 0
 
         memories_text = "\n".join(f"- {t.content}" for t in to_consolidate)
         prompt = _CONSOLIDATE_PROMPT.format(n=len(to_consolidate), memories=memories_text)
         try:
             response = self._llm.invoke(prompt)
-            merged = response.content if hasattr(response, "content") else str(response)
+            raw_merged = response.content if hasattr(response, "content") else str(response)
+            payload = self._extract_json_payload(raw_merged)
+            merged = raw_merged.strip()
+            if payload.startswith("{"):
+                try:
+                    parsed = json.loads(payload)
+                    if isinstance(parsed, dict):
+                        for key in ("content", "merged", "summary", "text"):
+                            if parsed.get(key):
+                                merged = str(parsed[key]).strip()
+                                break
+                except json.JSONDecodeError:
+                    pass
+            elif payload != raw_merged.strip() and not (
+                raw_merged.strip().startswith("{") or raw_merged.strip().startswith("[")
+            ):
+                merged = payload.strip()
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"worker: LLM consolidate failed: {exc}")
-            return
+            return 0
 
         try:
             self._manager.consolidate(
@@ -265,8 +329,10 @@ class MemoryWorker:
                 f"worker: consolidated {len(to_consolidate)} episodic traces "
                 f"into 1 semantic (thread={task.thread_id} turn={task.turn_count})"
             )
+            return len(to_consolidate)
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"worker: consolidate failed: {exc}")
+            return 0
 
     @staticmethod
     def _format_messages(messages: list[BaseMessage]) -> str:

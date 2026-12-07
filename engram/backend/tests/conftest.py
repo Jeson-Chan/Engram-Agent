@@ -57,6 +57,7 @@ _DOTENV_RUNTIME_KEYS = (
     "ENGRAM_GATEWAY_AUTH_TOKEN",
     "ENGRAM_MULTIAGENT_L2_ENABLED",
     "ENGRAM_MULTIAGENT_L3_ENABLED",
+    "ENGRAM_LOCALE",
 )
 
 
@@ -65,5 +66,6 @@ def _hermetic_runtime_env(monkeypatch, tmp_path):
     """每测试：剥离 .env 注入的运行时键 + 独立 SQLite 会话库。"""
     for key in _DOTENV_RUNTIME_KEYS:
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr("engram.backend.app.i18n._current_locale", None)
     monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(tmp_path / "gateway.db"))
     yield

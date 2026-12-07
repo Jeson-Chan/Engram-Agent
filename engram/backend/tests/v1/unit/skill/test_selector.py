@@ -53,7 +53,8 @@ def test_quality_filter_excludes_low_rate_mature_skill():
         _rec("a", "skill-a", selections=10, completions=1),   # eff 0.1 < 0.3, sel>=5 → 淘汰
         _rec("b", "skill-b", selections=10, completions=8),   # eff 0.8 → 保留
     ])
-    sel = SkillSelector(store, llm=None, max_skills=3, quality_threshold=0.3, min_selections=5)
+    llm = FakeLLM('{"skills": ["a", "b"]}')
+    sel = SkillSelector(store, llm=llm, max_skills=3, quality_threshold=0.3, min_selections=5)
     result = sel.select_for_task("task")
     ids = {r.skill_id for r in result}
     assert "b" in ids
@@ -63,17 +64,18 @@ def test_quality_filter_excludes_low_rate_mature_skill():
 def test_new_skill_not_filtered():
     # selections < min → 不淘汰（给数据积累）
     store = FakeStore([_rec("a", "skill-a", selections=2, completions=0)])  # eff 0.0 but sel<5
-    sel = SkillSelector(store, llm=None, max_skills=3, quality_threshold=0.3, min_selections=5)
+    llm = FakeLLM('{"skills": ["a"]}')
+    sel = SkillSelector(store, llm=llm, max_skills=3, quality_threshold=0.3, min_selections=5)
     result = sel.select_for_task("task")
     assert any(r.skill_id == "a" for r in result)
 
 
-def test_le_max_returns_all_skips_llm():
+def test_le_max_still_uses_llm_conservative():
     store = FakeStore([_rec("a", "a"), _rec("b", "b")])
-    llm = FakeLLM('{"skills": ["a"]}')  # 不应被调用
+    llm = FakeLLM('{"skills": ["a"]}')
     sel = SkillSelector(store, llm=llm, max_skills=3)
     result = sel.select_for_task("task")
-    assert len(result) == 2
+    assert [r.skill_id for r in result] == ["a"]
 
 
 def test_gt_max_with_llm_selects():
@@ -90,31 +92,27 @@ def test_gt_max_with_llm_selects():
     assert ids == {"b", "d"}
 
 
-def test_gt_max_no_llm_fallback_effective_rate():
+def test_gt_max_no_llm_returns_only_forced():
     store = FakeStore([
-        _rec("a", "a", selections=10, completions=5),   # eff 0.5
-        _rec("b", "b", selections=10, completions=8),   # eff 0.8
-        _rec("c", "c", selections=10, completions=2),   # eff 0.2
-        _rec("d", "d", selections=10, completions=9),   # eff 0.9
+        _rec("a", "a", selections=10, completions=5),
+        _rec("b", "b", selections=10, completions=8),
+        _rec("c", "c", selections=10, completions=2),
+        _rec("d", "d", selections=10, completions=9),
     ])
     sel = SkillSelector(store, llm=None, max_skills=2)
-    result = sel.select_for_task("task")
-    ids = [r.skill_id for r in result]
-    assert ids == ["d", "b"]  # top 2 by effective_rate
+    assert sel.select_for_task("task") == []
+    assert [r.skill_id for r in sel.select_for_task("task", overrides=["a"])] == ["a"]
 
 
-def test_llm_failure_fallback_ranking():
+def test_llm_failure_returns_only_forced():
     store = FakeStore([
         _rec("a", "a", selections=10, completions=5),
         _rec("b", "b", selections=10, completions=9),
-        _rec("c", "c", selections=10, completions=1),
-        _rec("d", "d", selections=10, completions=3),
     ])
     llm = FakeLLM("not json at all")  # 解析失败
     sel = SkillSelector(store, llm=llm, max_skills=2)
-    result = sel.select_for_task("task")
-    ids = [r.skill_id for r in result]
-    assert ids == ["b", "a"]  # fallback effective_rate 排序
+    assert sel.select_for_task("task") == []
+    assert [r.skill_id for r in sel.select_for_task("task", overrides=["a"])] == ["a"]
 
 
 def test_no_store_returns_empty():
@@ -125,7 +123,8 @@ def test_no_store_returns_empty():
 def test_dedup_override_and_filtered():
     # override skill-a 同时也在 active 列表 → 不重复
     store = FakeStore([_rec("a", "skill-a"), _rec("b", "skill-b")])
-    sel = SkillSelector(store, llm=None, max_skills=3)
+    llm = FakeLLM('{"skills": ["a", "b"]}')
+    sel = SkillSelector(store, llm=llm, max_skills=3)
     result = sel.select_for_task("task", overrides=["skill-a"])
     ids = [r.skill_id for r in result]
     assert ids.count("a") == 1
@@ -136,7 +135,8 @@ def test_selector_ignores_legacy_enabled_flag():
         _rec("a", "skill-a", enabled=False),
         _rec("b", "skill-b", enabled=True),
     ])
-    sel = SkillSelector(store, llm=None, max_skills=3)
+    llm = FakeLLM('{"skills": ["a", "b"]}')
+    sel = SkillSelector(store, llm=llm, max_skills=3)
     result = sel.select_for_task("task")
     ids = {r.skill_id for r in result}
     assert "a" in ids

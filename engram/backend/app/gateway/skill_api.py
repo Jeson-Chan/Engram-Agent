@@ -181,9 +181,22 @@ def mount_skill_routes(app: FastAPI) -> None:
             items: list[dict[str, Any]] = []
             for rec in mgr.store.list_active():
                 report = tracker.health_report(rec.skill_id)
+                lineage = getattr(rec, "lineage", None)
+                origin = (
+                    str(getattr(lineage, "origin", "") or "")
+                    if lineage is not None
+                    else str(getattr(rec, "origin", "") or "")
+                )
                 items.append({
                     "skill_name": report.skill_name or getattr(rec, "name", rec.skill_id),
+                    "description": str(getattr(rec, "description", "") or ""),
+                    "origin": origin,
+                    "enabled": bool(getattr(rec, "enabled", True)),
+                    "window_selections": report.window_selections,
                     "effective_rate": report.effective_rate,
+                    "applied_rate": report.applied_rate,
+                    "completion_rate": report.completion_rate,
+                    "fallback_rate": report.fallback_rate,
                     "trend": report.trend,
                 })
             return {"enabled": True, "items": items}
@@ -227,8 +240,25 @@ def mount_skill_routes(app: FastAPI) -> None:
                 if hasattr(mgr.store, "get_judgments")
                 else []
             )
+            lineage = getattr(rec, "lineage", None)
+            origin = (
+                str(getattr(lineage, "origin", "") or "")
+                if lineage is not None
+                else str(getattr(rec, "origin", "") or "")
+            )
+            generation = (
+                int(getattr(lineage, "generation", 0) or 0)
+                if lineage is not None
+                else int(getattr(rec, "generation", 0) or 0)
+            )
+            allowed_tools = list(getattr(rec, "allowed_tools", ()) or ())
             return {
                 "skill_name": report.skill_name or getattr(rec, "name", name),
+                "description": str(getattr(rec, "description", "") or ""),
+                "origin": origin,
+                "generation": generation,
+                "allowed_tools": allowed_tools,
+                "enabled": bool(getattr(rec, "enabled", True)),
                 "window_selections": report.window_selections,
                 "effective_rate": report.effective_rate,
                 "applied_rate": report.applied_rate,

@@ -170,11 +170,13 @@ class TestBootstrapAndTuiDegradation:
         gw.status = lambda: status_payload
 
         async def _check_tui() -> None:
+            from engram.backend.app.i18n import t
+
             app = EngramTUI(gateway_client=gw)
             async with app.run_test(size=(100, 30)) as pilot:
                 await pilot.pause(0.1)
                 tip = app.query_one("#tip")
-                assert "startup warning" in str(tip.render())
+                assert t("welcome.tip.warnings", count=len(runtime.startup_warnings)) in str(tip.render())
                 app._enter_conversation_mode()
                 await pilot.pause(0.1)
                 conv = app.query_one(ConversationLog)

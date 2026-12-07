@@ -91,6 +91,7 @@ def _build_middlewares(
     memory_provider: Any = None,
     memory_config: Any = None,
     memory_worker: Any = None,
+    default_max_rounds: int = 20,
 ) -> list:
     """全模式全挂 middleware，参数化控制行为差异。
 
@@ -129,12 +130,12 @@ def _build_middlewares(
     if skill_metrics_middleware is not None:
         middlewares.append(skill_metrics_middleware)
     # F3 改造：SkillActivationMiddleware before_model 主动建议相关 skill
-    # 参数化挂载：skills 启用时（skill_injection_middleware 非空）挂载
-    if skill_injection_middleware is not None:
+    # 参数化挂载：skills 启用且 expert_mode=True 时挂载
+    if skill_injection_middleware is not None and expert_mode:
         from engram.backend.agents.middlewares.skill_activation_middleware import (
             SkillActivationMiddleware,
         )
-        middlewares.append(SkillActivationMiddleware())
+        middlewares.append(SkillActivationMiddleware(expert_mode=expert_mode))
     middlewares.extend([
         TitleMiddleware(),
         RunJournalMiddleware(),
@@ -165,17 +166,24 @@ def _build_middlewares(
         ))
     # L5 Memory Consolidation: MemoryMiddleware 后(HelpRequest 前)
     if memory_worker is not None:
-        from engram.backend.agents.middlewares.memory_consolidation_middleware import (
-            MemoryConsolidationMiddleware,
-        )
-        trigger_n = (
-            memory_config.phase2.get("trigger_every_n_turns", 10)
-            if memory_config else 10
-        )
-        middlewares.append(MemoryConsolidationMiddleware(
-            worker=memory_worker,
-            trigger_every_n_turns=trigger_n,
-        ))
+        phase2 = getattr(memory_config, "phase2", None) if memory_config is not None else None
+        phase2_enabled = bool(phase2.get("enabled", False)) if isinstance(phase2, dict) else False
+        if memory_config is None or phase2_enabled:
+            from engram.backend.agents.middlewares.memory_consolidation_middleware import (
+                MemoryConsolidationMiddleware,
+            )
+            trigger_n = (
+                phase2.get("trigger_every_n_turns", 3)
+                if isinstance(phase2, dict) else 3
+            )
+            middlewares.append(MemoryConsolidationMiddleware(
+                worker=memory_worker,
+                trigger_every_n_turns=trigger_n,
+            ))
+    from engram.backend.agents.middlewares.round_budget_middleware import (
+        RoundBudgetMiddleware,
+    )
+    middlewares.append(RoundBudgetMiddleware(default_max_rounds=default_max_rounds))
     middlewares.extend([
         HelpRequestMiddleware(),
         DanglingToolCallMiddleware(),
@@ -281,17 +289,49 @@ def make_lead_agent(
     if specialist_tools:
         for tool in specialist_tools:
             if isinstance(tool, BaseTool) and tool not in tools:
+                seen_names.add(tool.name)
                 tools.append(tool)
+    if memory_provider is not None and "save_memory" not in seen_names:
+        from engram.backend.agents.agent_tools.builtin.save_memory import (
+            make_save_memory_tool,
+        )
+
+        save_mem_tool = make_save_memory_tool(memory_provider)
+        seen_names.add(save_mem_tool.name)
+        tools.append(save_mem_tool)
+
+    raw_max_rounds = configurable.get("max_loop_steps")
+    default_max_rounds = (
+        int(raw_max_rounds)
+        if isinstance(raw_max_rounds, int) and not isinstance(raw_max_rounds, bool) and raw_max_rounds >= 1
+        else 20
+    )
 
     return LeaderAgent(
         graph=create_agent(
             model=model,
             tools=tools or None,
-            middleware=_build_middlewares(resolved_expert, model, context_governance, summarize_model, sandbox_provider, artifact_server, mcp_audit_middleware, skill_injection_middleware, skill_metrics_middleware, orchestration_middleware, memory_provider, memory_config, memory_worker),
+            middleware=_build_middlewares(
+                resolved_expert,
+                model,
+                context_governance,
+                summarize_model,
+                sandbox_provider,
+                artifact_server,
+                mcp_audit_middleware,
+                skill_injection_middleware,
+                skill_metrics_middleware,
+                orchestration_middleware,
+                memory_provider,
+                memory_config,
+                memory_worker,
+                default_max_rounds=default_max_rounds,
+            ),
             system_prompt=apply_prompt_template(
                 expert_mode=resolved_expert,
                 specialist_registry=_safe_get_specialist_registry(registry),
                 skills_enabled=skill_injection_middleware is not None,
+                memory_enabled=(memory_provider is not None or "save_memory" in seen_names),
             ),
             state_schema=ThreadState,
             checkpointer=checkpointer if checkpointer is not None else get_checkpointer(),

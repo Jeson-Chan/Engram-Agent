@@ -11,17 +11,17 @@
 """
 from __future__ import annotations
 
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+from langchain_core.messages import HumanMessage
 
 from engram.backend.agents.middlewares.skill_activation_middleware import (
     SkillActivationMiddleware,
 )
 
 
-def _msg(content: str) -> SimpleNamespace:
-    return SimpleNamespace(content=content)
+def _msg(content: str) -> HumanMessage:
+    return HumanMessage(content=content)
 
 
 def _runtime() -> MagicMock:
@@ -72,7 +72,7 @@ def test_before_model_missing_messages_key_returns_none():
 def test_before_model_non_string_content():
     """content 非 str（如 list）→ 返 None。"""
     mw = SkillActivationMiddleware()
-    state = {"messages": [SimpleNamespace(content=[{"type": "text", "text": "frontend"}])]}
+    state = {"messages": [HumanMessage(content=[{"type": "text", "text": "frontend"}])]}
     result = mw.before_model(state, _runtime())
     assert result is None
 

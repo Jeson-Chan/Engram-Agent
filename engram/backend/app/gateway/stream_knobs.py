@@ -29,7 +29,7 @@ def apply_stream_knobs(configurable: dict[str, Any], knobs: dict[str, Any]) -> i
     - skill_override 恒写（SkillInjectionMiddleware 经 _get_runtime_value 读取）
     - reasoning_effort：off/缺省不写键（provider 默认）
     - context_window：缺省不写键（策略查表自动推导）
-    - max_loop_steps：仅作为 recursion_limit 基数返回，不进 configurable
+    - max_loop_steps：写入 configurable 并作为 recursion_limit 基数返回
     """
     configurable["skill_override"] = list(knobs.get("skill_override") or [])
     effort = knobs.get("reasoning_effort")
@@ -39,4 +39,7 @@ def apply_stream_knobs(configurable: dict[str, Any], knobs: dict[str, Any]) -> i
     if window:
         configurable["context_window"] = window
     loop = knobs.get("max_loop_steps")
-    return loop if loop else None
+    if loop:
+        configurable["max_loop_steps"] = int(loop)
+        return int(loop)
+    return None

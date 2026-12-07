@@ -171,6 +171,9 @@ class _StreamModeWorker:
     def submit(self, task: Any) -> None:
         self._queue.submit(task)
 
+    def consolidate_now(self, task: Any, *, force: bool = True) -> dict[str, Any]:
+        return self._processor.consolidate_now(task, force=force)
+
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return

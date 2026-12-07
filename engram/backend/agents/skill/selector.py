@@ -44,36 +44,33 @@ class SkillSelector:
         self,
         task_description: str,
         overrides: list[str] | None = None,
+        *,
+        auto_select: bool = True,
     ) -> list[SkillRecord]:
         if self._store is None:
             return []
         # 1. override 强制包含（不受 filter 影响）
         forced: list[SkillRecord] = []
+        seen_forced: set[str] = set()
         for name in overrides or []:
             rec = self._store.get_active(name)
-            if rec is not None:
+            if rec is not None and rec.skill_id not in seen_forced:
                 forced.append(rec)
-        # 2. active + quality filter
+                seen_forced.add(rec.skill_id)
+        if not auto_select:
+            return forced
+        if not (task_description or "").strip():
+            return forced
+
+        # 2. active + quality filter（排除已由 override 强制包含的）
         active = list(self._store.list_active())
         filtered = self._quality_filter(active)
-        # 3. dedup combine（override 优先）
-        seen: set[str] = {r.skill_id for r in forced}
-        candidates = list(forced)
-        for r in filtered:
-            if r.skill_id not in seen:
-                candidates.append(r)
-                seen.add(r.skill_id)
-        # 4. <= max → 全返，跳过 LLM
-        if len(candidates) <= self._max_skills:
-            return candidates
-        # 5. > max + llm → LLM select
-        if self._llm is not None:
-            selected = self._llm_select(candidates, task_description, self._max_skills)
-            if selected:
-                return selected
-        # 6. fallback: effective_rate 降序 top max
-        ranked = sorted(candidates, key=lambda r: r.effective_rate, reverse=True)
-        return ranked[: self._max_skills]
+        candidates = [r for r in filtered if r.skill_id not in seen_forced]
+        if not candidates or self._llm is None:
+            return forced
+
+        selected = self._llm_select(candidates, task_description, self._max_skills)
+        return forced + selected
 
     def _quality_filter(self, skills: list[SkillRecord]) -> list[SkillRecord]:
         """淘汰 effective_rate < threshold AND selections >= min。新 skill 不淘汰。"""
@@ -89,13 +86,14 @@ class SkillSelector:
         task: str,
         max_skills: int,
     ) -> list[SkillRecord]:
-        """LLM 从候选选 ≤ max。失败返空（调用方 fallback）。"""
-        if self._llm is None:
+        """LLM 从候选选 ≤ max。不相关或失败返空（宁缺毋滥）。"""
+        if self._llm is None or not candidates:
             return []
         catalog = self._build_catalog(candidates)
         prompt = (
             f"任务: {task}\n\n可用 skill 目录:\n{catalog}\n\n"
-            f"选出最多 {max_skills} 个最相关的 skill。"
+            f"只选出最多 {max_skills} 个与任务直接强相关的 skill。\n"
+            '如果任务是普通闲聊、简单问答、或目录中没有直接强相关的专用技能，请返回 {"skills": []}，宁缺毋滥。\n'
             '只返 JSON: {"skills": ["skill_id1", "skill_id2"]}'
         )
         try:

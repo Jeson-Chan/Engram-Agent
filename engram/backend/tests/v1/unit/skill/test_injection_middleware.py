@@ -84,8 +84,10 @@ def test_journal_skill_select_event(tmp_path):
 
 def test_no_active_returns_none():
     mw = SkillInjectionMiddleware(FakeStore(), FakeSelector([]))
-    result = mw.before_model({"user_input": "t", "metadata": {}}, _runtime())
-    assert result is None
+    assert mw.before_model({"user_input": "t", "metadata": {}}, _runtime(run_id=None)) is None
+    assert mw.before_model({"user_input": "t", "metadata": {}}, _runtime(run_id="r1")) == {
+        "metadata": {"_skill_selected_run_id": "r1"}
+    }
 
 
 def test_overrides_passed_to_selector(tmp_path):

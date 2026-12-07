@@ -19,14 +19,171 @@ DELETE /memory/traces（清除能力，spec specs/memory-clearance）：
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query
+from langchain_core.messages import AIMessage, HumanMessage
+from pydantic import BaseModel, Field
 
+from engram.backend.agents.memory.schema import MemoryType
 from engram.backend.app.gateway.views import MemoryTraceView, memory_trace_view_from
 
 logger = logging.getLogger(__name__)
+
+
+class MemoryTraceCreateRequest(BaseModel):
+    """POST /memory/traces 请求体。"""
+
+    content: str
+    type: Literal["episodic", "semantic", "procedural"] = "episodic"
+    importance: float = Field(default=0.7, ge=0.0, le=1.0)
+    user_id: str = "default-user"
+    thread_id: str | None = None
+
+
+class MemoryConsolidateRequest(BaseModel):
+    """POST /memory/consolidate 请求体。"""
+
+    session_id: str | None = None
+    user_id: str = "default-user"
+    force: bool = True
+
+
+class MemorySaveTurnsRequest(BaseModel):
+    """POST /memory/save-turns 请求体。"""
+
+    session_id: str
+    turns: int = Field(default=1, ge=1, le=20)
+    user_id: str = "default-user"
+
+
+_INJECTED_HUMAN_NAMES = frozenset({
+    "memory_recall",
+    "loop_detection",
+    "tool_failure_summary",
+    "round_budget",
+})
+
+
+def _is_real_human_message(msg: Any) -> bool:
+    is_human = isinstance(msg, HumanMessage) or getattr(msg, "type", None) == "human"
+    return is_human and getattr(msg, "name", None) not in _INJECTED_HUMAN_NAMES
+
+
+def _is_ai_message(msg: Any) -> bool:
+    return isinstance(msg, AIMessage) or getattr(msg, "type", None) == "ai"
+
+
+def _message_text(msg: Any) -> str:
+    content = getattr(msg, "content", "")
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and item.get("text"):
+                parts.append(str(item["text"]))
+            elif isinstance(item, str):
+                parts.append(item)
+        text = " ".join(parts)
+    else:
+        text = str(content or "")
+    return " ".join(text.split()).strip()
+
+
+def _select_last_turns(raw_msgs: list[Any], turns: int) -> tuple[list[Any], int]:
+    """Slice the last `turns` real user-assistant turns from graph messages."""
+    real_human_indices = [i for i, m in enumerate(raw_msgs) if _is_real_human_message(m)]
+    if real_human_indices:
+        actual_turns = min(turns, len(real_human_indices))
+        start_idx = real_human_indices[-actual_turns]
+        return list(raw_msgs[start_idx:]), actual_turns
+    ai_msgs = [m for m in raw_msgs if _is_ai_message(m)]
+    if ai_msgs:
+        actual_turns = min(turns, len(ai_msgs))
+        return list(ai_msgs[-actual_turns:]), actual_turns
+    return [], 0
+
+
+def _synthesize_turn_summary(selected_msgs: list[Any], turns: int) -> str:
+    """Synthesize a concise summary (~600 chars) from the selected turns."""
+    pairs: list[tuple[str | None, str]] = []
+    pending_user: str | None = None
+    for msg in selected_msgs:
+        if _is_real_human_message(msg):
+            text = _message_text(msg)
+            if text:
+                pending_user = text
+        elif _is_ai_message(msg):
+            text = _message_text(msg)
+            if text:
+                pairs.append((pending_user, text))
+                pending_user = None
+
+    snippets: list[str] = []
+    for user_text, ai_text in pairs[-turns:]:
+        if user_text:
+            snippets.append(f"Q: {user_text[:180]} | A: {ai_text}")
+        else:
+            snippets.append(ai_text)
+
+    if not snippets:
+        for msg in selected_msgs:
+            if _is_real_human_message(msg):
+                text = _message_text(msg)
+                if text:
+                    snippets.append(text)
+
+    summary = "\n".join(snippets).strip()
+    if len(summary) > 600:
+        summary = summary[:597].rstrip() + "..."
+    return summary
+
+
+def _resolve_memory_worker(runtime: Any, manager: Any) -> Any:
+    """Return runtime.memory_worker if available, else construct a temporary MemoryWorker."""
+    from engram.backend.agents.memory.worker import MemoryWorker
+
+    worker = getattr(runtime, "memory_worker", None) if runtime is not None else None
+    if worker is not None and hasattr(worker, "consolidate_now") and hasattr(worker, "_extract_and_encode"):
+        return worker
+    researcher_model = None
+    reg = getattr(runtime, "capability_registry", None) if runtime is not None else None
+    if reg is not None and hasattr(reg, "get_model"):
+        try:
+            researcher_model = reg.get_model("researcher")
+        except Exception:
+            researcher_model = None
+    return MemoryWorker(manager, researcher_model)
+
+
+def _compute_memory_stats(store: Any, user_id: str | None) -> dict[str, Any]:
+    """统计指定 user_id（或全量）的 hot/cold/forgotten/consolidation 计数。"""
+    stats: dict[str, Any] = {
+        "hot": 0,
+        "cold": 0,
+        "forgotten": 0,
+        "consolidation": 0,
+        "total": 0,
+        "tiered": hasattr(store, "layer_of") and callable(getattr(store, "layer_of", None)),
+    }
+    views = _all_views(store)
+    for trace, layer in views:
+        if user_id is not None and _user_of(trace) != user_id:
+            continue
+        stats["total"] += 1
+        if layer == "hot":
+            stats["hot"] += 1
+        elif layer == "cold":
+            stats["cold"] += 1
+        metadata = getattr(trace, "metadata", None) or {}
+        if metadata.get("forgotten"):
+            stats["forgotten"] += 1
+        if metadata.get("consolidated_from") is not None:
+            stats["consolidation"] += 1
+    return stats
 
 
 def _memory_store(app) -> Any:
@@ -188,29 +345,211 @@ def mount_memory_routes(app: FastAPI) -> None:
                 status_code=503,
                 detail="memory not configured (set ENGRAM_MEMORY_USE and Redis/PG)",
             )
-        stats = {"hot": 0, "cold": 0, "forgotten": 0, "consolidation": 0, "total": 0}
         try:
-            views = _all_views(store)
+            return _compute_memory_stats(store, user_id)
         except Exception as exc:
             logger.exception("memory stats query failed")
             raise HTTPException(
                 status_code=503,
                 detail=f"memory backend unavailable: {type(exc).__name__}",
             ) from exc
-        for trace, layer in views:
-            if user_id is not None and _user_of(trace) != user_id:
-                continue
-            stats["total"] += 1
-            if layer == "hot":
-                stats["hot"] += 1
-            elif layer == "cold":
-                stats["cold"] += 1
-            metadata = getattr(trace, "metadata", None) or {}
-            if metadata.get("forgotten"):
-                stats["forgotten"] += 1
-            if metadata.get("consolidated_from") is not None:
-                stats["consolidation"] += 1
-        return stats
+
+    @app.post("/memory/traces", response_model=MemoryTraceView)
+    def create_memory_trace(payload: MemoryTraceCreateRequest) -> MemoryTraceView:
+        provider = _memory_provider(app)
+        store = _memory_store(app)
+        if provider is None or store is None:
+            raise HTTPException(
+                status_code=503,
+                detail="memory not configured (set ENGRAM_MEMORY_USE and Redis/PG)",
+            )
+        cleaned = (payload.content or "").strip()
+        if not cleaned:
+            raise HTTPException(status_code=400, detail="content must not be empty")
+
+        effective_user = payload.user_id or "default-user"
+        metadata: dict[str, Any] = {"user_id": effective_user}
+        if payload.thread_id:
+            metadata["thread_id"] = payload.thread_id
+        try:
+            manager = provider.manager()
+            trace = manager.encode(
+                content=cleaned,
+                type=MemoryType(payload.type),
+                importance=payload.importance,
+                source="manual",
+                metadata=metadata,
+            )
+            return _view_of(store, trace)
+        except Exception as exc:
+            logger.exception("manual memory encode failed")
+            raise HTTPException(
+                status_code=503,
+                detail=f"memory backend unavailable: {type(exc).__name__}",
+            ) from exc
+
+    @app.post("/memory/consolidate")
+    async def consolidate_memory(payload: MemoryConsolidateRequest) -> dict[str, Any]:
+        provider = _memory_provider(app)
+        store = _memory_store(app)
+        if provider is None or store is None:
+            raise HTTPException(
+                status_code=503,
+                detail="memory not configured (set ENGRAM_MEMORY_USE and Redis/PG)",
+            )
+        try:
+            manager = provider.manager()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"memory manager unavailable: {type(exc).__name__}",
+            ) from exc
+
+        runtime = getattr(app.state, "runtime", None)
+        effective_user_id = payload.user_id or "default-user"
+        thread_id = "manual"
+        messages: list[Any] = []
+
+        if payload.session_id:
+            session_reg = getattr(app.state, "session_registry", None)
+            session = session_reg.get(payload.session_id) if session_reg is not None else None
+            if session is None:
+                raise HTTPException(status_code=404, detail="session not found")
+            thread_id = str(session.thread_id or "manual")
+            if "user_id" not in payload.model_fields_set and getattr(session, "user_id", None):
+                effective_user_id = str(session.user_id)
+
+            leader = getattr(runtime, "leader_agent", None) if runtime is not None else None
+            graph = getattr(leader, "graph", None) if leader is not None else None
+            if graph is not None and hasattr(graph, "aget_state"):
+                try:
+                    snap = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+                    values = getattr(snap, "values", None) or {}
+                    raw_msgs = values.get("messages") or []
+                    messages = list(raw_msgs[-12:])
+                except Exception as exc:
+                    logger.debug("aget_state failed for thread %s: %s", thread_id, exc)
+
+        from engram.backend.agents.memory.worker import MemoryTask
+
+        worker = _resolve_memory_worker(runtime, manager)
+
+        task = MemoryTask(
+            thread_id=thread_id,
+            messages=messages,
+            turn_count=0,
+            user_id=effective_user_id,
+        )
+        try:
+            result = await asyncio.to_thread(worker.consolidate_now, task, force=payload.force)
+            stats = await asyncio.to_thread(_compute_memory_stats, store, effective_user_id)
+        except Exception as exc:
+            logger.exception("manual memory consolidation failed")
+            raise HTTPException(
+                status_code=503,
+                detail=f"memory consolidation failed: {type(exc).__name__}",
+            ) from exc
+
+        return {
+            "encoded_count": int(result.get("encoded_count", 0)),
+            "encoded_ids": list(result.get("encoded_ids") or []),
+            "consolidated": int(result.get("consolidated", 0)),
+            "stats": stats,
+        }
+
+    @app.post("/memory/save-turns")
+    async def save_memory_turns(payload: MemorySaveTurnsRequest) -> dict[str, Any]:
+        provider = _memory_provider(app)
+        store = _memory_store(app)
+        if provider is None or store is None:
+            raise HTTPException(
+                status_code=503,
+                detail="memory not configured (set ENGRAM_MEMORY_USE and Redis/PG)",
+            )
+        try:
+            manager = provider.manager()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"memory manager unavailable: {type(exc).__name__}",
+            ) from exc
+
+        session_reg = getattr(app.state, "session_registry", None)
+        session = session_reg.get(payload.session_id) if session_reg is not None else None
+        if session is None:
+            raise HTTPException(status_code=404, detail="session not found")
+
+        thread_id = str(session.thread_id or "manual")
+        effective_user_id = payload.user_id or "default-user"
+        if "user_id" not in payload.model_fields_set and getattr(session, "user_id", None):
+            effective_user_id = str(session.user_id)
+
+        runtime = getattr(app.state, "runtime", None)
+        raw_msgs: list[Any] = []
+        leader = getattr(runtime, "leader_agent", None) if runtime is not None else None
+        graph = getattr(leader, "graph", None) if leader is not None else None
+        if graph is not None and hasattr(graph, "aget_state"):
+            try:
+                snap = await graph.aget_state({"configurable": {"thread_id": session.thread_id}})
+                values = getattr(snap, "values", None) or {}
+                raw_msgs = list(values.get("messages") or [])
+            except Exception as exc:
+                logger.debug("aget_state failed for thread %s: %s", thread_id, exc)
+
+        selected_msgs, actual_turns = _select_last_turns(raw_msgs, payload.turns)
+        if not selected_msgs:
+            try:
+                stats = await asyncio.to_thread(_compute_memory_stats, store, effective_user_id)
+            except Exception as exc:
+                logger.exception("memory stats query failed")
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"memory backend unavailable: {type(exc).__name__}",
+                ) from exc
+            return {
+                "saved_count": 0,
+                "saved_ids": [],
+                "turns_scanned": 0,
+                "stats": stats,
+            }
+
+        from engram.backend.agents.memory.worker import MemoryTask
+
+        worker = _resolve_memory_worker(runtime, manager)
+        task = MemoryTask(
+            thread_id=thread_id,
+            messages=selected_msgs,
+            turn_count=actual_turns,
+            user_id=effective_user_id,
+        )
+        try:
+            ids = list(await asyncio.to_thread(worker._extract_and_encode, task) or [])
+            if not ids:
+                summary = _synthesize_turn_summary(selected_msgs, actual_turns)
+                if summary:
+                    trace = await asyncio.to_thread(
+                        manager.encode,
+                        content=summary,
+                        type=MemoryType.EPISODIC,
+                        importance=0.7,
+                        source=f"manual_turns:{thread_id}",
+                        metadata={"user_id": effective_user_id, "thread_id": thread_id},
+                    )
+                    ids = [trace.id]
+            stats = await asyncio.to_thread(_compute_memory_stats, store, effective_user_id)
+        except Exception as exc:
+            logger.exception("manual save-turns failed")
+            raise HTTPException(
+                status_code=503,
+                detail=f"memory save-turns failed: {type(exc).__name__}",
+            ) from exc
+
+        return {
+            "saved_count": len(ids),
+            "saved_ids": ids,
+            "turns_scanned": actual_turns,
+            "stats": stats,
+        }
 
     @app.get("/memory/traces", response_model=list[MemoryTraceView])
     def memory_traces(

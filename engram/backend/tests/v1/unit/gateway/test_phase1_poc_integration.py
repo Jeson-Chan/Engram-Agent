@@ -215,7 +215,12 @@ class TestAuthBoundary:
         assert gw_svc["command"] == ["engram.backend.app.gateway"]
         env_list = gw_svc["environment"]
         assert any(str(item).startswith("ENGRAM_GATEWAY_HOST=0.0.0.0") for item in env_list)
-        assert any(str(item).startswith("ENGRAM_GATEWAY_AUTH_TOKEN=") for item in env_list)
+        # .env 通过 env_file 注入 ENGRAM_GATEWAY_AUTH_TOKEN，environment 不得用 ${...:-} 覆写成空串
+        assert not any(str(item).startswith("ENGRAM_GATEWAY_AUTH_TOKEN=") for item in env_list)
+        assert any(
+            isinstance(item, dict) and item.get("path") == ".env"
+            for item in gw_svc.get("env_file", [])
+        )
         assert any("/health" in str(x) for x in gw_svc["healthcheck"]["test"])
 
         # 2. 即使裸 uvicorn --host 0.0.0.0 启动且未设 ENGRAM_GATEWAY_HOST，resolve_auth_config 仍判定非回环
