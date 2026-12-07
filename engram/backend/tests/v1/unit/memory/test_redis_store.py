@@ -156,12 +156,33 @@ def test_read_refreshes_ttl() -> None:
 
 
 def test_no_ttl_permanent() -> None:
-    """ttl_seconds=None → 不淘汰（永驻热层）。"""
+    """ttl_seconds=0 → 不淘汰（永驻热层）。"""
     client = _fakeredis_client()
-    store = RedisMemoryStore(client, ttl_seconds=None)
+    store = RedisMemoryStore(client, ttl_seconds=0)
+    assert store._ttl is None
     trace = _trace("permanent", source="worker:thread-p:1")
     store.add(trace)
     assert client.ttl("engram:mem:default-user:thread-p:" + trace.id) == -1
+
+
+def test_default_ttl_86400_and_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    """默认 TTL=86400；ENGRAM_MEMORY_TTL_SECONDS 可覆盖，0 表示永驻（_ttl=None）。"""
+    monkeypatch.delenv("ENGRAM_MEMORY_TTL_SECONDS", raising=False)
+    client = _fakeredis_client()
+    store_default = RedisMemoryStore(client)
+    assert store_default._ttl == 86400
+    t_def = _trace("default-ttl", source="worker:thread-def:1")
+    store_default.add(t_def)
+    ttl_val = client.ttl("engram:mem:default-user:thread-def:" + t_def.id)
+    assert 80000 < ttl_val <= 86400
+
+    monkeypatch.setenv("ENGRAM_MEMORY_TTL_SECONDS", "120")
+    store_env = RedisMemoryStore(_fakeredis_client())
+    assert store_env._ttl == 120
+
+    monkeypatch.setenv("ENGRAM_MEMORY_TTL_SECONDS", "0")
+    store_perm = RedisMemoryStore(_fakeredis_client())
+    assert store_perm._ttl is None
 
 
 # ── 协议语义（与 MarkdownFileStore 对齐） ──────────────────────

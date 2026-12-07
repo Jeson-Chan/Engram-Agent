@@ -171,6 +171,27 @@ class MemoryWorker:
                     self._pending_tasks = max(0, self._pending_tasks - 1)
                 self._queue.task_done()
 
+    def _cool_hot_tier(self) -> int:
+        """Cool forgotten, weak, or excess hot traces into cold-only residency."""
+        store = getattr(self._manager, "_store", None)
+        cool_fn = getattr(store, "cool_hot_tier", None) if store is not None else None
+        if not callable(cool_fn):
+            return 0
+        config = get_memory_config()
+        decay_policy = getattr(self._manager, "_decay_policy", None)
+        try:
+            return int(
+                cool_fn(
+                    max_hot_entries=getattr(config, "hot_max_entries", 50),
+                    min_strength=getattr(config, "hot_min_strength", 0.35),
+                    decay_policy=decay_policy,
+                )
+                or 0
+            )
+        except Exception:
+            logger.warning("worker: cool_hot_tier failed", exc_info=True)
+            return 0
+
     def _process(self, task: MemoryTask) -> None:
         """单任务处理:抽取 + consolidate。"""
         set_turn_id(f"worker:{task.thread_id}:{task.turn_count}")
@@ -178,6 +199,7 @@ class MemoryWorker:
             self._extract_and_encode(task)
             # consolidate 查 store 总量,不依赖本轮抽取结果
             self._maybe_consolidate(task)
+            self._cool_hot_tier()
         finally:
             set_turn_id(None)
 
@@ -186,11 +208,21 @@ class MemoryWorker:
         set_turn_id(f"worker:{task.thread_id}:{task.turn_count}")
         try:
             encoded_ids = self._extract_and_encode(task) if task.messages else []
+            if isinstance(getattr(self._manager, "_last_cooled_count", None), int):
+                self._manager._last_cooled_count = 0
             consolidated = self._maybe_consolidate(task, force=force)
+            manager_cooled = (
+                self._manager._last_cooled_count
+                if consolidated > 0
+                and isinstance(getattr(self._manager, "_last_cooled_count", None), int)
+                else 0
+            )
+            cooled_count = manager_cooled + self._cool_hot_tier()
             return {
                 "encoded_ids": encoded_ids,
                 "encoded_count": len(encoded_ids),
                 "consolidated": consolidated,
+                "cooled_count": cooled_count,
             }
         finally:
             set_turn_id(None)

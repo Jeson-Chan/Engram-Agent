@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import uuid
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -304,11 +305,81 @@ def create_app(
 
     @app.delete("/sessions/{session_id}", status_code=204)
     def delete_session(session_id: str) -> None:
+        record = app.state.session_registry.get(session_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="session not found")
         deleted = app.state.session_registry.delete(session_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="session not found")
+        _cleanup_session_thread_artifacts(app, record.thread_id)
 
     return app
+
+
+def _cleanup_session_thread_artifacts(app: FastAPI, thread_id: str | None) -> None:
+    """Best-effort cleanup of local thread directories and checkpointer thread history."""
+    cleaned_thread_id = (thread_id or "").strip()
+    if not cleaned_thread_id:
+        return
+
+    runtime = getattr(app.state, "runtime", None)
+    logs_root = getattr(runtime, "logs_root", None) if runtime is not None else None
+    if not logs_root and runtime is not None:
+        cfg = getattr(runtime, "config", None)
+        rc = getattr(cfg, "runtime", None) if cfg is not None else None
+        logs_root = getattr(rc, "logs_root", None) if rc is not None else None
+
+    candidate_roots: list[_Path] = []
+    if logs_root:
+        candidate_roots.append((_Path(str(logs_root)) / "threads").resolve())
+    candidate_roots.append((_Path(".engram") / "logs" / "threads").resolve())
+    candidate_roots.append((_Path(".engram") / "threads").resolve())
+
+    deduped_roots: list[_Path] = []
+    seen_roots: set[_Path] = set()
+    for root in candidate_roots:
+        if root not in seen_roots:
+            seen_roots.add(root)
+            deduped_roots.append(root)
+
+    for root in deduped_roots:
+        try:
+            thread_dir = (root / cleaned_thread_id).resolve()
+            if (
+                thread_dir != root
+                and thread_dir.is_relative_to(root)
+                and thread_dir.exists()
+                and thread_dir.is_dir()
+            ):
+                shutil.rmtree(thread_dir)
+        except Exception:
+            logger.warning(
+                "Failed to remove thread directory for thread_id=%s under %s",
+                cleaned_thread_id,
+                root,
+                exc_info=True,
+            )
+
+    checkpointer = getattr(runtime, "checkpointer", None) if runtime is not None else None
+    if checkpointer is None and runtime is not None:
+        leader = getattr(runtime, "leader_agent", None)
+        graph = getattr(leader, "graph", None)
+        checkpointer = getattr(graph, "checkpointer", None)
+    if checkpointer is None:
+        from engram.backend.agents.runtime import checkpointer as _cp_mod
+
+        checkpointer = getattr(_cp_mod, "_cp", None)
+
+    delete_thread = getattr(checkpointer, "delete_thread", None) if checkpointer is not None else None
+    if callable(delete_thread):
+        try:
+            delete_thread(cleaned_thread_id)
+        except Exception:
+            logger.warning(
+                "Failed to delete checkpointer history for thread_id=%s",
+                cleaned_thread_id,
+                exc_info=True,
+            )
 
 
 class RenameRequest(BaseModel):

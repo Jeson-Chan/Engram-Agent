@@ -44,6 +44,31 @@ class TestMemoryConfigDefaults:
     def test_graph_store_default_empty(self) -> None:
         assert MemoryConfig().graph_store == ""
 
+    def test_hot_cooling_defaults(self) -> None:
+        cfg = MemoryConfig()
+        assert cfg.ttl_seconds == 86400
+        assert cfg.hot_max_entries == 50
+        assert cfg.hot_min_strength == 0.35
+
+    def test_loader_memory_cooling_env_vars(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from engram.backend.agents.config.loader import _build_memory_config
+
+        monkeypatch.setenv("ENGRAM_MEMORY_TTL_SECONDS", "0")
+        monkeypatch.setenv("ENGRAM_MEMORY_HOT_MAX_ENTRIES", "0")
+        monkeypatch.setenv("ENGRAM_MEMORY_HOT_MIN_STRENGTH", "1.5")
+        cfg = _build_memory_config()
+        assert cfg.ttl_seconds == 0
+        assert cfg.hot_max_entries == 1
+        assert cfg.hot_min_strength == 1.0
+
+        monkeypatch.setenv("ENGRAM_MEMORY_TTL_SECONDS", "3600")
+        monkeypatch.setenv("ENGRAM_MEMORY_HOT_MAX_ENTRIES", "25")
+        monkeypatch.setenv("ENGRAM_MEMORY_HOT_MIN_STRENGTH", "-0.2")
+        cfg2 = _build_memory_config()
+        assert cfg2.ttl_seconds == 3600
+        assert cfg2.hot_max_entries == 25
+        assert cfg2.hot_min_strength == 0.0
+
 
 class TestMemoryConfigDecayForgetPhase2:
     def test_decay_has_three_types(self) -> None:

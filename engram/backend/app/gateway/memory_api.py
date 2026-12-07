@@ -51,6 +51,16 @@ class MemoryConsolidateRequest(BaseModel):
     force: bool = True
 
 
+class MemoryConsolidateResponse(BaseModel):
+    """POST /memory/consolidate 响应体。"""
+
+    encoded_count: int = 0
+    encoded_ids: list[str] = Field(default_factory=list)
+    consolidated: int = 0
+    cooled_count: int = 0
+    stats: dict[str, Any] = Field(default_factory=dict)
+
+
 class MemorySaveTurnsRequest(BaseModel):
     """POST /memory/save-turns 请求体。"""
 
@@ -388,8 +398,8 @@ def mount_memory_routes(app: FastAPI) -> None:
                 detail=f"memory backend unavailable: {type(exc).__name__}",
             ) from exc
 
-    @app.post("/memory/consolidate")
-    async def consolidate_memory(payload: MemoryConsolidateRequest) -> dict[str, Any]:
+    @app.post("/memory/consolidate", response_model=MemoryConsolidateResponse)
+    async def consolidate_memory(payload: MemoryConsolidateRequest) -> MemoryConsolidateResponse:
         provider = _memory_provider(app)
         store = _memory_store(app)
         if provider is None or store is None:
@@ -450,12 +460,13 @@ def mount_memory_routes(app: FastAPI) -> None:
                 detail=f"memory consolidation failed: {type(exc).__name__}",
             ) from exc
 
-        return {
-            "encoded_count": int(result.get("encoded_count", 0)),
-            "encoded_ids": list(result.get("encoded_ids") or []),
-            "consolidated": int(result.get("consolidated", 0)),
-            "stats": stats,
-        }
+        return MemoryConsolidateResponse(
+            encoded_count=int(result.get("encoded_count", 0)),
+            encoded_ids=list(result.get("encoded_ids") or []),
+            consolidated=int(result.get("consolidated", 0)),
+            cooled_count=int(result.get("cooled_count", 0) or 0),
+            stats=stats,
+        )
 
     @app.post("/memory/save-turns")
     async def save_memory_turns(payload: MemorySaveTurnsRequest) -> dict[str, Any]:

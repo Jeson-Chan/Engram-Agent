@@ -89,9 +89,8 @@ class RedisMemoryStore:
         self._client = client
         if ttl_seconds is None:
             env = os.environ.get("ENGRAM_MEMORY_TTL_SECONDS", "").strip()
-            if env:
-                ttl_seconds = int(env)
-        self._ttl = ttl_seconds  # None = no eviction (permanent hot tier)
+            ttl_seconds = int(env) if env else 86400
+        self._ttl: int | None = None if ttl_seconds <= 0 else int(ttl_seconds)
 
     def _set(self, key: str, payload: str) -> None:
         if self._ttl:

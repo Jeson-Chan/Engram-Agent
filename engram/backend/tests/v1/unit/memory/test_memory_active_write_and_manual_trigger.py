@@ -309,14 +309,29 @@ def test_gateway_manual_memory_endpoints_and_clients(
         body = r_con.json()
         assert body["encoded_count"] == 1
         assert body["consolidated"] == 2
+        assert body["cooled_count"] >= 2
         assert body["stats"]["consolidation"] == 1
+        assert body["stats"]["cold"] >= 2
 
         gw = GatewayClient("http://testserver", token="tok", client=tc)
         created = gw.create_memory_trace(content="Manual via client", user_id="bob")
         assert created["content"] == "Manual via client"
         con_bob = gw.consolidate_memory(user_id="bob", force=True)
         assert con_bob["consolidated"] == 0
+        assert con_bob["cooled_count"] == 0
         assert len(store.list_all()) >= 2
+
+        # Cooling triggers on POST /memory/consolidate even when 0 consolidation merges happen
+        orig_cfg = get_memory_config()
+        set_memory_config(MemoryConfig(use="default", hot_max_entries=1, hot_min_strength=0.35))
+        try:
+            extra = gw.create_memory_trace(content="Second bob trace triggers overflow cooling", user_id="bob")
+            assert extra["content"] == "Second bob trace triggers overflow cooling"
+            con_cool = gw.consolidate_memory(user_id="bob", force=False)
+            assert con_cool["consolidated"] == 0
+            assert con_cool["cooled_count"] >= 1
+        finally:
+            set_memory_config(orig_cfg)
 
     async def _check_async() -> None:
         transport = httpx.ASGITransport(app=app)

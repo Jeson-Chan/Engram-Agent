@@ -22,6 +22,8 @@ from collections import OrderedDict
 from collections.abc import Iterable
 import logging
 import threading
+import time
+from typing import Any
 
 from engram.backend.agents.memory.exceptions import (
     MemoryConflictError,
@@ -548,6 +550,70 @@ class TieredMemoryStore:
             else:
                 out.append((trace, self.layer_of(trace.id)))
         return out
+
+    def cool_hot_tier(
+        self,
+        *,
+        max_hot_entries: int = 50,
+        min_strength: float = 0.35,
+        decay_policy: Any = None,
+        now: float | None = None,
+    ) -> int:
+        """Demote forgotten, weak, or excess hot traces to cold-only residency.
+
+        Only removes keys from the hot tier (`self._hot`); never deletes from
+        `self._cold` and never records `_pending_hot_evictions`.
+        """
+        try:
+            hot_traces = list(self._hot.list_all())
+        except Exception:
+            logger.warning("cool_hot_tier failed to list hot traces", exc_info=True)
+            return 0
+
+        if not hot_traces:
+            return 0
+
+        ts = time.time() if now is None else float(now)
+        compute_strength = (
+            getattr(decay_policy, "compute_strength", None)
+            if decay_policy is not None
+            else None
+        )
+
+        def _eff_strength(trace: MemoryTrace) -> float:
+            if callable(compute_strength):
+                return float(compute_strength(trace, ts))
+            return float(trace.strength)
+
+        cool_ids: list[str] = []
+        survivors: list[tuple[MemoryTrace, float]] = []
+        threshold = float(min_strength)
+        for tr in hot_traces:
+            s = _eff_strength(tr)
+            if bool((tr.metadata or {}).get("forgotten")) or s < threshold:
+                cool_ids.append(tr.id)
+            else:
+                survivors.append((tr, s))
+
+        cap = max(1, int(max_hot_entries))
+        if len(survivors) > cap:
+            survivors.sort(
+                key=lambda item: (
+                    item[0].last_accessed,
+                    item[0].importance,
+                    item[1],
+                    item[0].created_at,
+                ),
+                reverse=True,
+            )
+            for tr, _s in survivors[cap:]:
+                cool_ids.append(tr.id)
+
+        cooled = 0
+        for tid in cool_ids:
+            if self._try_evict_hot_id(tid):
+                cooled += 1
+        return cooled
 
     # ---- internals ----
 

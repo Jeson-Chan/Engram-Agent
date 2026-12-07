@@ -82,6 +82,7 @@ class DefaultMemoryManager:
         self._decay_policy = decay_policy or EbbinghausDecayPolicy()
         self._forget_policy = forget_policy or CompositeForgetPolicy(self._decay_policy)
         self._journal = journal
+        self._last_cooled_count: int = 0
 
     @staticmethod
     def _compute_trace_id(content: str, type: MemoryType, user_id: str | None = None) -> str:
@@ -422,6 +423,20 @@ class DefaultMemoryManager:
             ))
             forgotten_traces.append(forgotten)
         self._store.batch_update(forgotten_traces)
+
+        cooled = 0
+        cool_fn = getattr(self._store, "cool_hot_tier", None)
+        if callable(cool_fn):
+            cfg = get_memory_config()
+            cooled = int(
+                cool_fn(
+                    max_hot_entries=getattr(cfg, "hot_max_entries", 50),
+                    min_strength=getattr(cfg, "hot_min_strength", 0.35),
+                    decay_policy=self._decay_policy,
+                )
+                or 0
+            )
+        self._last_cooled_count = cooled
 
         self._emit_journal("memory.consolidate", {
             "new_trace_id": new_trace_id, "old_trace_ids": trace_ids,

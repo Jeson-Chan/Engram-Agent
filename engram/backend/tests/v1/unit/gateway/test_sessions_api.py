@@ -161,3 +161,57 @@ def test_list_sessions_ordered_newest_first() -> None:
         )
         listed = client.get("/sessions", params={"user_id": "alice"}).json()
     assert [item["session_id"] for item in listed] == ["s2", "s3", "s1"]
+
+
+def test_delete_session_cleans_thread_dirs_and_checkpointer_without_touching_memory(
+    tmp_path, monkeypatch
+) -> None:
+    """DELETE /sessions/{id} 清理本地 thread 目录与 checkpointer 历史，忽略缺失目录并保留长期记忆。"""
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
+    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
+    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
+
+    checkpointer = MagicMock()
+    memory_store = MagicMock()
+    logs_root = tmp_path / "custom-logs"
+    runtime = SimpleNamespace(
+        logs_root=str(logs_root),
+        checkpointer=checkpointer,
+        capability_registry=SimpleNamespace(memory_provider=SimpleNamespace(store=lambda: memory_store)),
+    )
+
+    app = create_app(runtime_factory=lambda: runtime)
+    with TestClient(app) as client:
+        sess = client.post("/sessions", json={"thread_id": "thread-del-001"}).json()
+        sid = sess["session_id"]
+        tid = sess["thread_id"]
+
+        # Create thread artifacts in all 3 candidate locations
+        dirs = [
+            logs_root / "threads" / tid,
+            Path(".engram") / "logs" / "threads" / tid,
+            Path(".engram") / "threads" / tid,
+        ]
+        for d in dirs:
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "thread-events.jsonl").write_text("{}\n", encoding="utf-8")
+
+        resp = client.delete(f"/sessions/{sid}")
+        assert resp.status_code == 204
+        for d in dirs:
+            assert not d.exists()
+        checkpointer.delete_thread.assert_called_once_with(tid)
+        # Long-term memory traces must NOT be deleted on session delete
+        memory_store.remove.assert_not_called()
+        memory_store.remove_partition.assert_not_called()
+
+        # Missing dirs + failing checkpointer still returns 204
+        checkpointer.delete_thread.side_effect = RuntimeError("cp transient error")
+        sess2 = client.post("/sessions", json={"thread_id": "thread-missing-dir"}).json()
+        resp2 = client.delete(f"/sessions/{sess2['session_id']}")
+        assert resp2.status_code == 204

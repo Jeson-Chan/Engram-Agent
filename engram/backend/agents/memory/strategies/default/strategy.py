@@ -136,7 +136,7 @@ def build_default_provider(
                     socket_timeout=timeout,
                 )
                 client.ping()
-                hot = RedisMemoryStore(client)
+                hot = RedisMemoryStore(client, ttl_seconds=config.ttl_seconds)
             except Exception as exc:
                 msg = (
                     f"Redis memory backend unreachable ({type(exc).__name__}: {exc}); "

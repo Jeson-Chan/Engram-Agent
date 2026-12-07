@@ -182,6 +182,103 @@ def test_remove_dual_delete() -> None:
     assert hot.get(t.id) is None and cold.get(t.id) is None
 
 
+def test_cool_hot_tier_demotes_forgotten_weak_and_overflow_preserves_cold() -> None:
+    """cool_hot_tier 仅驱逐 Redis 热层，冷层完整保留；get() 可重新热回填。"""
+    import fakeredis
+
+    from engram.backend.agents.memory.adapters.redis_store import RedisMemoryStore
+
+    hot = RedisMemoryStore(fakeredis.FakeStrictRedis(decode_responses=True), ttl_seconds=86400)
+    cold = _FakeStore()
+    tiered = TieredMemoryStore(hot, cold)
+
+    now = time.time()
+    forgotten = _trace(
+        "forgotten trace",
+        strength=0.9,
+        importance=0.9,
+        last_accessed=now,
+        metadata={"forgotten": True},
+    )
+    weak = _trace(
+        "weak trace",
+        strength=0.2,
+        importance=0.9,
+        last_accessed=now,
+    )
+    old_survivor = _trace(
+        "old survivor",
+        strength=0.8,
+        importance=0.4,
+        last_accessed=now - 200,
+    )
+    top_1 = _trace(
+        "top 1",
+        strength=0.7,
+        importance=0.9,
+        last_accessed=now - 10,
+    )
+    top_2 = _trace(
+        "top 2",
+        strength=0.6,
+        importance=0.8,
+        last_accessed=now - 50,
+    )
+    for tr in (forgotten, weak, old_survivor, top_1, top_2):
+        tiered.add(tr)
+
+    cooled = tiered.cool_hot_tier(max_hot_entries=2, min_strength=0.35, now=now)
+    assert cooled == 3
+
+    # Cooled traces evicted from hot ONLY; cold preserved and layer_of == "cold"
+    for tid in (forgotten.id, weak.id, old_survivor.id):
+        assert hot.contains(tid) is False
+        assert cold.get(tid) is not None
+        assert tiered.layer_of(tid) == "cold"
+
+    # Top 2 survivors remain hot
+    for tid in (top_1.id, top_2.id):
+        assert hot.contains(tid) is True
+        assert tiered.layer_of(tid) == "hot"
+
+    # No pending_hot_evictions polluted by cooling
+    assert tiered.pending_hot_evictions == frozenset()
+
+    # get() on cooled trace promotes/back-fills back to hot
+    promoted = tiered.get(old_survivor.id)
+    assert promoted is not None and promoted.content == "old survivor"
+    assert tiered.layer_of(old_survivor.id) == "hot"
+
+
+def test_cool_hot_tier_uses_decay_policy_and_tolerates_hot_errors() -> None:
+    """decay_policy.compute_strength 决定有效强度；热层移除失败不删冷层也不入 pending_hot_evictions。"""
+    class _FixedDecay:
+        def compute_strength(self, trace: MemoryTrace, now: float) -> float:
+            return 0.1 if "stale" in trace.content else 0.8
+
+    hot, cold = _FakeStore(), _FakeStore()
+    tiered = TieredMemoryStore(hot, cold)
+    stale = _trace("stale memory", strength=0.9)
+    fresh = _trace("fresh memory", strength=0.9)
+    tiered.add(stale)
+    tiered.add(fresh)
+
+    cooled = tiered.cool_hot_tier(max_hot_entries=10, min_strength=0.35, decay_policy=_FixedDecay())
+    assert cooled == 1
+    assert tiered.layer_of(stale.id) == "cold"
+    assert tiered.layer_of(fresh.id) == "hot"
+    assert cold.get(stale.id) is not None
+
+    # Hot remove error must not pollute pending_hot_evictions or delete cold
+    def _boom(_tid: str) -> None:
+        raise ConnectionError("redis down")
+
+    hot.remove = _boom  # type: ignore[method-assign]
+    assert tiered.cool_hot_tier(max_hot_entries=10, min_strength=0.9) == 0
+    assert tiered.pending_hot_evictions == frozenset()
+    assert cold.get(fresh.id) is not None
+
+
 # ── 分区批量删除（memory-management-ui 任务 1.4） ────────────
 
 class _PartitionedStore(_FakeStore):

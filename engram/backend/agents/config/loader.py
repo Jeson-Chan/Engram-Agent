@@ -95,12 +95,21 @@ def _build_sandbox_config() -> SandboxConfig:
 
 def _build_memory_config() -> MemoryConfig:
     """从 ENGRAM_MEMORY_* 环境变量构造 MemoryConfig（懒加载，use 为空=禁用）。"""
+    raw_ttl = os.environ.get("ENGRAM_MEMORY_TTL_SECONDS", "86400").strip() or "86400"
+    ttl_seconds = max(0, int(raw_ttl))
+    raw_hot_max = os.environ.get("ENGRAM_MEMORY_HOT_MAX_ENTRIES", "50").strip() or "50"
+    hot_max_entries = max(1, int(raw_hot_max))
+    raw_hot_min = os.environ.get("ENGRAM_MEMORY_HOT_MIN_STRENGTH", "0.35").strip() or "0.35"
+    hot_min_strength = max(0.0, min(1.0, float(raw_hot_min)))
     return MemoryConfig(
         use=os.environ.get("ENGRAM_MEMORY_USE", ""),
         storage_path=os.environ.get("ENGRAM_MEMORY_STORAGE_PATH", ".engram/memory"),
         # Redis hot tier (issue 06): ENGRAM_REDIS_URL non-empty ->
         # L3 store built as RedisMemoryStore
         redis_url=os.environ.get("ENGRAM_REDIS_URL", ""),
+        ttl_seconds=ttl_seconds,
+        hot_max_entries=hot_max_entries,
+        hot_min_strength=hot_min_strength,
         enable_recall=os.environ.get("ENGRAM_MEMORY_ENABLE_RECALL", "true").lower() != "false",
         enable_extract=os.environ.get("ENGRAM_MEMORY_ENABLE_EXTRACT", "false").lower() == "true",
         token_budget=int(os.environ.get("ENGRAM_MEMORY_TOKEN_BUDGET", "2000") or "2000"),

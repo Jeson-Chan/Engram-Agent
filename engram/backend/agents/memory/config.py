@@ -64,6 +64,9 @@ class MemoryConfig:
     # (partitioned keys + TTL eviction) replacing the Markdown single-file
     # truth source; empty = keep MarkdownFileStore as-is
     redis_url: str = ""
+    ttl_seconds: int = 86400
+    hot_max_entries: int = 50
+    hot_min_strength: float = 0.35
 
 
 # STARTUP_ONLY 字段（变更需重启，与 sandbox 同款）

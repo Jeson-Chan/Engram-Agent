@@ -49,12 +49,14 @@
 | `ENGRAM_MEMORY_CONNECT_TIMEOUT` | （空） | `engram/backend/agents/memory/adapters/pg_store.py`<br>`engram/backend/agents/memory/strategies/default/strategy.py` | 记忆后端（Postgres/Redis）连接超时秒数（默认 3） |
 | `ENGRAM_MEMORY_ENABLE_EXTRACT` | false | `engram/backend/agents/config/loader.py` | 实时抽取开关（after_model） |
 | `ENGRAM_MEMORY_ENABLE_RECALL` | true | `engram/backend/agents/config/loader.py` | 记忆召回开关（before_model） |
+| `ENGRAM_MEMORY_HOT_MAX_ENTRIES` | 50 | `engram/backend/agents/config/loader.py` | 热层（Redis）最大记忆条目数，超出时降温至冷层（默认 50） |
+| `ENGRAM_MEMORY_HOT_MIN_STRENGTH` | 0.35 | `engram/backend/agents/config/loader.py` | 热层（Redis）最低记忆强度阈值，低于时降温至冷层（默认 0.35） |
 | `ENGRAM_MEMORY_PG_DSN` | （空） | `engram/backend/agents/memory/strategies/default/strategy.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/cli/probes.py`<br>`engram/backend/app/demo/seed.py`<br>`engram/backend/app/tui/guide_screen.py`<br>`engram/backend/app/tui/settings_screen.py` | 记忆冷层 Postgres DSN（compose 注入） |
 | `ENGRAM_MEMORY_PHASE2_ENABLED` | false | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/tui/settings_screen.py` | L5 自动沉淀（Phase 2） |
 | `ENGRAM_MEMORY_PHASE2_TURNS` | 3 | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/tui/settings_screen.py` | 自动沉淀触发轮数 |
 | `ENGRAM_MEMORY_STORAGE_PATH` | .engram/memory | `engram/backend/agents/config/loader.py` | 记忆 Markdown 持久化根目录 |
 | `ENGRAM_MEMORY_TOKEN_BUDGET` | 2000 | `engram/backend/agents/config/loader.py` | 召回注入 token 预算上限 |
-| `ENGRAM_MEMORY_TTL_SECONDS` | （空） | `engram/backend/agents/memory/adapters/redis_store.py` | 热层 TTL 覆盖（秒，测试/演示） |
+| `ENGRAM_MEMORY_TTL_SECONDS` | 86400 / （空） | `engram/backend/agents/config/loader.py`<br>`engram/backend/agents/memory/adapters/redis_store.py` | 热层 TTL 覆盖（秒，0=永久，默认 86400） |
 | `ENGRAM_MEMORY_USE` | （空） | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/tui/settings_screen.py` | 记忆主 Provider（空=禁用；default=Markdown+BM25） |
 | `ENGRAM_MULTIAGENT_AUTO_APPROVE` | True | `engram/backend/agents/multiagent/config.py` | specialist 调用自动批准 |
 | `ENGRAM_MULTIAGENT_DB_PATH` | .engram/multiagent.db | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
