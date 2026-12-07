@@ -114,6 +114,7 @@ _PURPOSES: dict[str, str] = {
     "ENGRAM_LLM_REQUEST_TIMEOUT": "LLM 单请求超时（秒）",
     "ENGRAM_LLM_MAX_RETRIES": "LLM SDK 重试次数",
     "ENGRAM_INTERNAL_LLM_TIMEOUT": "内部辅助 LLM 调用超时（秒）",
+    "ENGRAM_LOCALE": "界面语言（zh=简体中文 / en=English，默认 zh）",
 }
 
 _PREFIX_PURPOSES: tuple[tuple[re.Pattern[str], str], ...] = (

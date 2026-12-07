@@ -22,7 +22,12 @@ from engram.backend.agents.intent import default_intent_tree
 from engram.backend.agents.prompts import get_prompt_manager
 from engram.backend.app.cli.banner import render_banner
 from engram.backend.app.cli.command_completer import SlashCommandCompleter
-from engram.backend.app.cli.commands import get_registry, handle_command
+from engram.backend.app.cli.commands import (
+    build_report_summary_panel,
+    get_registry,
+    handle_command,
+    parse_report_arg,
+)
 from engram.backend.app.cli.status_bar import build_bottom_toolbar
 from engram.backend.app.cli.stream_handler import StreamRenderer
 from engram.backend.app.client.gateway_client import (
@@ -322,6 +327,7 @@ async def _run_chat_async(
             "tools": list(status_data.get("tools") or []),
             "session_id": session_id,
             "thread_id": thread_id,
+            "user_id": "default-user",
         }
 
         def _skill_names_provider() -> list[str]:
@@ -376,21 +382,30 @@ async def _run_chat_async(
                 con.print(f"[bold]你好，我是 Engram。[/bold] mode: {cli_state['mode']}")
                 con.print("[dim]/report 生成报告 | /expert 深度研究 | /default 轻量对话 | /help 全部命令[/dim]\n")
 
-        async def _trigger_report(topic: str | None) -> None:
+        async def _trigger_report(pending: str | dict[str, Any] | None) -> None:
             if cli_state["mode"] == "expert":
                 con.print("[yellow]expert 模式已自动生成报告，无需手动触发。[/yellow]\n")
                 return
+            topic, full = parse_report_arg(pending)
             try:
                 res = await async_client.generate_report(session_id, topic=topic or None)
             except Exception as exc:
                 con.print(f"[red]✗ 报告生成失败: {exc}[/red]\n")
                 return
             report_text = str(res.get("final_report") or "")
-            if report_text:
-                con.print(Markdown(report_text))
-            if res.get("artifact_path"):
-                con.print(f"[dim]report saved: {res['artifact_path']}[/dim]\n")
+            cli_state["_last_report_markdown"] = report_text
+            cli_state["_last_report_unexpanded"] = (not full) and bool(report_text)
+            if full:
+                if report_text:
+                    con.print(Markdown(report_text))
+                if res.get("artifact_path"):
+                    con.print(f"[dim]report saved: {res['artifact_path']}[/dim]\n")
+                else:
+                    con.print()
             else:
+                con.print(
+                    build_report_summary_panel(res, topic=topic, final_report=report_text)
+                )
                 con.print()
 
         def _handle_report_intent(intent: Any, _rt: Any) -> bool:
@@ -427,7 +442,8 @@ async def _run_chat_async(
                 continue
 
             if prompt.startswith("/"):
-                should_exit = handle_command(
+                should_exit = await asyncio.to_thread(
+                    handle_command,
                     prompt,
                     con,
                     renderer,
@@ -517,7 +533,7 @@ async def _run_chat_async(
                         try:
                             runs = await async_client.get_runs(session_id)
                             if runs:
-                                latest = runs[-1]
+                                latest = runs[0]
                                 con.print(
                                     f"[dim]最新 Run：{latest.get('run_id', '?')} ({latest.get('status', '?')})[/dim]"
                                 )

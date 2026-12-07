@@ -1,108 +1,98 @@
-"""Engram CLI banner — rich 渲染，memory 主变体（紫→青渐变）。
-
-与 GitHub 展示的 wordmark（logo/ 的 ascii.rest memory 变体：tall 点阵、
-▓ 满格字符、#7c6ff0→#45c4b8 渐变）同一设计系统——仓库 README badge、
-og-image、TUI/CLI 启动 banner 读作一体。
-
-不再用 colorama 手写 ANSI 码——rich Text + Style（避免与 rich Console 冲突）。
-"""
+"""Engram CLI banner — Industrial Stencil pure-char wordmark & nameplate."""
 
 from __future__ import annotations
 
 from rich.text import Text
 
-# memory 变体渐变：violet -> teal（logo/README.md 的主变体色对，7 行内插）
-_GRADIENT = [
-    "#7C6FF0",  # violet（brand 紫）
-    "#756FEE",
-    "#6E6DE9",
-    "#616CDF",
-    "#5275D2",
-    "#4B8AC9",
-    "#45C4B8",  # teal（brand 青）
-]
-_VERSION_COLOR = "#45C4B8"  # teal
+from engram.backend.app.i18n import t
 
-# ENGRAM wordmark —— GitHub 展示同款 tall 点阵（docs/assets/engram-banner.txt）。
-# 6 行 ▓ 满格；渐变按行插值。
+_LETTER_COLOR = "#F2F2EE"
+_SHADOW_COLOR = "#3A3F47"
+_ACCENT_COLOR = "#EA580C"
+
+# 6-row heavy block stencil wordmark (E N G R A M) with Neubrutalist hard offset shadow ░
 _PIXEL_ENGRAM = [
-    "▓▓▓▓▓▓▓▓▓▓  ▓▓      ▓▓    ▓▓▓▓▓▓    ▓▓▓▓▓▓▓▓      ▓▓▓▓▓▓    ▓▓      ▓▓",
-    "▓▓          ▓▓      ▓▓  ▓▓      ▓▓  ▓▓      ▓▓  ▓▓      ▓▓  ▓▓▓▓  ▓▓▓▓",
-    "▓▓          ▓▓▓▓    ▓▓  ▓▓          ▓▓      ▓▓  ▓▓      ▓▓  ▓▓  ▓▓  ▓▓",
-    "▓▓▓▓▓▓▓▓    ▓▓  ▓▓  ▓▓  ▓▓  ▓▓▓▓▓▓  ▓▓▓▓▓▓▓▓    ▓▓▓▓▓▓▓▓▓▓  ▓▓  ▓▓  ▓▓",
-    "▓▓          ▓▓    ▓▓▓▓  ▓▓      ▓▓  ▓▓  ▓▓      ▓▓      ▓▓  ▓▓      ▓▓",
-    "▓▓          ▓▓      ▓▓  ▓▓      ▓▓  ▓▓    ▓▓    ▓▓      ▓▓  ▓▓      ▓▓",
-    "▓▓▓▓▓▓▓▓▓▓  ▓▓      ▓▓    ▓▓▓▓▓▓    ▓▓      ▓▓  ▓▓      ▓▓  ▓▓      ▓▓",
+    "████████░  ███░    ██░  ████████░  ███████░    ██████░   ███░   ███░",
+    "██░░░░░░░  ████░   ██░  ██░░░░░░░  ██░   ██░  ██░   ██░  ████░ ████░",
+    "██████░░░  ██░██░  ██░  ██░  ████░ ███████░   ████████░  ██░████░██░",
+    "██░░░░░░░  ██░ ██░ ██░  ██░    ██░ ██░  ██░   ██░   ██░  ██░ ░░░ ██░",
+    "████████░  ██░  █████░  ████████░  ██░   ██░  ██░   ██░  ██░     ██░",
+    " ░░░░░░░░   ░░░  ░░░░░   ░░░░░░░░   ░░    ░░   ░░    ░░   ░░      ░░",
+]
+
+# Compact variant for narrow terminals (< 78 columns)
+_COMPACT_ENGRAM = [
+    "████░ ██░ █░ █████░ ████░░  ███░  ██░  ██░",
+    "█░░░░ ███░█░ █░░░░░ █░  █░ █░  █░ ███░███░",
+    "███░░ █░███░ █░ ██░ ████░░ █████░ █░███░█░",
+    "█░░░░ █░ ██░ █░  █░ █░ █░  █░  █░ █░ ░  █░",
+    "████░ █░  █░ █████░ █░  █░ █░  █░ █░    █░",
+    " ░░░░  ░   ░  ░░░░░  ░   ░  ░   ░  ░     ░",
 ]
 
 
-def _gradient_for(rows: list[str]) -> list[str]:
-    """逐行插值渐变（行数任意——7 色 gradient 映射到行数）。
-
-    6 行时取首尾间均匀采样（首尾必是 violet/teal，与 web 版一致）。
-    """
-    n = len(rows)
-    if n == len(_GRADIENT):
-        return list(_GRADIENT)
-    out = []
-    for i in range(n):
-        t = i / (n - 1) if n > 1 else 0
-        pos = t * (len(_GRADIENT) - 1)
-        lo = int(pos)
-        hi = min(lo + 1, len(_GRADIENT) - 1)
-        frac = pos - lo
-        # 简单 hex 线性插值
-        def mix(a: str, b: str, f: float) -> str:
-            ia = int(a[1:], 16)
-            ib = int(b[1:], 16)
-            r = int(((ia >> 16) & 255) * (1 - f) + ((ib >> 16) & 255) * f)
-            g = int(((ia >> 8) & 255) * (1 - f) + ((ib >> 8) & 255) * f)
-            bl = int((ia & 255) * (1 - f) + (ib & 255) * f)
-            return f"#{r:02X}{g:02X}{bl:02X}"
-
-        out.append(mix(_GRADIENT[lo], _GRADIENT[hi], frac))
-    return out
+def _append_stencil_row(target: Text, row: str) -> None:
+    """Append a stencil row styling solid block glyphs vs offset shadow."""
+    idx = 0
+    n = len(row)
+    while idx < n:
+        ch = row[idx]
+        if ch == "█":
+            end = idx + 1
+            while end < n and row[end] == "█":
+                end += 1
+            target.append(row[idx:end], style=_LETTER_COLOR)
+            idx = end
+        elif ch == "░":
+            end = idx + 1
+            while end < n and row[end] == "░":
+                end += 1
+            target.append(row[idx:end], style=_SHADOW_COLOR)
+            idx = end
+        else:
+            end = idx + 1
+            while end < n and row[end] not in ("█", "░"):
+                end += 1
+            target.append(row[idx:end])
+            idx = end
 
 
-def render_logo() -> Text:
-    """仅返回渐变 wordmark（不含版本/tagline），供 TUI 居中展示。
-
-    每行独立着色，行尾不留多余空格，便于 ``width: auto`` 容器精确居中。
-    """
+def render_logo(*, compact: bool = False) -> Text:
+    """Return the pure-Unicode stencil ENGRAM wordmark for TUI centering."""
+    rows = _COMPACT_ENGRAM if compact else _PIXEL_ENGRAM
     result = Text(justify="center")
-    gradient = _gradient_for(_PIXEL_ENGRAM)
-    for idx, row in enumerate(_PIXEL_ENGRAM):
-        result.append(row, style=gradient[idx])
-        if idx < len(_PIXEL_ENGRAM) - 1:
+    for idx, row in enumerate(rows):
+        _append_stencil_row(result, row)
+        if idx < len(rows) - 1:
             result.append("\n")
     return result
 
 
-def render_banner(text: str = "ENGRAM") -> Text:
-    """返回 rich Text 对象，供 console.print() 渲染。
-
-    memory 主变体 wordmark + 版本号 + tagline。不用手写 ANSI 码。
-    """
+def render_banner(text: str = "ENGRAM", *, compact: bool = False) -> Text:
+    """Return a rich ``Text`` banner with stencil wordmark and industrial nameplate."""
     result = Text()
-
     upper = text.upper()
     if upper == "ENGRAM":
-        gradient = _gradient_for(_PIXEL_ENGRAM)
-        for idx, row in enumerate(_PIXEL_ENGRAM):
-            result.append(row, style=gradient[idx])
+        rows = _COMPACT_ENGRAM if compact else _PIXEL_ENGRAM
+        for idx, row in enumerate(rows):
+            _append_stencil_row(result, row)
             result.append("\n")
     else:
-        result.append(upper, style=_GRADIENT[0])
+        result.append(upper, style=f"bold {_LETTER_COLOR}")
         result.append("\n")
 
     result.append("\n")
-    result.append("v1.0.0", style=_VERSION_COLOR)
-    result.append("  ·  Long-term memory research agent\n", style="dim")
+    result.append("[ ", style=_SHADOW_COLOR)
+    result.append("ENGRAM // SYS.V1.0", style=f"bold {_ACCENT_COLOR}")
+    result.append(" ]  ·  [ ", style=_SHADOW_COLOR)
+    result.append(t("banner.tagline"), style=_LETTER_COLOR)
+    result.append(" ]\n", style=_SHADOW_COLOR)
     return result
 
 
 def print_banner() -> None:
-    """CLI 启动打印（console.print 由调用方持有）。"""
+    """Print the Engram CLI startup banner to stdout."""
     from rich.console import Console
 
-    Console().print(render_banner())
+    con = Console()
+    con.print(render_banner(compact=con.width < 78))

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from engram.backend.app.cli.command_completer import completion_candidates
 from engram.backend.app.cli.commands import get_registry
+from engram.backend.app.i18n import get_locale, set_locale
 
 
 def _texts(items) -> list[str]:
@@ -51,9 +52,14 @@ def test_skill_empty_arg_subcommands_only():
 
 
 def test_model_arg_providers():
-    items = completion_candidates("/model qw", get_registry(), providers=["qwen", "deepseek"])
-    assert _texts(items) == ["qwen"]
-    assert items[0].meta == "provider"
+    orig = get_locale()
+    try:
+        set_locale("zh")
+        items = completion_candidates("/model qw", get_registry(), providers=["qwen", "deepseek"])
+        assert _texts(items) == ["qwen"]
+        assert items[0].meta == "模型服务商"
+    finally:
+        set_locale(orig)
 
 
 def test_effort_levels():
@@ -61,9 +67,35 @@ def test_effort_levels():
     assert _texts(items) == ["medium"]
 
 
-def test_unsupported_arg_no_candidates():
-    # /report 参数位无补全
+def test_report_and_noarg_usage_hints():
+    # /report 参数位：--full + [topic]（非可插入提示）
+    rep_cands = completion_candidates("/report ", get_registry())
+    assert _texts(rep_cands) == ["--full", "[topic]"]
+    assert rep_cands[0].insertable is True
+    assert rep_cands[1].insertable is False
     assert completion_candidates("/report t", get_registry()) == []
+
+    # 无参命令仅展示各自 usage 提示（不可插入）
+    for cmd in ("/help", "/expert", "/default", "/guide", "/expand", "/tools", "/thread"):
+        cands = completion_candidates(f"{cmd} ", get_registry())
+        assert len(cands) == 1
+        assert cands[0].text == cmd
+        assert cands[0].insertable is False
+
+
+def test_memory_mcp_thinking_lang_isolated_completions():
+    assert _texts(completion_candidates("/memory ", get_registry())) == [
+        "save", "consolidate", "stats",
+    ]
+    save_arg = completion_candidates("/memory save ", get_registry())
+    assert len(save_arg) == 1 and save_arg[0].text == "[n]" and save_arg[0].insertable is False
+    assert completion_candidates("/memory consolidate ", get_registry()) == []
+    assert completion_candidates("/memory stats ", get_registry()) == []
+
+    assert _texts(completion_candidates("/mcp ", get_registry())) == ["list", "reload"]
+    assert _texts(completion_candidates("/thinking ", get_registry())) == ["on", "off"]
+    assert _texts(completion_candidates("/lang ", get_registry())) == ["zh", "en"]
+    assert "/remember" not in _texts(completion_candidates("/", get_registry(), limit=50))
 
 
 def test_rounds_and_window_show_value_hint():

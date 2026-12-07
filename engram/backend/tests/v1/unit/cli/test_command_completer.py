@@ -92,8 +92,19 @@ def test_skill_full_name_completes():
 
 
 def test_hint_candidates_are_not_insertable():
-    """/rounds /window 的 <n> 是展示提示，CLI 端不得作为补全插入。"""
+    """/rounds /window /memory save 的 <n>/[n] 及无参命令 usage 均为非可插入提示，CLI 端不得插入。"""
     c = SlashCommandCompleter(get_registry())
     assert _completions(c, "/rounds ") == []
     assert _completions(c, "/window ") == []
     assert _completions(c, "/rounds 5") == []
+    assert _completions(c, "/memory save ") == []
+    assert _completions(c, "/help ") == []
+
+
+def test_memory_mcp_thinking_lang_report_completer():
+    c = SlashCommandCompleter(get_registry())
+    assert _completions(c, "/memory ") == ["save", "consolidate", "stats"]
+    assert _completions(c, "/mcp ") == ["list", "reload"]
+    assert _completions(c, "/thinking ") == ["on", "off"]
+    assert _completions(c, "/lang ") == ["zh", "en"]
+    assert _completions(c, "/report ") == ["--full"]

@@ -13,13 +13,15 @@ TUI 用 ``completion_candidates`` 直接驱动补全浮层。
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any
 
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.document import Document
 
-from engram.backend.app.cli.registry import CommandRegistry
+from engram.backend.app.cli.registry import CommandRegistry, CommandSpec
+from engram.backend.app.i18n import t
 
 # /skill 子命令清单——单一来源（simplify-skill-commands-and-wire-evolution）：
 # usage 帮助（commands.py）与补全器共用本常量，不再两处维护。
@@ -28,7 +30,28 @@ _SKILL_SUBS_NOARG = ("off",)
 _SKILL_SUBS_WITHARG = ("list", "evolve", "info")
 _SKILL_SUBCOMMANDS = ("list", "off", "evolve", "info")
 _PROMPT_SUBCOMMANDS = ("list", "show", "reload")
+_MEMORY_SUBCOMMANDS = ("save", "consolidate", "stats")
+_MCP_SUBCOMMANDS = ("list", "reload")
+_THINKING_OPTIONS = ("on", "off")
+_LANG_OPTIONS = ("zh", "en")
 _EFFORT_LEVELS = ("off", "low", "medium", "high")
+_NOARG_COMMANDS = frozenset({
+    "/help",
+    "/expert",
+    "/default",
+    "/guide",
+    "/expand",
+    "/tools",
+    "/thread",
+})
+
+
+def _spec_description(spec: CommandSpec) -> str:
+    if spec.source != "builtin":
+        return spec.description
+    key = f"cmd.{spec.name}.desc"
+    translated = t(key)
+    return spec.description if translated == key else translated
 
 
 @dataclass(frozen=True)
@@ -50,7 +73,7 @@ def completion_candidates(
     registry: CommandRegistry,
     skill_names: list[str] | None = None,
     providers: list[str] | None = None,
-    limit: int = 8,
+    limit: int = 50,
 ) -> list[CompletionCandidate]:
     """光标前文本 → 候选列表（前缀过滤、子命令优先、最多 limit 条）。"""
     line = text_before_cursor.lstrip()
@@ -64,7 +87,7 @@ def completion_candidates(
     if len(tokens) == 1 and not trailing_space:
         word = tokens[0].lower()
         out = [
-            CompletionCandidate(spec.name, spec.description)
+            CompletionCandidate(spec.name, _spec_description(spec))
             for spec in registry.list_all()
             if spec.name.lower().startswith(word)
         ]
@@ -72,7 +95,7 @@ def completion_candidates(
 
     if len(tokens) == 0:
         return []
-    cmd = tokens[0]
+    cmd = tokens[0].lower()
     current = "" if trailing_space else tokens[-1]
     cur_lower = current.lower()
 
@@ -87,31 +110,29 @@ def completion_candidates(
     def _filter(values: tuple[str, ...] | list[str], meta: str) -> list[CompletionCandidate]:
         return [CompletionCandidate(v, meta) for v in values if v.lower().startswith(cur_lower)][:limit]
 
+    def _filter_mapped(values: tuple[str, ...], meta_map: dict[str, str]) -> list[CompletionCandidate]:
+        return [
+            CompletionCandidate(v, meta_map[v])
+            for v in values
+            if v.lower().startswith(cur_lower)
+        ][:limit]
+
     if cmd == "/skill":
-        # 首参身份分流（fix-tui-smoke-issues 补录 + fix-skill-command-and-panel-polish
-        # 单一来源）：子命令（无参组/带参组）或 skill 名（激活式）。
-        # 位置变量（光标在哪个参数位、该位是否已完成）：
         names = list(skill_names or [])
         pos1 = tokens[1].lower() if len(tokens) >= 2 else ""
         cursor_in_pos1 = len(tokens) == 2 and not trailing_space
-        pos1_done = not cursor_in_pos1  # trailing（位空+已完成）或已在 pos2
-        # trailing space = 光标前是空格、当前参数位为空（"/skill enable " 光标在 pos2 空位）
+        pos1_done = not cursor_in_pos1
         cursor_in_pos2 = (len(tokens) == 2 and trailing_space) or (
             len(tokens) == 3 and not trailing_space
         )
-        # 带参子命令中第二参支持补全 skill 名的（list 接自由查询词，不补 skill 名）
         _SUB_TAKES_SKILL_NAME = ("evolve", "info")
 
         def _subs_meta() -> list[CompletionCandidate]:
-            """子命令候选：meta 按组标注用途（单一来源口径）。
-
-            封闭清单不截断（limit 只约束 skill 名候选）——4 个子命令全量呈现。
-            """
             meta_map = {
-                "off": "关闭当前会话的强制 skill 激活",
-                "list": "列出或按关键词搜索 skill（[query]）",
-                "evolve": "触发自进化巡检、修复或新建 skill（[<name>|new]）",
-                "info": "查看 skill 指标、进化与评估详情（[<name>]）",
+                "off": t("comp.skill.off"),
+                "list": t("comp.skill.list"),
+                "evolve": t("comp.skill.evolve"),
+                "info": t("comp.skill.info"),
             }
             return [
                 CompletionCandidate(s, meta_map.get(s, "subcommand"))
@@ -121,7 +142,7 @@ def completion_candidates(
 
         def _names_meta() -> list[CompletionCandidate]:
             return [
-                CompletionCandidate(n, "skill — 激活")
+                CompletionCandidate(n, t("comp.skill.activate"))
                 for n in names
                 if n.lower().startswith(cur_lower)
             ][:limit]
@@ -129,64 +150,139 @@ def completion_candidates(
         def _evolve_pos2_meta() -> list[CompletionCandidate]:
             out: list[CompletionCandidate] = []
             if "new".startswith(cur_lower):
-                out.append(CompletionCandidate("new", "从模式沉淀新 skill（[name] <pattern>）"))
+                out.append(CompletionCandidate("new", t("comp.skill.evolve.new")))
             out.extend(_names_meta())
             return out
 
         if len(tokens) == 1:
-            # "/skill " —— 空首参位：子命令优先，无命中补 skill 名
             subs = _subs_meta()
             if subs:
                 return subs
             return _names_meta()
         if pos1 in _SKILL_SUBCOMMANDS:
-            # 首参是子命令
             if cursor_in_pos1:
-                return _subs_meta()  # 零增益（CLI Tab 加空格）
+                return _subs_meta()
             if pos1_done:
                 if pos1 in _SUB_TAKES_SKILL_NAME:
                     if cursor_in_pos2:
                         return _evolve_pos2_meta() if pos1 == "evolve" else _names_meta()
-                    return []  # pos2_done：重复根因切断点
-                return []  # off / list 完成即止
+                    return []
+                return []
             if cursor_in_pos2:
                 return _evolve_pos2_meta() if pos1 == "evolve" else _names_meta()
         if pos1 in {n.lower() for n in names}:
-            # 首参是 skill 名（激活式）
             if cursor_in_pos1:
-                return _names_meta()  # 零增益候选（CLI Tab 加空格）
-            return []  # 名字已完成：不给第二层（"/skill x x" 根因切断点）
-        # 首参是前缀输入中：子命令优先，无命中补 skill 名（纠错路径）
+                return _names_meta()
+            return []
         if cursor_in_pos1:
             subs = _subs_meta()
             if subs:
                 return subs
             return _names_meta()
         return []
-    if cmd == "/model":
-        # 单参数命令：参数已填后不再出候选（防止 Tab 接受 → Changed → 再弹循环）
+
+    if cmd == "/memory":
+        pos1 = tokens[1].lower() if len(tokens) >= 2 else ""
+        cursor_in_pos2 = (len(tokens) == 2 and trailing_space) or (
+            len(tokens) == 3 and not trailing_space
+        )
+        if at_first_arg:
+            return _filter_mapped(
+                _MEMORY_SUBCOMMANDS,
+                {
+                    "save": t("comp.memory.save"),
+                    "consolidate": t("comp.memory.consolidate"),
+                    "stats": t("comp.memory.stats"),
+                },
+            )
+        if pos1 == "save" and cursor_in_pos2:
+            return [CompletionCandidate("[n]", t("usage./memory.save.arg"), insertable=False)]
+        return []
+
+    if cmd == "/mcp":
         if first_arg_filled:
             return []
-        return _filter(list(providers or []), "provider")
+        return _filter_mapped(
+            _MCP_SUBCOMMANDS,
+            {
+                "list": t("comp.mcp.list"),
+                "reload": t("comp.mcp.reload"),
+            },
+        )
+
+    if cmd == "/thinking":
+        if first_arg_filled:
+            return []
+        return _filter_mapped(
+            _THINKING_OPTIONS,
+            {
+                "on": t("comp.thinking.on"),
+                "off": t("comp.thinking.off"),
+            },
+        )
+
+    if cmd == "/lang":
+        if first_arg_filled:
+            return []
+        return _filter_mapped(
+            _LANG_OPTIONS,
+            {
+                "zh": t("comp.lang.zh"),
+                "en": t("comp.lang.en"),
+            },
+        )
+
+    if cmd == "/report":
+        if len(tokens) == 1 and trailing_space:
+            return [
+                CompletionCandidate("--full", t("usage./report.full")),
+                CompletionCandidate("[topic]", t("usage./report.topic"), insertable=False),
+            ]
+        if len(tokens) == 2 and not trailing_space:
+            if "--full".startswith(cur_lower):
+                return [CompletionCandidate("--full", t("usage./report.full"))]
+            return []
+        if len(tokens) == 2 and trailing_space and tokens[1].lower() == "--full":
+            return [CompletionCandidate("[topic]", t("usage./report.topic"), insertable=False)]
+        return []
+
+    if cmd == "/model":
+        if first_arg_filled:
+            return []
+        return _filter(list(providers or []), t("comp.model.provider"))
+
     if cmd == "/effort":
         if first_arg_filled:
             return []
-        return _filter(_EFFORT_LEVELS, "level")
+        return _filter(_EFFORT_LEVELS, t("comp.effort.level"))
+
     if cmd == "/prompt":
         if first_arg_filled:
             return []
-        return _filter(_PROMPT_SUBCOMMANDS, "subcommand")
-    # spec command-completion：/rounds /window 参数位显示取值提示（不强制选中、
-    # 不可插入——用户要自己敲数字，补全不能把 "<n>" 写进输入框）。
-    # 提示只在空参数位展示（已填数字/ off 后不再弹）。
+        return _filter_mapped(
+            _PROMPT_SUBCOMMANDS,
+            {
+                "list": t("comp.prompt.list"),
+                "show": t("comp.prompt.show"),
+                "reload": t("comp.prompt.reload"),
+            },
+        )
+
     if cmd == "/rounds":
         if not at_first_arg:
             return []
-        return [CompletionCandidate("<n>", "轮数（≥1 整数）/ off", insertable=False)]
+        return [CompletionCandidate("<n>", t("comp.rounds.arg"), insertable=False)]
+
     if cmd == "/window":
         if not at_first_arg:
             return []
-        return [CompletionCandidate("<n>", "token 数（≥1000）/ off", insertable=False)]
+        return [CompletionCandidate("<n>", t("comp.window.arg"), insertable=False)]
+
+    if cmd in _NOARG_COMMANDS:
+        if at_first_arg and trailing_space:
+            return [CompletionCandidate(cmd, t(f"usage.{cmd}"), insertable=False)]
+        return []
+
     return []
 
 
@@ -203,7 +299,7 @@ class SlashCommandCompleter(Completer):
         self._skill_provider = skill_provider
         self._provider_provider = provider_provider
 
-    def get_completions(self, document: Document, complete_event):  # type: ignore[no-untyped-def]
+    def get_completions(self, document: Document, complete_event: Any) -> Iterator[Completion]:
         def _safe(fn: Callable[[], list[str]] | None) -> list[str]:
             if fn is None:
                 return []

@@ -192,3 +192,69 @@ def test_probe_deployment_docker_env(monkeypatch):
     result = probe_deployment()
     assert result.available is True
     assert "docker" in result.detail
+
+
+def test_probe_pg_deduplicates_candidate_dsns(monkeypatch):
+    import psycopg
+
+    seen_dsns: list[str] = []
+
+    def _fail_connect(candidate, **kw):
+        seen_dsns.append(candidate)
+        raise OSError("refused")
+
+    dup_dsn = "postgresql://u:p@db.internal:5432/engram"
+    monkeypatch.setenv("ENGRAM_MEMORY_PG_DSN", dup_dsn)
+    monkeypatch.setenv("ENGRAM_CHECKPOINT_DSN", f"  {dup_dsn}  ")
+    monkeypatch.setattr(psycopg, "connect", _fail_connect)
+
+    result = probes.probe_pg(dsn=dup_dsn)
+    assert result.available is False
+    # 相同 DSN（含空格变体）去重后仅尝试 1 次，加上默认兜底 DSN 共 2 次
+    assert seen_dsns == [dup_dsn, probes._DEFAULT_PG_DSN]
+
+
+def test_probe_all_concurrent_order_and_failure_isolation(monkeypatch, tmp_path: Path):
+    import threading
+
+    barrier = threading.Barrier(2, timeout=2.0)
+
+    def _p_docker():
+        barrier.wait()
+        return probes.ProbeResult("docker", True, "ok")
+
+    def _p_pg():
+        barrier.wait()
+        return probes.ProbeResult("pg", False, "no pg")
+
+    def _p_redis():
+        raise RuntimeError("redis probe exploded")
+
+    monkeypatch.setattr(probes, "probe_docker", _p_docker)
+    monkeypatch.setattr(probes, "probe_pg", _p_pg)
+    monkeypatch.setattr(probes, "probe_redis", _p_redis)
+    monkeypatch.setattr(probes, "probe_node", lambda: probes.ProbeResult("node", True, "v20"))
+    monkeypatch.setattr(
+        probes, "probe_mcp_config", lambda _root: probes.ProbeResult("mcp_config", False, "none")
+    )
+    monkeypatch.setattr(probes, "probe_llm", lambda: probes.ProbeResult("llm", True, "ok"))
+    monkeypatch.setattr(probes, "probe_tavily", lambda: probes.ProbeResult("tavily", False, "off"))
+    monkeypatch.setattr(
+        probes, "probe_deployment", lambda: probes.ProbeResult("deployment", False, "venv")
+    )
+
+    results = probes.probe_all(tmp_path)
+    assert list(results.keys()) == [
+        "docker",
+        "pg",
+        "redis",
+        "node",
+        "mcp_config",
+        "llm",
+        "tavily",
+        "deployment",
+    ]
+    assert results["docker"].available is True
+    assert results["pg"].available is False
+    assert results["redis"].available is False
+    assert "RuntimeError" in results["redis"].detail

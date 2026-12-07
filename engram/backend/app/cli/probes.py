@@ -7,11 +7,13 @@
 """
 from __future__ import annotations
 
+import concurrent.futures
 import math
 import os
 import shutil
 import socket
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -103,17 +105,21 @@ def probe_redis(url: str | None = None, timeout: float = 1.5) -> ProbeResult:
 
 def probe_pg(dsn: str | None = None, timeout: float = 1.5) -> ProbeResult:
     """Postgres 可达性（默认探测 compose 暴露的 localhost:5432）。"""
-    candidates = [
+    raw_candidates = [
         dsn,
         os.environ.get("ENGRAM_MEMORY_PG_DSN", ""),
         os.environ.get("ENGRAM_CHECKPOINT_DSN", ""),
         _DEFAULT_PG_DSN,
     ]
+    seen_dsns: set[str] = set()
+    candidates: list[str] = []
+    for raw in raw_candidates:
+        cleaned = (raw or "").strip()
+        if cleaned and cleaned not in seen_dsns:
+            seen_dsns.add(cleaned)
+            candidates.append(cleaned)
     last_error = ""
     for candidate in candidates:
-        candidate = (candidate or "").strip()
-        if not candidate:
-            continue
         hp = _host_port_from_url(candidate, 5432)
         label = f"{hp[0]}:{hp[1]}" if hp else "Postgres"
         try:
@@ -248,16 +254,30 @@ def probe_deployment() -> ProbeResult:
     )
 
 
+def _safe_run_probe(name: str, fn: Callable[[], ProbeResult]) -> ProbeResult:
+    try:
+        return fn()
+    except Exception as exc:  # noqa: BLE001 - 探测必须绝不抛
+        return ProbeResult(name, False, f"{name} 探测异常（{type(exc).__name__}）")
+
+
 def probe_all(project_root: Path) -> dict[str, ProbeResult]:
-    """运行全部探测（固定顺序，便于稳定输出）。"""
-    results = [
-        probe_docker(),
-        probe_pg(),
-        probe_redis(),
-        probe_node(),
-        probe_mcp_config(project_root),
-        probe_llm(),
-        probe_tavily(),
-        probe_deployment(),
+    """并发运行全部探测（返回固定键顺序，单探测异常隔离不抛）。"""
+    # 通过 lambda 延迟解析模块全局函数名，保持测试 monkeypatch(probes.probe_*) 兼容性
+    tasks: list[tuple[str, Callable[[], ProbeResult]]] = [
+        ("docker", lambda: probe_docker()),
+        ("pg", lambda: probe_pg()),
+        ("redis", lambda: probe_redis()),
+        ("node", lambda: probe_node()),
+        ("mcp_config", lambda: probe_mcp_config(project_root)),
+        ("llm", lambda: probe_llm()),
+        ("tavily", lambda: probe_tavily()),
+        ("deployment", lambda: probe_deployment()),
     ]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        futures = [
+            (name, executor.submit(_safe_run_probe, name, fn))
+            for name, fn in tasks
+        ]
+        results = [fut.result() for _, fut in futures]
     return {result.name: result for result in results}

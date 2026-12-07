@@ -1,58 +1,61 @@
-"""Banner 测试 — memory 主变体 wordmark（GitHub 同款 tall 点阵 + 紫青渐变）。"""
+"""Banner 测试 — Industrial Stencil 纯字符字标 + #F2F2EE/#3A3F47/#EA580C + 6 行布局 + 紧凑模式 + 双语铭牌。"""
 
 from __future__ import annotations
 
+import pytest
+
 from engram.backend.app.cli.banner import (
-    _GRADIENT,
+    _ACCENT_COLOR,
+    _COMPACT_ENGRAM,
+    _LETTER_COLOR,
     _PIXEL_ENGRAM,
-    _gradient_for,
+    _SHADOW_COLOR,
     render_banner,
     render_logo,
 )
+from engram.backend.app.i18n import get_locale, set_locale
 
 
-def test_banner_uses_memory_variant_wordmark() -> None:
-    banner = render_banner("ENGRAM")
-
-    text_str = str(banner)
-
-    # tall 点阵 wordmark（GitHub 展示同款 ▓ 满格字符）
-    assert "▓▓▓▓▓▓▓▓▓▓" in text_str
-    # Version line
-    assert "v1.0.0" in text_str
-    # Tagline
-    assert "Long-term memory research agent" in text_str
-    # 无手写 ANSI 码（rich Text 承载颜色）
-    assert "\x1b[38;2;255;179;71m" not in text_str
-    # 旧装饰不再出现
-    assert "♦" not in text_str
-    assert "★" not in text_str
+@pytest.fixture(autouse=True)
+def _restore_locale():
+    orig = get_locale()
+    yield
+    set_locale(orig)
 
 
-def test_wordmark_is_github_tall_matrix() -> None:
-    """点阵与 docs/assets/engram-banner.txt（GitHub README 头像资产）一致。"""
-    from pathlib import Path
+def test_banner_uses_stencil_wordmark_and_localized_nameplate() -> None:
+    set_locale("en")
+    banner_en = render_banner("ENGRAM")
+    text_en = str(banner_en)
+    assert "████████░" in text_en
+    assert "ENGRAM // SYS.V1.0" in text_en
+    assert "Long-term memory research agent" in text_en
+    assert "♦" not in text_en
+    assert "★" not in text_en
 
-    asset = (
-        Path(__file__).parents[6] / "docs" / "assets" / "engram-banner.txt"
-    ).read_text(encoding="utf-8")
-    asset_rows = [line for line in asset.splitlines() if line.strip()]
-    assert _PIXEL_ENGRAM == asset_rows  # 同一 wordmark
-
-
-def test_gradient_violet_to_teal() -> None:
-    """memory 变体色对：violet #7C6FF0 → teal #45C4B8（logo/README.md 主变体）。"""
-    assert _GRADIENT[0] == "#7C6FF0"
-    assert _GRADIENT[-1] == "#45C4B8"
-    # 行渐变首尾即 brand 色对
-    gradient = _gradient_for(_PIXEL_ENGRAM)
-    assert gradient[0] == "#7C6FF0"
-    assert gradient[-1] == "#45C4B8"
+    set_locale("zh")
+    banner_zh = render_banner("ENGRAM")
+    assert "ENGRAM // SYS.V1.0" in str(banner_zh)
+    assert "长时记忆研究智能体" in str(banner_zh)
 
 
-def test_render_logo_rows_independent_colors() -> None:
-    """render_logo 每行独立着色、行数与点阵一致（TUI 居中展示契约）。"""
+def test_banner_uses_industrial_brutalist_colors() -> None:
+    """Industrial Stencil 仅使用白/钢灰/安全橙，零蓝紫青。"""
+    assert _LETTER_COLOR == "#F2F2EE"
+    assert _SHADOW_COLOR == "#3A3F47"
+    assert _ACCENT_COLOR == "#EA580C"
+
+
+def test_render_logo_rows_and_compact_fallback() -> None:
+    """render_logo 为 6 行布局，compact 模式适配 <78 列窄终端。"""
     logo = render_logo()
-    text_str = str(logo)
-    assert text_str.count("\n") == len(_PIXEL_ENGRAM) - 1
-    assert "▓" in text_str
+    assert len(_PIXEL_ENGRAM) == 6
+    assert logo.plain.count("\n") == 5
+    assert "█" in logo.plain
+    assert "░" in logo.plain
+    assert max(len(line) for line in logo.plain.splitlines()) > 55
+
+    compact = render_logo(compact=True)
+    assert len(_COMPACT_ENGRAM) == 6
+    assert compact.plain.count("\n") == 5
+    assert max(len(line) for line in compact.plain.splitlines()) < 50

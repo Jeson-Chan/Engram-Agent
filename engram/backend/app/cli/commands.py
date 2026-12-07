@@ -12,11 +12,23 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
-from rich.console import Console
+from rich.console import Console, Group
+from rich.panel import Panel
+from rich.table import Table
+from rich.text import Text
 
 from engram.backend.app.cli.registry import CommandRegistry, CommandSpec
+from engram.backend.app.i18n import (
+    get_locale,
+    localize_skill_advice,
+    localize_skill_description,
+    set_locale,
+    t,
+)
 
 
 @dataclass
@@ -31,6 +43,15 @@ class CommandContext:
     session_id: str | None = None
     thread_id: str | None = None
     is_remote_gateway: bool = False
+
+
+def _gateway_error_msg(gateway: Any, fallback: str) -> str:
+    if gateway is not None and hasattr(gateway, "error_hint"):
+        try:
+            return str(gateway.error_hint(fallback))
+        except Exception:
+            pass
+    return fallback
 
 
 def _gw_status(ctx: CommandContext) -> dict[str, Any] | None:
@@ -58,21 +79,35 @@ def _gw_runs(ctx: CommandContext, session_id: str) -> list[dict[str, Any]]:
 # ---- handler 函数（签名统一为 ctx → bool | None） ----
 
 
-def _cmd_help(ctx: CommandContext) -> None:
-    ctx.console.print("[bold]Available commands:[/bold]")
+def command_description(spec: CommandSpec) -> str:
+    """Return the localized description for a command spec."""
+    key = f"cmd.{spec.name}.desc"
+    translated = t(key)
+    return spec.description if translated == key else translated
+
+
+def _sync_registry_descriptions() -> None:
     for spec in _registry.list_all():
-        ctx.console.print(f"  [cyan]{spec.name}[/cyan]     {spec.description}")
-    ctx.console.print("[bold]Keyboard shortcuts (TUI):[/bold]")
+        if spec.source == "builtin":
+            spec.description = command_description(spec)
+
+
+def _cmd_help(ctx: CommandContext) -> None:
+    ctx.console.print(f"[bold #F2F2EE]{t('help.commands_title')}[/bold #F2F2EE]")
+    for spec in _registry.list_all():
+        desc = command_description(spec)
+        ctx.console.print(f"  [#F97316]{spec.name}[/#F97316]     {desc}")
+    ctx.console.print(f"[bold #F2F2EE]{t('help.shortcuts_title')}[/bold #F2F2EE]")
     ctx.console.print(
-        "  [cyan]Ctrl+K[/cyan]     会话切换 / 新建会话\n"
-        "  [cyan]Ctrl+O[/cyan]     Run 时间线（运行历史 + 事件）\n"
-        "  [cyan]Ctrl+G[/cyan]     Memory 面板（统计 + 记忆列表）\n"
-        "  [cyan]Ctrl+U[/cyan]     Inspector（模型/模式/能力 + Context 预算）\n"
-        "  [cyan]Ctrl+N[/cyan]     MCP 面板\n"
-        "  [cyan]Ctrl+B[/cyan]     设置面板（本机 .env API Key 等）\n"
-        "  [cyan]Ctrl+L[/cyan]     清屏\n"
-        "  [cyan]Esc[/cyan]       关闭弹层（任何焦点）/ 运行中=中断\n"
-        "  [cyan]Ctrl+C[/cyan]     退出"
+        f"  [#F97316]Ctrl+K[/#F97316]     {t('help.shortcut.sessions')}\n"
+        f"  [#F97316]Ctrl+O[/#F97316]     {t('help.shortcut.runs')}\n"
+        f"  [#F97316]Ctrl+G[/#F97316]     {t('help.shortcut.memory')}\n"
+        f"  [#F97316]Ctrl+U[/#F97316]     {t('help.shortcut.inspector')}\n"
+        f"  [#F97316]Ctrl+N[/#F97316]     {t('help.shortcut.mcp')}\n"
+        f"  [#F97316]Ctrl+B[/#F97316]     {t('help.shortcut.settings')}\n"
+        f"  [#F97316]Ctrl+L[/#F97316]     {t('help.shortcut.clear')}\n"
+        f"  [#F97316]Esc[/#F97316]        {t('help.shortcut.esc')}\n"
+        f"  [#F97316]Ctrl+C[/#F97316]     {t('help.shortcut.exit')}"
     )
 
 
@@ -86,9 +121,78 @@ def _cmd_default(ctx: CommandContext) -> None:
     ctx.console.print("[green]Mode will switch to default next round[/green]")
 
 
+def parse_report_arg(raw: str | dict[str, Any] | None) -> tuple[str, bool]:
+    """解析 /report 参数或 pending_report 载荷为 (topic, full)。"""
+    if isinstance(raw, dict):
+        topic = str(raw.get("topic") or "").strip()
+        return topic, bool(raw.get("full", False))
+    tokens = str(raw or "").strip().split()
+    full_flag = "--full" in tokens
+    topic = " ".join(t for t in tokens if t != "--full").strip()
+    return topic, full_flag
+
+
+def build_report_summary_panel(
+    result: dict[str, Any],
+    *,
+    topic: str = "",
+    final_report: str = "",
+) -> Panel:
+    """构建 /report 紧凑摘要卡片（标题 / 要点 / 章节 / 统计 / 路径 / 展开提示）。"""
+    from engram.backend.agents.reporting.markdown_reporter import extract_report_summary
+
+    raw_src = result.get("source_count")
+    src_arg = int(raw_src) if raw_src is not None else None
+    extracted = extract_report_summary(
+        final_report,
+        topic=topic or None,
+        source_count=src_arg,
+    )
+    title = str(result.get("title") or extracted["title"] or topic or t("report.default_title"))
+    bullets = list(result.get("summary_bullets") or extracted["summary_bullets"] or [])[:4]
+    sections = list(result.get("sections") or extracted["sections"] or [])[:6]
+    char_count = int(
+        result["char_count"] if result.get("char_count") is not None else extracted["char_count"]
+    )
+    source_count = int(
+        result["source_count"]
+        if result.get("source_count") is not None
+        else extracted["source_count"]
+    )
+    artifact_path = result.get("artifact_path")
+
+    parts: list[Any] = []
+    if bullets:
+        bullet_block = Text()
+        for idx, b in enumerate(bullets):
+            if idx:
+                bullet_block.append("\n")
+            bullet_block.append("■ ", style="#F97316")
+            bullet_block.append(str(b), style="#F2F2EE")
+        parts.append(bullet_block)
+    if sections:
+        sec_text = Text()
+        sec_text.append(t("report.sections"), style="bold #F2F2EE")
+        sec_text.append(" · ".join(str(s) for s in sections), style="#9CA3AF")
+        parts.append(sec_text)
+    stats_text = Text(t("report.stats", chars=char_count, sources=source_count), style="#F97316")
+    parts.append(stats_text)
+    if artifact_path:
+        parts.append(Text(t("report.saved", path=artifact_path), style="#22C55E"))
+    parts.append(Text(t("report.expand_hint"), style="#9CA3AF"))
+
+    return Panel(
+        Group(*parts),
+        title=f"■ {title}",
+        border_style="#F97316",
+        padding=(0, 1),
+    )
+
+
 def _cmd_report(ctx: CommandContext) -> None:
     """标记 pending_report，由 TUI/CLI 调用 Gateway POST /sessions/{id}/report。"""
-    ctx.state["pending_report"] = ctx.arg.strip()
+    topic, full_flag = parse_report_arg(ctx.arg)
+    ctx.state["pending_report"] = {"topic": topic, "full": full_flag}
 
 
 def _cmd_exit(ctx: CommandContext) -> bool:
@@ -109,6 +213,16 @@ def _cmd_guide(ctx: CommandContext) -> None:
 
 
 def _cmd_expand(ctx: CommandContext) -> None:
+    if ctx.state.get("_last_report_unexpanded") and ctx.state.get("_last_report_markdown"):
+        md = str(ctx.state["_last_report_markdown"])
+        ctx.state["_last_report_unexpanded"] = False
+        if ctx.renderer is not None and hasattr(ctx.renderer, "render_markdown"):
+            ctx.renderer.render_markdown(md)
+        else:
+            from rich.markdown import Markdown
+
+            ctx.console.print(Markdown(md))
+        return
     ctx.renderer.expand_last_round()
 
 
@@ -130,20 +244,24 @@ def _cmd_tools(ctx: CommandContext) -> None:
     if status is not None and isinstance(status.get("tools"), list):
         tools = list(status["tools"])
         ctx.state["tools"] = tools
-    elif isinstance(ctx.state.get("tools"), list):
+    elif isinstance(ctx.state.get("tools"), list) and ctx.state["tools"]:
         tools = list(ctx.state["tools"])
     elif ctx.gateway is None:
         ctx.console.print("[red]Gateway not connected — cannot list tools[/red]")
+        return
+    elif status is None:
+        msg = _gateway_error_msg(ctx.gateway, "Gateway unreachable — cannot list tools")
+        ctx.console.print(f"[red]{msg}[/red]")
         return
 
     if not tools:
         ctx.console.print("[dim]No tools reported by gateway[/dim]")
         return
-    ctx.console.print("[bold]Available tools:[/bold]")
-    for t in tools:
-        name = str(t.get("name", "?"))
-        tag = " [green](mcp)[/green]" if t.get("source") == "mcp" else ""
-        ctx.console.print(f"  [cyan]{name}[/cyan]{tag}")
+    ctx.console.print("[bold #F2F2EE]Available tools:[/bold #F2F2EE]")
+    for tool in tools:
+        name = str(tool.get("name", "?"))
+        tag = " [#22C55E](mcp)[/#22C55E]" if tool.get("source") == "mcp" else ""
+        ctx.console.print(f"  [#F97316]{name}[/#F97316]{tag}")
 
 
 def _cmd_model(ctx: CommandContext) -> None:
@@ -160,7 +278,11 @@ def _cmd_model(ctx: CommandContext) -> None:
         cur_model = ctx.state.get("model") or (status.get("model") if status else None) or "?"
         cur_provider = ctx.state.get("provider") or (status.get("provider") if status else None) or ""
         label = f"{cur_provider}/{cur_model}" if cur_provider else str(cur_model)
-        ctx.console.print(f"[bold]Model routing:[/bold] [cyan]{label}[/cyan]")
+        ctx.console.print(f"[bold #F2F2EE]Model routing:[/bold #F2F2EE] [#F97316]{label}[/#F97316]")
+        if status is None and ctx.gateway is not None and getattr(ctx.gateway, "last_error", None):
+            ctx.console.print(
+                f"[dim]{_gateway_error_msg(ctx.gateway, 'Gateway unreachable — showing cached model')}[/dim]"
+            )
         if available_models:
             names = ", ".join(str(m.get("provider", "")) for m in available_models if m.get("provider"))
             if names:
@@ -186,15 +308,21 @@ def _cmd_model(ctx: CommandContext) -> None:
 
 
 def _cmd_thread(ctx: CommandContext) -> None:
-    sid = ctx.session_id or ctx.state.get("session_id") or "(unregistered)"
+    raw_sid = ctx.session_id or ctx.state.get("session_id")
+    if raw_sid:
+        sid = str(raw_sid)
+    elif ctx.state.get("gateway_state") in ("offline", "reconnecting", "auth_error"):
+        sid = "(unregistered)"
+    else:
+        sid = "(新会话——发送首条消息后自动创建)"
     tid = ctx.thread_id or ctx.state.get("thread_id") or "(none)"
-    ctx.console.print(f"[bold]Session ID:[/bold] [cyan]{sid}[/cyan]")
-    ctx.console.print(f"[bold]Thread ID:[/bold] [cyan]{tid}[/cyan]")
+    ctx.console.print(f"[bold #F2F2EE]Session ID:[/bold #F2F2EE] [#F97316]{sid}[/#F97316]")
+    ctx.console.print(f"[bold #F2F2EE]Thread ID:[/bold #F2F2EE] [#F97316]{tid}[/#F97316]")
     if ctx.session_id:
         runs = _gw_runs(ctx, ctx.session_id)
         if runs:
             ctx.console.print("[bold]Recent runs:[/bold]")
-            for r in runs[-5:]:
+            for r in runs[:5]:
                 rid = r.get("run_id", "?")
                 st = r.get("status", "?")
                 ctx.console.print(f"  [dim]{rid} ({st})[/dim]")
@@ -213,24 +341,24 @@ def _cmd_prompt(ctx: CommandContext) -> None:
         if not prompts:
             ctx.console.print("[dim]No prompts found[/dim]")
             return
-        ctx.console.print("[bold]Available prompts:[/bold]")
+        ctx.console.print("[bold #F2F2EE]Available prompts:[/bold #F2F2EE]")
         for p in prompts:
             _text, source = pm.load_raw(p.split("/")[0], p.split("/")[1])
-            tag = "[green](user)[/green]" if source == "user" else "[dim](system)[/dim]"
-            ctx.console.print(f"  [cyan]{p}[/cyan] {tag}")
+            tag = "[#22C55E](user)[/#22C55E]" if source == "user" else "[#9CA3AF](system)[/#9CA3AF]"
+            ctx.console.print(f"  [#F97316]{p}[/#F97316] {tag}")
         return
 
     parts = arg.split(maxsplit=1)
     if parts[0] == "show" and len(parts) > 1:
         ref = parts[1].strip()
         if "/" not in ref:
-            ctx.console.print("[yellow]Usage: /prompt show <category/name>[/yellow]")
+            ctx.console.print("[#EAB308]Usage: /prompt show <category/name>[/#EAB308]")
             return
         cat, name = ref.split("/", 1)
         try:
             text, source = pm.load_raw(cat, name)
-            tag = f"[green][{source}][/green]" if source == "user" else f"[dim][{source}][/dim]"
-            ctx.console.print(f"{tag} [cyan]{cat}/{name}[/cyan]:")
+            tag = f"[#22C55E][{source}][/#22C55E]" if source == "user" else f"[#9CA3AF][{source}][/#9CA3AF]"
+            ctx.console.print(f"{tag} [#F97316]{cat}/{name}[/#F97316]:")
             ctx.console.print(text)
         except FileNotFoundError:
             ctx.console.print(f"[red]Prompt not found: {ref}[/red]")
@@ -247,6 +375,34 @@ def _cmd_prompt(ctx: CommandContext) -> None:
 _REMOVED_SKILL_SUBS = frozenset({
     "enable", "disable", "install", "search", "health", "history", "eval-history", "capture",
 })
+
+
+_TREND_KEYS: dict[str, tuple[str, str]] = {
+    "improving": ("skill.trend.improving", "#22C55E"),
+    "up": ("skill.trend.improving", "#22C55E"),
+    "stable": ("skill.trend.stable", "#9CA3AF"),
+    "declining": ("skill.trend.declining", "#EF4444"),
+    "down": ("skill.trend.declining", "#EF4444"),
+    "degrading": ("skill.trend.declining", "#EF4444"),
+    "insufficient_data": ("skill.trend.insufficient", "#9CA3AF"),
+    "unknown": ("skill.trend.insufficient", "#9CA3AF"),
+}
+
+
+def _format_skill_trend(trend: str) -> Text:
+    key, style = _TREND_KEYS.get(str(trend or "").lower(), ("skill.trend.insufficient", "dim"))
+    return Text(t(key), style=style)
+
+
+def _format_ts(ts: Any) -> str:
+    raw = str(ts or "").strip()
+    if not raw:
+        return "-"
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return dt.strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return raw[:16]
 
 
 def _skill_usage_text(state: dict[str, Any]) -> str:
@@ -290,7 +446,8 @@ def _cmd_skill(ctx: CommandContext) -> None:
             ctx.console.print(f"[red]Failed to list skills: {exc}[/red]")
             return
         if data is None:
-            ctx.console.print("[red]Gateway unreachable — failed to list skills[/red]")
+            msg = _gateway_error_msg(ctx.gateway, "Gateway unreachable — failed to list skills")
+            ctx.console.print(f"[red]{msg}[/red]")
             return
         if not data.get("enabled", True):
             ctx.console.print("[dim]Skill module not enabled[/dim]")
@@ -301,26 +458,30 @@ def _cmd_skill(ctx: CommandContext) -> None:
                 ctx.console.print("[dim]No skills registered[/dim]")
                 return
             override = set(ctx.state.get("skill_override") or [])
-            ctx.console.print("[bold]Skills:[/bold]")
+            ctx.console.print("[bold #F2F2EE]Skills:[/bold #F2F2EE]")
             for s in skills:
-                mark = " [green]● override[/green]" if s["name"] in override else ""
-                desc = " ".join((s.get("description") or "").split())
+                sname = str(s.get("name") or "")
+                mark = " [#22C55E]● override[/#22C55E]" if sname in override else ""
+                raw_desc = " ".join((s.get("description") or "").split())
+                desc = " ".join(localize_skill_description(sname, raw_desc).split())
                 if desc:
-                    ctx.console.print(f"  [cyan]{s['name']}[/cyan]{mark} [dim]— {desc}[/dim]")
+                    ctx.console.print(f"  [#F97316]{sname}[/#F97316]{mark} [#9CA3AF]— {desc}[/#9CA3AF]")
                 else:
-                    ctx.console.print(f"  [cyan]{s['name']}[/cyan]{mark}")
+                    ctx.console.print(f"  [#F97316]{sname}[/#F97316]{mark}")
             return
 
         if not skills:
-            ctx.console.print(f"[dim]No skills matching '{rest}'[/dim]")
+            ctx.console.print(f"[#9CA3AF]No skills matching '{rest}'[/#9CA3AF]")
             return
-        ctx.console.print(f"[bold]Skills matching '{rest}':[/bold]")
+        ctx.console.print(f"[bold #F2F2EE]Skills matching '{rest}':[/bold #F2F2EE]")
         for m in skills:
-            desc = " ".join((m.get("description") or "").split())
+            mname = str(m.get("name") or "")
+            raw_desc = " ".join((m.get("description") or "").split())
+            desc = " ".join(localize_skill_description(mname, raw_desc).split())
             if desc:
-                ctx.console.print(f"  [cyan]{m['name']}[/cyan] [dim]— {desc}[/dim]")
+                ctx.console.print(f"  [#F97316]{mname}[/#F97316] [#9CA3AF]— {desc}[/#9CA3AF]")
             else:
-                ctx.console.print(f"  [cyan]{m['name']}[/cyan]")
+                ctx.console.print(f"  [#F97316]{mname}[/#F97316]")
         return
 
     if sub == "evolve":
@@ -328,16 +489,16 @@ def _cmd_skill(ctx: CommandContext) -> None:
             try:
                 res = ctx.gateway.evolve_skills(mode="cycle")
             except Exception as exc:
-                ctx.console.print(f"[red]Evolution cycle failed: {exc}[/red]")
+                ctx.console.print(f"[#EF4444]Evolution cycle failed: {exc}[/#EF4444]")
                 return
             records = list(res.get("records") or [])
             if not records:
-                ctx.console.print("[dim]Evolution cycle finished: no skills triggered[/dim]")
+                ctx.console.print("[#9CA3AF]Evolution cycle finished: no skills triggered[/#9CA3AF]")
             else:
-                ctx.console.print(f"[green]Evolution cycle finished: {len(records)} processed[/green]")
+                ctx.console.print(f"[#22C55E]Evolution cycle finished: {len(records)} processed[/#22C55E]")
                 for rec in records:
                     ctx.console.print(
-                        f"  [cyan]{rec['skill_name']}[/cyan] type={rec['evolution_type']} "
+                        f"  [#F97316]{rec['skill_name']}[/#F97316] type={rec['evolution_type']} "
                         f"score={float(rec['eval_score']):.2f} decision={rec['gate_decision']}"
                     )
             return
@@ -403,7 +564,10 @@ def _cmd_skill(ctx: CommandContext) -> None:
                 ctx.console.print(f"[red]Failed to fetch skill info: {exc}[/red]")
                 return
             if data is None:
-                ctx.console.print("[red]Gateway unreachable — failed to fetch skill info[/red]")
+                msg = _gateway_error_msg(
+                    ctx.gateway, "Gateway unreachable — failed to fetch skill info"
+                )
+                ctx.console.print(f"[red]{msg}[/red]")
                 return
             if not data.get("enabled", True):
                 ctx.console.print("[dim]Skill module not enabled[/dim]")
@@ -412,42 +576,125 @@ def _cmd_skill(ctx: CommandContext) -> None:
             if not items:
                 ctx.console.print("[dim]No skills registered[/dim]")
                 return
+            table = Table(title=t("skill.info.overview_title"), border_style="#3A3F47", expand=True)
+            table.add_column(t("skill.info.col.skill"), style="#F97316", no_wrap=True)
+            table.add_column(t("skill.info.col.origin"), style="#9CA3AF", no_wrap=True)
+            table.add_column(t("skill.info.col.selections"), justify="right", no_wrap=True)
+            table.add_column(t("skill.info.col.effective"), justify="right", no_wrap=True)
+            table.add_column(t("skill.info.col.applied"), justify="right", no_wrap=True)
+            table.add_column(t("skill.info.col.trend"), no_wrap=True)
+            table.add_column(t("skill.info.col.desc"), style="#F2F2EE", ratio=1)
             for item in items:
-                ctx.console.print(
-                    f"  [cyan]{item['skill_name']}[/cyan] eff={float(item['effective_rate']):.0%} "
-                    f"trend={item['trend']}"
+                sname = str(item.get("skill_name") or "")
+                origin = str(item.get("origin") or "-")
+                sel = str(item.get("window_selections", 0))
+                eff = f"{float(item.get('effective_rate', 0.0)):.0%}"
+                app = f"{float(item.get('applied_rate', 0.0)):.0%}"
+                trend_text = _format_skill_trend(str(item.get("trend") or ""))
+                raw_desc = " ".join(str(item.get("description") or "").split())
+                desc = " ".join(localize_skill_description(sname, raw_desc).split())
+                if len(desc) > 48:
+                    desc = desc[:47] + "…"
+                table.add_row(
+                    sname,
+                    origin,
+                    sel,
+                    eff,
+                    app,
+                    trend_text,
+                    desc or "—",
                 )
+            ctx.console.print(table)
             return
 
         try:
             report = ctx.gateway.get_skill_info(rest)
         except Exception as exc:
-            ctx.console.print(f"[red]Skill info failed: {exc}[/red]")
+            ctx.console.print(f"[#EF4444]Skill info failed: {exc}[/#EF4444]")
             return
-        ctx.console.print(
-            f"[bold]{report['skill_name']}[/bold] sel={report['window_selections']} "
-            f"eff={float(report['effective_rate']):.0%} app={float(report['applied_rate']):.0%} "
-            f"comp={float(report['completion_rate']):.0%} fb={float(report['fallback_rate']):.0%} "
-            f"trend={report['trend']}"
+
+        skill_name = str(report.get("skill_name") or rest)
+        origin = str(report.get("origin") or "-")
+        generation = str(report.get("generation", 0))
+        enabled_label = t("skill.info.enabled") if report.get("enabled", True) else t("skill.info.disabled")
+        allowed_tools = report.get("allowed_tools") or []
+        tools_label = ", ".join(str(tr) for tr in allowed_tools) if allowed_tools else t("skill.info.unlimited")
+        raw_desc = str(report.get("description") or "").strip()
+        desc = localize_skill_description(skill_name, raw_desc).strip() or t("skill.info.none")
+
+        meta_table = Table.grid(padding=(0, 2))
+        meta_table.add_column(style="bold #F97316")
+        meta_table.add_column(style="#F2F2EE")
+        meta_table.add_row(t("skill.info.field.name"), skill_name)
+        meta_table.add_row(t("skill.info.field.origin"), origin)
+        meta_table.add_row(t("skill.info.field.generation"), generation)
+        meta_table.add_row(t("skill.info.field.status"), enabled_label)
+        meta_table.add_row(t("skill.info.field.tools"), tools_label)
+        meta_table.add_row(t("skill.info.field.desc"), desc)
+        ctx.console.print(Panel(meta_table, title=t("skill.info.basic_title", name=skill_name), border_style="#F97316"))
+
+        advice_raw = str(report.get("advice") or "").strip()
+        advice_text = localize_skill_advice(advice_raw) or "—"
+
+        health_table = Table(title=t("skill.info.health_title"), border_style="#3A3F47")
+        health_table.add_column(t("skill.info.col.selections_full"), justify="right", no_wrap=True)
+        health_table.add_column(t("skill.info.col.effective"), justify="right", no_wrap=True)
+        health_table.add_column(t("skill.info.col.applied"), justify="right", no_wrap=True)
+        health_table.add_column(t("skill.info.col.completion"), justify="right", no_wrap=True)
+        health_table.add_column(t("skill.info.col.fallback"), justify="right", no_wrap=True)
+        health_table.add_column(t("skill.info.col.trend"), no_wrap=True)
+        health_table.add_row(
+            str(report.get("window_selections", 0)),
+            f"{float(report.get('effective_rate', 0.0)):.0%}",
+            f"{float(report.get('applied_rate', 0.0)):.0%}",
+            f"{float(report.get('completion_rate', 0.0)):.0%}",
+            f"{float(report.get('fallback_rate', 0.0)):.0%}",
+            _format_skill_trend(str(report.get("trend") or "")),
         )
-        if report.get("advice"):
-            ctx.console.print(f"  [dim]{report['advice']}[/dim]")
+        ctx.console.print(health_table)
+        ctx.console.print(
+            Text.assemble(
+                (f"{t('skill.info.col.advice')}: ", "bold #F97316"),
+                (advice_text, "#F2F2EE"),
+            )
+        )
+
         if report.get("recent_evolutions"):
-            ctx.console.print("[bold]Recent evolutions:[/bold]")
+            evo_table = Table(title=t("skill.info.evo_title"), border_style="#3A3F47")
+            evo_table.add_column(t("skill.info.evo.time"), style="#9CA3AF", no_wrap=True)
+            evo_table.add_column(t("skill.info.evo.type"), style="#F97316")
+            evo_table.add_column(t("skill.info.evo.trigger"))
+            evo_table.add_column(t("skill.info.evo.score"), justify="right")
+            evo_table.add_column(t("skill.info.evo.decision"))
             for row in report["recent_evolutions"]:
-                ctx.console.print(
-                    f"  [{row['gate_decision']}] type={row['evolution_type']} "
-                    f"trigger={row['trigger']} score={float(row['eval_score']):.2f} "
-                    f"ts={row['timestamp']}"
+                evo_table.add_row(
+                    _format_ts(row.get("timestamp")),
+                    str(row.get("evolution_type") or "-"),
+                    str(row.get("trigger") or "-"),
+                    f"{float(row.get('eval_score', 0.0)):.2f}",
+                    str(row.get("gate_decision") or "-"),
                 )
+            ctx.console.print(evo_table)
+
         if report.get("recent_evals"):
-            ctx.console.print("[bold]Recent evals:[/bold]")
+            eval_table = Table(title=t("skill.info.eval_title"), border_style="#3A3F47")
+            eval_table.add_column(t("skill.info.eval.time"), style="#9CA3AF", no_wrap=True)
+            eval_table.add_column(t("skill.info.eval.task"), style="#F97316")
+            eval_table.add_column(t("skill.info.eval.applied"))
+            eval_table.add_column(t("skill.info.eval.deviation"))
             for j in report["recent_evals"]:
-                applied = "[green]applied[/green]" if j.get("skill_applied") else "[red]not applied[/red]"
-                note = f"\n    {j['deviation_note']}" if j.get("deviation_note") else ""
-                ctx.console.print(
-                    f"  {applied} task={j.get('task_id')} ts={j.get('timestamp')}{note}"
+                applied_text = (
+                    Text(t("skill.info.eval.yes"), style="#22C55E")
+                    if j.get("skill_applied")
+                    else Text(t("skill.info.eval.no"), style="#EF4444")
                 )
+                eval_table.add_row(
+                    _format_ts(j.get("timestamp")),
+                    str(j.get("task_id") or "-"),
+                    applied_text,
+                    str(j.get("deviation_note") or "—"),
+                )
+            ctx.console.print(eval_table)
         return
 
     # ---- 裸名激活（校验链：无法验证或未启用时绝不静默激活） ----
@@ -466,7 +713,10 @@ def _cmd_skill(ctx: CommandContext) -> None:
         ctx.console.print(f"[red]Failed to verify skill '{arg}': {exc}[/red]")
         return
     if data is None:
-        ctx.console.print(f"[red]Gateway unreachable — cannot verify skill '{arg}'[/red]")
+        msg = _gateway_error_msg(
+            ctx.gateway, f"Gateway unreachable — cannot verify skill '{arg}'"
+        )
+        ctx.console.print(f"[red]{msg}[/red]")
         return
     if not data.get("enabled", True):
         ctx.console.print("[dim]Skill module not enabled[/dim]")
@@ -497,7 +747,10 @@ def _cmd_mcp(ctx: CommandContext) -> None:
             ctx.console.print(f"[red]Failed to list MCP servers: {exc}[/red]")
             return
         if data is None:
-            ctx.console.print("[red]Gateway unreachable — failed to list MCP servers[/red]")
+            msg = _gateway_error_msg(
+                ctx.gateway, "Gateway unreachable — failed to list MCP servers"
+            )
+            ctx.console.print(f"[red]{msg}[/red]")
             return
         if not data.get("enabled", True):
             ctx.console.print("[dim]MCP module not enabled[/dim]")
@@ -506,11 +759,11 @@ def _cmd_mcp(ctx: CommandContext) -> None:
         if not servers:
             ctx.console.print("[dim]No MCP servers configured[/dim]")
             return
-        ctx.console.print("[bold]MCP servers:[/bold]")
+        ctx.console.print("[bold #F2F2EE]MCP servers:[/bold #F2F2EE]")
         for s in servers:
-            health_color = "green" if s.get("health_state") == "healthy" else "red"
+            health_color = "#22C55E" if s.get("health_state") == "healthy" else "#EF4444"
             ctx.console.print(
-                f"  [cyan]{s['name']}[/cyan] {s['transport']} "
+                f"  [#F97316]{s['name']}[/#F97316] {s['transport']} "
                 f"tools={s['tool_count']} "
                 f"[{health_color}]{s['health_state']}[/{health_color}]"
             )
@@ -600,29 +853,156 @@ def _cmd_window(ctx: CommandContext) -> None:
     )
 
 
+def _cmd_memory(ctx: CommandContext) -> None:
+    """记忆管理命令：save [n] | consolidate | stats。"""
+    arg = ctx.arg.strip()
+    if not arg:
+        ctx.console.print(f"[yellow]{t('usage./memory')}[/yellow]")
+        return
+    parts = arg.split(maxsplit=1)
+    sub = parts[0].lower()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+
+    user_id = str(ctx.state.get("user_id") or "default-user")
+
+    if sub == "save":
+        if not rest:
+            turns = 1
+        else:
+            try:
+                turns = int(rest)
+            except ValueError:
+                ctx.console.print(f"[yellow]{t('usage./memory.save')}[/yellow]")
+                return
+            if turns < 1:
+                ctx.console.print(f"[yellow]{t('usage./memory.save')}[/yellow]")
+                return
+        session_id = ctx.session_id or ctx.state.get("session_id")
+        if not session_id:
+            ctx.console.print(f"[yellow]{t('memory.no_session')}[/yellow]")
+            return
+        if ctx.gateway is None:
+            ctx.console.print(f"[red]{t('memory.unavailable')}[/red]")
+            return
+        try:
+            res = ctx.gateway.save_memory_turns(
+                str(session_id),
+                turns=turns,
+                user_id=user_id,
+            )
+        except Exception as exc:
+            ctx.console.print(f"[red]{t('memory.save_turns_failed', err=exc)}[/red]")
+            return
+        if res is None:
+            msg = _gateway_error_msg(ctx.gateway, t("err.gateway_unreachable"))
+            ctx.console.print(f"[red]{msg}[/red]")
+            return
+        saved_count = int(res.get("saved_count", 0) or 0)
+        turns_scanned = int(res.get("turns_scanned", 0) or 0)
+        ctx.console.print(
+            f"[green]{t('memory.save_turns_ok', turns=turns_scanned, count=saved_count)}[/green]"
+        )
+        return
+
+    if ctx.gateway is None:
+        ctx.console.print(f"[red]{t('memory.unavailable')}[/red]")
+        return
+
+    if sub == "consolidate":
+        try:
+            res = ctx.gateway.consolidate_memory(
+                session_id=ctx.session_id,
+                user_id=user_id,
+                force=True,
+            )
+        except Exception as exc:
+            ctx.console.print(f"[red]{t('memory.consolidate_failed', err=exc)}[/red]")
+            return
+        if res is None:
+            msg = _gateway_error_msg(ctx.gateway, t("err.gateway_unreachable"))
+            ctx.console.print(f"[red]{msg}[/red]")
+            return
+        encoded = int(res.get("encoded_count", 0) or 0)
+        consolidated = int(res.get("consolidated", 0) or 0)
+        ctx.console.print(
+            f"[green]{t('memory.consolidate_ok', encoded=encoded, consolidated=consolidated)}[/green]"
+        )
+        return
+
+    if sub == "stats":
+        try:
+            stats = ctx.gateway.memory_stats(user_id=user_id)
+        except Exception as exc:
+            ctx.console.print(f"[red]{t('memory.stats_failed', err=exc)}[/red]")
+            return
+        if stats is None:
+            msg = _gateway_error_msg(ctx.gateway, t("err.gateway_unreachable"))
+            ctx.console.print(f"[red]{msg}[/red]")
+            return
+        total = int(stats.get("total", 0) or 0)
+        hot = int(stats.get("hot", 0) or 0)
+        cold = int(stats.get("cold", 0) or 0)
+        forgotten = int(stats.get("forgotten", 0) or 0)
+        consolidation = int(stats.get("consolidation", 0) or 0)
+        if stats.get("tiered") is False or (total > 0 and hot == 0 and cold == 0):
+            ctx.console.print(
+                f"[bold]{t('memory.stats_single', total=total, forgotten=forgotten, consolidation=consolidation)}[/bold]"
+            )
+        else:
+            ctx.console.print(
+                f"[bold]{t('memory.stats_tiered', total=total, hot=hot, cold=cold, forgotten=forgotten, consolidation=consolidation)}[/bold]"
+            )
+        return
+
+    ctx.console.print(f"[yellow]{t('usage./memory')}[/yellow]")
+
+
+def _cmd_lang(ctx: CommandContext) -> None:
+    """切换界面语言：/lang [zh|en]（省略时在 zh 与 en 间切换）。"""
+    arg = ctx.arg.strip().lower()
+    if not arg:
+        target = "en" if get_locale() == "zh" else "zh"
+    elif arg in ("zh", "en"):
+        target = arg
+    else:
+        ctx.console.print(f"[yellow]{t('usage./lang')}[/yellow]")
+        return
+
+    env_path = Path(__file__).resolve().parents[4] / ".env"
+    persist_path = env_path if env_path.parent.exists() else None
+    new_locale = set_locale(target, persist_env_path=persist_path)
+    _sync_registry_descriptions()
+    ctx.state["pending_locale_change"] = new_locale
+    label = t(f"lang.label.{new_locale}")
+    ctx.console.print(f"[green]{t('lang.switched', label=label, locale=new_locale)}[/green]")
+
+
 # ---- 模块级 registry：注册全部 builtin 命令 ----
 
 _registry = CommandRegistry()
-_registry.register(CommandSpec("/help", "Show this help", _cmd_help))
-_registry.register(CommandSpec("/expert", "Switch to expert mode (deep research), applies next round", _cmd_expert))
-_registry.register(CommandSpec("/default", "Switch to default mode (lightweight chat), applies next round", _cmd_default))
-_registry.register(CommandSpec("/report", "Generate report from current session; optional topic", _cmd_report))
-_registry.register(CommandSpec("/guide", "Guided setup: enable local .env features step by step", _cmd_guide))
-_registry.register(CommandSpec("/expand", "Expand last round tool results and Thought", _cmd_expand))
-_registry.register(CommandSpec("/thinking", "Toggle Thought fold row display (on|off)", _cmd_thinking))
-_registry.register(CommandSpec("/tools", "List available tools", _cmd_tools))
-_registry.register(CommandSpec("/model", "Show or switch model (<provider> [model]); applies next round", _cmd_model))
-_registry.register(CommandSpec("/thread", "Show session and thread info", _cmd_thread))
-_registry.register(CommandSpec("/prompt", "Prompt management (list|show <cat/name>|reload)", _cmd_prompt))
-_registry.register(CommandSpec("/rounds", "Loop/search budget: <n>|off; applies next round", _cmd_rounds))
-_registry.register(CommandSpec("/effort", "Reasoning effort: off|low|medium|high; applies next round", _cmd_effort))
-_registry.register(CommandSpec("/window", "Context window override (tokens): <n>|off; affects compaction timing", _cmd_window))
-_registry.register(CommandSpec("/skill", "Skill control (list [query]|<name>|off|evolve [<name>|new]|info [name])", _cmd_skill))
-_registry.register(CommandSpec("/mcp", "MCP control (list|reload)", _cmd_mcp))
+_registry.register(CommandSpec("/help", t("cmd./help.desc"), _cmd_help))
+_registry.register(CommandSpec("/expert", t("cmd./expert.desc"), _cmd_expert))
+_registry.register(CommandSpec("/default", t("cmd./default.desc"), _cmd_default))
+_registry.register(CommandSpec("/report", t("cmd./report.desc"), _cmd_report))
+_registry.register(CommandSpec("/guide", t("cmd./guide.desc"), _cmd_guide))
+_registry.register(CommandSpec("/expand", t("cmd./expand.desc"), _cmd_expand))
+_registry.register(CommandSpec("/thinking", t("cmd./thinking.desc"), _cmd_thinking))
+_registry.register(CommandSpec("/tools", t("cmd./tools.desc"), _cmd_tools))
+_registry.register(CommandSpec("/model", t("cmd./model.desc"), _cmd_model))
+_registry.register(CommandSpec("/thread", t("cmd./thread.desc"), _cmd_thread))
+_registry.register(CommandSpec("/prompt", t("cmd./prompt.desc"), _cmd_prompt))
+_registry.register(CommandSpec("/rounds", t("cmd./rounds.desc"), _cmd_rounds))
+_registry.register(CommandSpec("/effort", t("cmd./effort.desc"), _cmd_effort))
+_registry.register(CommandSpec("/window", t("cmd./window.desc"), _cmd_window))
+_registry.register(CommandSpec("/skill", t("cmd./skill.desc"), _cmd_skill))
+_registry.register(CommandSpec("/mcp", t("cmd./mcp.desc"), _cmd_mcp))
+_registry.register(CommandSpec("/memory", t("cmd./memory.desc"), _cmd_memory))
+_registry.register(CommandSpec("/lang", t("cmd./lang.desc"), _cmd_lang))
 
 
 def get_registry() -> CommandRegistry:
     """供 ``main.py`` / ``tui/app.py`` 构造 ``SlashCommandCompleter`` 时获取注册表实例。"""
+    _sync_registry_descriptions()
     return _registry
 
 

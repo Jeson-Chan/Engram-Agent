@@ -148,7 +148,7 @@ class _FakeGatewayRuntime:
         self.capability_registry = SimpleNamespace(
             get_model=lambda role: SimpleNamespace(model_name="deepseek-chat", max_tokens=64000),
             get_reporter=lambda: SimpleNamespace(
-                generate_report=lambda state, rc=None: _FakeReportResult(
+                generate_report=lambda state, run_context=None, **kw: _FakeReportResult(
                     final_report=f"# Synthesized Report\n\nTopic: {state.get('research_question', 'auto')}"
                 )
             ),

@@ -7,7 +7,8 @@ from typing import Any
 
 from rich.console import Console
 
-from engram.backend.app.cli.commands import handle_command
+from engram.backend.app.cli.commands import get_registry, handle_command
+from engram.backend.app.i18n import get_locale, set_locale
 
 
 def _make_console() -> Console:
@@ -58,13 +59,19 @@ def test_default_sets_pending_false() -> None:
 def test_report_no_topic_sets_pending_empty_string() -> None:
     state = _make_state()
     handle_command("/report", _make_console(), None, state, None)
-    assert state["pending_report"] == ""
+    assert state["pending_report"] == {"topic": "", "full": False}
 
 
 def test_report_with_topic_sets_pending_topic() -> None:
     state = _make_state()
     handle_command("/report 天气调研", _make_console(), None, state, None)
-    assert state["pending_report"] == "天气调研"
+    assert state["pending_report"] == {"topic": "天气调研", "full": False}
+
+
+def test_report_with_full_flag() -> None:
+    state = _make_state()
+    handle_command("/report --full 天气调研", _make_console(), None, state, None)
+    assert state["pending_report"] == {"topic": "天气调研", "full": True}
 
 
 def test_help_does_not_set_pending() -> None:
@@ -228,3 +235,51 @@ def test_skill_removed_install_prints_usage() -> None:
     out = _console_out(console)
     assert "Usage" in out
     assert state["skill_override"] == []
+
+
+def test_remember_removed_and_memory_save_turns() -> None:
+    assert get_registry().get("/remember") is None
+    calls: list[dict[str, Any]] = []
+
+    class _MemGw:
+        def save_memory_turns(self, session_id: str, *, turns: int = 1, user_id: str = "default-user"):
+            calls.append({"session_id": session_id, "turns": turns, "user_id": user_id})
+            return {"saved_count": 2, "turns_scanned": turns}
+
+    con = _make_console()
+    state: dict[str, Any] = {"user_id": "u-test"}
+    handle_command("/remember hello", con, None, state, _MemGw())
+    assert "Unknown command" in _console_out(con)
+    assert calls == []
+
+    handle_command("/memory save", con, None, state, _MemGw())
+    assert calls == []
+
+    handle_command("/memory save -1", con, None, state, _MemGw(), session_id="s1")
+    handle_command("/memory save xyz", con, None, state, _MemGw(), session_id="s1")
+    assert calls == []
+
+    handle_command("/memory save", con, None, state, _MemGw(), session_id="s1")
+    handle_command("/memory save 4", con, None, state, _MemGw(), session_id="s1")
+    assert calls == [
+        {"session_id": "s1", "turns": 1, "user_id": "u-test"},
+        {"session_id": "s1", "turns": 4, "user_id": "u-test"},
+    ]
+
+
+def test_lang_command_switches_and_toggles(monkeypatch: Any) -> None:
+    orig = get_locale()
+    monkeypatch.setattr("engram.backend.app.cli.commands.Path.exists", lambda self: False)
+    try:
+        set_locale("zh")
+        state: dict[str, Any] = {}
+        con = _make_console()
+        handle_command("/lang", con, None, state, None)
+        assert get_locale() == "en"
+        assert state["pending_locale_change"] == "en"
+
+        handle_command("/lang zh", con, None, state, None)
+        assert get_locale() == "zh"
+        assert state["pending_locale_change"] == "zh"
+    finally:
+        set_locale(orig)
