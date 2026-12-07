@@ -22,11 +22,11 @@ A terminal research assistant that remembers your work. Ask questions, run multi
 
 ## What It Does
 
-- **Deep research, delivered as clear reports**: Breaks down complex questions, gathers and cross-checks sources across multiple steps, and turns findings into well-structured reports with concise summaries—no manual tab juggling.
-- **Long-term memory that actually sticks**: Remembers your preferences, project context, and key takeaways automatically or whenever you ask, with easy browsing and editing. Come back days later and pick up right where you left off.
-- **Focused full-screen workspace with full control**: Opens cleanly to start a fresh chat or resume any past conversation in one step. Watch live progress as it works, steer or stop a run mid-way, and switch between English and Chinese anytime.
-- **Skills & external tools, only when needed**: Keeps everyday chat fast and uncluttered, while bringing in specialized workflows and external tools on demand for deeper research—without unnecessary detours.
-- **Zero-setup local start, room to scale**: Works out of the box locally with no database setup required, and smoothly upgrades to a full containerized deployment whenever you want shared persistence and faster recall.
+- **Research complex topics, get clear reports**: Breaks down complex questions, gathers and cross-checks sources across multiple steps, and turns findings into well-structured reports with concise summaries—no manual tab juggling.
+- **Long-term memory that actually sticks**: Remembers your preferences, project context, and key takeaways automatically or whenever you ask, with easy browsing and editing. Come back days later and it still remembers.
+- **Focused full-screen workspace**: Opens cleanly to start a fresh chat or resume any past conversation in one step. Watch live progress as it works, steer or stop a run mid-way, and switch between English and Chinese anytime.
+- **On-demand specialized capabilities**: Keeps everyday chat fast and uncluttered, while bringing in specialized workflows and external tools on demand for deeper research—without unnecessary detours.
+- **Zero-setup local start**: Works out of the box locally with no database setup required, and smoothly upgrades to a full containerized deployment whenever you want shared persistence and faster recall.
 
 ## 3-Minute Quick Start
 
