@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from rich.table import Table
@@ -18,6 +19,13 @@ def _format_tokens(tokens: int) -> str:
     if tokens >= 1_000:
         return f"{tokens / 1_000:.1f}K"
     return str(tokens)
+
+
+def _format_elapsed(seconds: float) -> str:
+    """Format elapsed duration as MM:SS."""
+    total = max(0, int(seconds))
+    mins, secs = divmod(total, 60)
+    return f"{mins:02d}:{secs:02d}"
 
 
 class StatusBar(Widget):
@@ -65,8 +73,15 @@ class StatusBar(Widget):
                     if cur_r > 0 and max_r > 0
                     else t("status.running")
                 )
-            left.append("[●] ", style=f"bold {theme.ACCENT_BRAND}")
+            tick = int(cli_state.get("_telemetry_tick") or 0)
+            indicator = "[●] " if tick % 2 == 0 else "[○] "
+            ind_style = f"bold {theme.ACCENT_BRAND}" if tick % 2 == 0 else theme.ACCENT_ORANGE
+            left.append(indicator, style=ind_style)
             left.append(raw_label, style=theme.ACCENT_WARN)
+            start_t = cli_state.get("_run_start_time")
+            if start_t is not None:
+                elapsed = time.monotonic() - float(start_t)
+                left.append(f" · {_format_elapsed(elapsed)}", style=theme.TEXT_SECONDARY)
             left.append(f"  [{t('status.esc_interrupt').upper()}]", style=theme.TEXT_DIM)
         else:
             gw_state = str(cli_state.get("gateway_state") or "online")

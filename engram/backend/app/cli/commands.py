@@ -924,8 +924,9 @@ def _cmd_memory(ctx: CommandContext) -> None:
             return
         encoded = int(res.get("encoded_count", 0) or 0)
         consolidated = int(res.get("consolidated", 0) or 0)
+        cooled = int(res.get("cooled_count", 0) or 0)
         ctx.console.print(
-            f"[green]{t('memory.consolidate_ok', encoded=encoded, consolidated=consolidated)}[/green]"
+            f"[green]{t('memory.consolidate_ok', encoded=encoded, consolidated=consolidated, cooled=cooled)}[/green]"
         )
         return
 

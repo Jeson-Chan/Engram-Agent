@@ -89,6 +89,8 @@ _REMOVED_SKILL_SUBS = frozenset({
     "eval-history",
     "capture",
 })
+_PULSE_FRAMES = ("[■□□□]", "[□■□□]", "[□□■□]", "[□□□■]")
+_SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 
 
 @dataclass
@@ -465,6 +467,87 @@ class EngramTUI(CompletionHost, App):
         display: none;
     }}
     EngramTUI.conversation-mode.running #exec-panel {{ display: block; }}
+
+    /* ---- Industrial Brutalism Global Widget Overrides (zero blue leakage) ---- */
+    LoadingIndicator {{
+        color: {theme.ACCENT_BRAND};
+        background: {theme.SURFACE};
+    }}
+    Button, Button.-style-default {{
+        background: {theme.SURFACE_ALT};
+        color: {theme.TEXT_PRIMARY};
+        border: solid {theme.BORDER};
+    }}
+    Button:hover, Button.-style-default:hover {{
+        background: {theme.SURFACE_ELEVATED};
+        border: solid {theme.BORDER_FOCUS};
+    }}
+    Button:focus, Button.-style-default:focus {{
+        border: solid {theme.BORDER_FOCUS};
+    }}
+    Button.-primary, Button.-style-default.-primary {{
+        background: {theme.ACCENT_ORANGE};
+        color: {theme.BG};
+        border: solid {theme.ACCENT_BRAND};
+    }}
+    Button.-primary:hover, Button.-style-default.-primary:hover {{
+        background: {theme.ACCENT_BRAND};
+        color: {theme.BG};
+        border: solid {theme.ACCENT_BRAND};
+    }}
+    ListView > ListItem.-highlight {{
+        background: {theme.SURFACE_ALT};
+        color: {theme.TEXT_PRIMARY};
+    }}
+    ListView:focus > ListItem.-highlight {{
+        background: {theme.ACCENT_BRAND};
+        color: {theme.BG};
+        text-style: bold;
+    }}
+    Select {{
+        background: {theme.SURFACE};
+        color: {theme.TEXT_PRIMARY};
+    }}
+    Select:focus > SelectCurrent {{
+        border: solid {theme.BORDER_FOCUS};
+        background: {theme.SURFACE_ALT};
+    }}
+    Select > SelectOverlay {{
+        background: {theme.SURFACE};
+        border: solid {theme.BORDER_FOCUS};
+        color: {theme.TEXT_PRIMARY};
+    }}
+    Select > SelectOverlay > .option-list--option-highlighted {{
+        background: {theme.ACCENT_BRAND};
+        color: {theme.BG};
+    }}
+    Switch {{
+        border: solid {theme.BORDER};
+        background: {theme.SURFACE};
+    }}
+    Switch:focus {{
+        border: solid {theme.BORDER_FOCUS};
+    }}
+    Switch.-on > .switch--slider {{
+        color: {theme.ACCENT_SUCCESS};
+    }}
+    Input:focus {{
+        border: solid {theme.BORDER_FOCUS};
+    }}
+    Toast {{
+        background: {theme.SURFACE_ALT};
+        color: {theme.TEXT_PRIMARY};
+        border-left: heavy {theme.ACCENT_BRAND};
+    }}
+    Toast.-information {{
+        border-left: heavy {theme.ACCENT_SUCCESS};
+    }}
+    Toast.-warning {{
+        border-left: heavy {theme.ACCENT_WARN};
+    }}
+    Toast.-error {{
+        border-left: heavy {theme.ACCENT_ERROR};
+    }}
     """
 
     BINDINGS = [
@@ -522,6 +605,10 @@ class EngramTUI(CompletionHost, App):
         self._research_worker: Any = None
         self._reconnect_attempt: int = 0
         self._reconnect_timer: Any = None
+        self._telemetry_timer: Any = None
+        self._telemetry_tick: int = 0
+        self._exec_state: dict[str, Any] | None = None
+        self._run_start_time: float | None = None
         self._last_copied_selection: str = ""
         self.cli_state: dict[str, Any] = {
             "pending_expert_mode": None,
@@ -554,6 +641,8 @@ class EngramTUI(CompletionHost, App):
             "max_rounds": 0,
             "_running": False,
             "_running_label": "",
+            "_run_start_time": None,
+            "_telemetry_tick": 0,
         }
         self.registry = get_registry()
 
@@ -569,6 +658,7 @@ class EngramTUI(CompletionHost, App):
 
     async def on_unmount(self) -> None:
         self._stop_reconnect_timer()
+        self._stop_activity_telemetry_timer()
         if self._owns_async_gateway and self._async_gateway is not None:
             try:
                 await self._async_gateway.aclose()
@@ -667,6 +757,8 @@ class EngramTUI(CompletionHost, App):
         )
 
     def on_mount(self) -> None:
+        self.register_theme(theme.BRUTALISM_THEME)
+        self.theme = theme.BRUTALISM_THEME.name
         self._apply_markdown_theme()
         self.add_class("welcome-mode")
         self._apply_responsive(self.size.width)
@@ -799,14 +891,11 @@ class EngramTUI(CompletionHost, App):
                 cmd_worker.cancel()
             self._active_command_worker = None
             self._active_task_kind = None
-            self.cli_state["_running"] = False
-            self.cli_state["_running_label"] = ""
-            self.remove_class("running")
+            self._stop_activity_telemetry()
             try:
                 self.query_one(ConversationLog).write(
                     Text("⏹ Command cancelled by user.", style=theme.ACCENT_WARN)
                 )
-                self.query_one(StatusBar).update_state(self.cli_state)
             except Exception:
                 pass
             self._focus_conv_input()
@@ -835,13 +924,7 @@ class EngramTUI(CompletionHost, App):
             worker.cancel()
         if self._active_task_kind == "research":
             self._active_task_kind = None
-        self.cli_state["_running"] = False
-        self.cli_state["_running_label"] = ""
-        self.cli_state["current_round"] = 0
-        self.cli_state["max_rounds"] = 0
-        self.remove_class("running")
-        self.query_one(StatusBar).update_state(self.cli_state)
-        self._update_exec_panel(None)
+        self._stop_activity_telemetry()
         self._focus_conv_input()
 
     @work(exclusive=False, group="cancel")
@@ -1154,8 +1237,51 @@ class EngramTUI(CompletionHost, App):
         ))
         self._focus_conv_input()
 
+    def _exit_to_welcome_mode(self) -> None:
+        """Exit conversation mode back to welcome-mode without creating a new session."""
+        self._stop_activity_telemetry()
+        self._gateway_session_id = None
+        self.active_thread_id = ""
+        self.active_thread_title = t("header.untitled_session")
+        self.cli_state["session_id"] = None
+        self.cli_state["thread_id"] = ""
+        self._reset_session_metrics()
+        try:
+            self.query_one(ConversationLog).clear()
+        except Exception:
+            pass
+        self.remove_class("conversation-mode")
+        self.remove_class("running")
+        self.remove_class("draft-summary")
+        self.add_class("welcome-mode")
+        self._first_input = True
+        self._refresh_spec_header()
+        try:
+            self.query_one(StatusBar).update_state(self.cli_state)
+        except Exception:
+            pass
+        self._refresh_side_panel()
+        try:
+            self.query_one("#subtitle", Static).update(self._welcome_subtitle())
+        except Exception:
+            pass
+
+        def _focus_welcome() -> None:
+            if len(getattr(self, "screen_stack", [])) > 1:
+                return
+            try:
+                if self.has_class("welcome-mode"):
+                    self.query_one("#welcome-input", ConversationInput).focus()
+            except Exception:
+                pass
+
+        self.call_after_refresh(_focus_welcome)
+
     def _on_session_picked(self, result: Any) -> None:
         if result is None:
+            return
+        if result == "__deleted_active__":
+            self._exit_to_welcome_mode()
             return
         self._enter_conversation_mode()
         if result == "__new__":
@@ -1545,15 +1671,10 @@ class EngramTUI(CompletionHost, App):
         name = parts[0].lower()
         arg = parts[1].strip() if len(parts) > 1 else ""
         conv = self.query_one(ConversationLog)
-        status = self.query_one(StatusBar)
 
         self._active_task_kind = "command"
-        self.cli_state["_running"] = True
-        self.cli_state["_running_label"] = (
-            "generating report" if name == "/report" else f"running {name}"
-        )
-        status.update_state(self.cli_state)
-        self.add_class("running")
+        label = "generating report" if name == "/report" else f"running {name}"
+        self._start_activity_telemetry(label=label, phase="command")
 
         try:
             if name == "/report":
@@ -1607,10 +1728,7 @@ class EngramTUI(CompletionHost, App):
             if self._active_task_kind == "command":
                 self._active_task_kind = None
             self._active_command_worker = None
-            self.cli_state["_running"] = False
-            self.cli_state["_running_label"] = ""
-            self.remove_class("running")
-            status.update_state(self.cli_state)
+            self._stop_activity_telemetry()
             self._focus_conv_input()
 
     async def _execute_memory_save_turns(self, rest: str) -> None:
@@ -1665,9 +1783,15 @@ class EngramTUI(CompletionHost, App):
             )
             encoded = int(res.get("encoded_count", 0) or 0)
             consolidated = int(res.get("consolidated", 0) or 0)
+            cooled = int(res.get("cooled_count", 0) or 0)
             conv.write(
                 Text(
-                    t("memory.consolidate_ok", encoded=encoded, consolidated=consolidated),
+                    t(
+                        "memory.consolidate_ok",
+                        encoded=encoded,
+                        consolidated=consolidated,
+                        cooled=cooled,
+                    ),
                     style="green",
                 )
             )
@@ -1799,22 +1923,15 @@ class EngramTUI(CompletionHost, App):
 
     @work(exclusive=True, group="command")
     async def _trigger_report(self, topic: str | dict[str, Any]) -> None:
-        status = self.query_one(StatusBar)
         self._active_task_kind = "command"
-        self.cli_state["_running"] = True
-        self.cli_state["_running_label"] = "generating report"
-        status.update_state(self.cli_state)
-        self.add_class("running")
+        self._start_activity_telemetry(label="generating report", phase="command")
         try:
             await self._execute_report(topic)
         finally:
             if self._active_task_kind == "command":
                 self._active_task_kind = None
             self._active_command_worker = None
-            self.cli_state["_running"] = False
-            self.cli_state["_running_label"] = ""
-            self.remove_class("running")
-            status.update_state(self.cli_state)
+            self._stop_activity_telemetry()
             self._focus_conv_input()
 
     @work(exclusive=True, group="research")
@@ -1833,16 +1950,11 @@ class EngramTUI(CompletionHost, App):
             or 20
         )
         self._active_task_kind = "research"
-        self.cli_state["_running"] = True
         self.cli_state["current_round"] = 1
         self.cli_state["max_rounds"] = max_r
-        self.cli_state["_running_label"] = f"Round 1/{max_r} · running"
         self.cli_state["msg_count"] = int(self.cli_state.get("msg_count", 0) or 0) + 1
-        status.update_state(self.cli_state)
         self._refresh_side_panel()
-        self.add_class("running")
-        self._run_start_time = time.monotonic()
-        self._update_exec_panel({"type": "round_start", "round": 1, "max_rounds": max_r})
+        self._start_activity_telemetry(label=f"Round 1/{max_r} · running", phase="round_start")
         saw_answer = False
         assistant_counted = False
 
@@ -1959,43 +2071,180 @@ class EngramTUI(CompletionHost, App):
         finally:
             if self._active_task_kind == "research":
                 self._active_task_kind = None
-            self.cli_state["_running"] = False
-            self.cli_state["_running_label"] = ""
-            self.cli_state["current_round"] = 0
-            self.cli_state["max_rounds"] = 0
             self._active_run_id = None
-            self.remove_class("running")
-            status.update_state(self.cli_state)
+            self._stop_activity_telemetry()
             self._refresh_side_panel()
-            self._update_exec_panel(None)
             self._focus_conv_input()
 
-    def _update_exec_panel(self, event: Any) -> None:
-        """Update execution panel with current activity info."""
+    def _stop_activity_telemetry_timer(self) -> None:
+        timer = getattr(self, "_telemetry_timer", None)
+        self._telemetry_timer = None
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:
+                pass
+
+    def _start_activity_telemetry(
+        self,
+        *,
+        label: str,
+        phase: str = "running",
+        tool_name: str = "",
+    ) -> None:
+        """Start hardware pulse timer, elapsed clock, StatusBar indicator, and #exec-panel."""
+        self._stop_activity_telemetry_timer()
+        now = time.monotonic()
+        self._run_start_time = now
+        self._telemetry_tick = 0
+        self.cli_state["_running"] = True
+        self.cli_state["_running_label"] = label
+        self.cli_state["_run_start_time"] = now
+        self.cli_state["_telemetry_tick"] = 0
+        self._exec_state = {"label": label, "phase": phase, "tool_name": tool_name}
+        self.add_class("running")
+        try:
+            self.query_one(StatusBar).update_state(self.cli_state)
+        except Exception:
+            pass
+        self._render_exec_panel()
+        try:
+            self._telemetry_timer = self.set_interval(0.22, self._on_telemetry_tick)
+        except Exception:
+            self._telemetry_timer = None
+
+    def _stop_activity_telemetry(self) -> None:
+        """Stop hardware pulse timer and clear running indicators in StatusBar & #exec-panel."""
+        self._stop_activity_telemetry_timer()
+        self._exec_state = None
+        self._run_start_time = None
+        self._telemetry_tick = 0
+        self.cli_state["_running"] = False
+        self.cli_state["_running_label"] = ""
+        self.cli_state["_run_start_time"] = None
+        self.cli_state["_telemetry_tick"] = 0
+        self.cli_state["current_round"] = 0
+        self.cli_state["max_rounds"] = 0
+        self.remove_class("running")
+        try:
+            self.query_one(StatusBar).update_state(self.cli_state)
+        except Exception:
+            pass
+        try:
+            self.query_one("#exec-panel", Static).update("")
+        except Exception:
+            pass
+
+    def _on_telemetry_tick(self) -> None:
+        if not self.is_running or not self.cli_state.get("_running"):
+            return
+        self._telemetry_tick += 1
+        self.cli_state["_telemetry_tick"] = self._telemetry_tick
+        try:
+            self.query_one(StatusBar).update_state(self.cli_state)
+        except Exception:
+            pass
+        self._render_exec_panel()
+
+    def _render_exec_panel(self) -> None:
+        """Render Industrial Brutalism live telemetry pulse, stopwatch, and activity status."""
         try:
             panel = self.query_one("#exec-panel", Static)
         except Exception:
             return
-        if event is None:
+        state = self._exec_state
+        if state is None and not self.cli_state.get("_running"):
             panel.update("")
             return
-        elapsed = time.monotonic() - getattr(self, "_run_start_time", time.monotonic())
-        mins = int(elapsed // 60)
-        secs = int(elapsed % 60)
+        state = state or {
+            "label": str(self.cli_state.get("_running_label") or "running"),
+            "phase": "running",
+            "tool_name": "",
+        }
+        start_t = (
+            self._run_start_time
+            if self._run_start_time is not None
+            else self.cli_state.get("_run_start_time")
+        )
+        elapsed = max(0.0, time.monotonic() - float(start_t)) if start_t is not None else 0.0
+        mins, secs = divmod(int(elapsed), 60)
+        clock = f"{mins:02d}:{secs:02d}"
+        pulse = _PULSE_FRAMES[self._telemetry_tick % len(_PULSE_FRAMES)]
+
         r = int(self.cli_state.get("current_round") or 0)
         m = int(self.cli_state.get("max_rounds") or 0)
         round_prefix = f"Round {r}/{m} · " if m > 0 else ""
+
+        thinking_t0 = None
+        try:
+            thinking_t0 = self.query_one(ConversationLog).state.get("_thinking_t0")
+        except Exception:
+            thinking_t0 = None
+
+        out = Text()
+        out.append(f"{pulse} ", style=f"bold {theme.ACCENT_BRAND}")
+        phase = str(state.get("phase") or "running")
+        tool_name = str(state.get("tool_name") or "")
+
+        if thinking_t0 is not None and phase != "command":
+            t_sec = max(0.0, time.monotonic() - float(thinking_t0))
+            spin = _SPINNER_FRAMES[self._telemetry_tick % len(_SPINNER_FRAMES)]
+            if round_prefix:
+                out.append(round_prefix, style=theme.TEXT_PRIMARY)
+            out.append(f"Thinking {spin} {t_sec:.1f}s", style=theme.ACCENT_THOUGHT)
+            out.append(f" · {clock} · Esc cancel", style=theme.TEXT_DIM)
+        elif phase == "tool_start" and tool_name:
+            out.append(f"{round_prefix}{tool_name}", style=theme.TEXT_PRIMARY)
+            out.append(f" · {clock} · Esc cancel", style=theme.TEXT_DIM)
+        elif phase == "tool_end" and tool_name:
+            out.append(f"✓ {round_prefix}{tool_name}", style=theme.ACCENT_SUCCESS)
+            out.append(f" · {clock}", style=theme.TEXT_DIM)
+        else:
+            label = str(state.get("label") or self.cli_state.get("_running_label") or "running")
+            out.append(label, style=theme.TEXT_PRIMARY)
+            out.append(f" · {clock} · Esc cancel", style=theme.TEXT_DIM)
+
+        panel.update(out)
+
+    def _update_exec_panel(self, event: Any) -> None:
+        """Update execution panel with current activity info."""
+        if event is None:
+            self._exec_state = None
+            try:
+                self.query_one("#exec-panel", Static).update("")
+            except Exception:
+                pass
+            return
+        if self._run_start_time is None:
+            self._run_start_time = time.monotonic()
+        r = int(self.cli_state.get("current_round") or 0)
+        m = int(self.cli_state.get("max_rounds") or 0)
         etype = event.get("type")
         if etype == "round_start":
             er = int(event.get("round") or r or 1)
             em = int(event.get("max_rounds") or m or 20)
-            panel.update(f"● Round {er}/{em} · thinking… · {mins}m{secs:02d}s · Esc cancel")
+            self._exec_state = {
+                "label": f"Round {er}/{em} · thinking…",
+                "phase": "round_start",
+                "tool_name": "",
+            }
+            self._render_exec_panel()
             return
-        tool_name = event.get("tool_name") or ""
+        tool_name = str(event.get("tool_name") or "")
         if etype == "tool_start":
-            panel.update(f"● {round_prefix}{tool_name} · {mins}m{secs:02d}s · Esc cancel")
+            self._exec_state = {
+                "label": tool_name,
+                "phase": "tool_start",
+                "tool_name": tool_name,
+            }
+            self._render_exec_panel()
         elif etype == "tool_end":
-            panel.update(f"✓ {round_prefix}{tool_name} · {mins}m{secs:02d}s")
+            self._exec_state = {
+                "label": tool_name,
+                "phase": "tool_end",
+                "tool_name": tool_name,
+            }
+            self._render_exec_panel()
 
     def _queue_steer(self, text: str) -> None:
         """运行中插话：经由 Gateway POST /sessions/{id}/steer 投递。"""

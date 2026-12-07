@@ -171,7 +171,7 @@ def test_memory_and_remember_cli_and_tui_async_commands() -> None:
     assert turn_saves == [{"session_id": "sess-1", "turns": 2, "user_id": "u1"}]
     assert "Unknown command" in out
     assert "全部 4" in out and "热 1" in out and "冷 3" in out
-    assert "已抽取 3 条、巩固 2 条记忆" in out
+    assert "新增 3 条，巩固 2 次，降冷 0 条" in out
 
     # TUI async routing & /memory consolidate cancellation
     assert EngramTUI._is_async_gateway_command("/remember hello") is False

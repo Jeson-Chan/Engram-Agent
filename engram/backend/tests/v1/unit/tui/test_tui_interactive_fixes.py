@@ -31,12 +31,13 @@ class _PanelApp(App):
     def __init__(self, screen_factory) -> None:
         super().__init__()
         self._factory = screen_factory
+        self.dismissed: list[Any] = []
 
     def compose(self):
         yield TextArea(id="host-input")
 
     def on_mount(self) -> None:
-        self.push_screen(self._factory())
+        self.push_screen(self._factory(), callback=self.dismissed.append)
 
 
 async def _wait_for(obj, attr: str, timeout: float = 8.0) -> None:
@@ -260,7 +261,7 @@ def test_switcher_delete_non_active_session():
 
 
 def test_switcher_delete_active_session_falls_back_to_new():
-    """删除当前活跃会话 → dismiss('__new__') 回落新建空会话。"""
+    """删除当前活跃会话 → dismiss('__deleted_active__') 退出到欢迎态。"""
     deleted: list[str] = []
     gw = _make_gateway(_sessions_fixture(), deleted)
 
@@ -268,8 +269,6 @@ def test_switcher_delete_active_session_falls_back_to_new():
         app = _PanelApp(lambda: SessionSwitcher(
             gw, "u", active_session_id="s-alpha-01",
         ))
-        # 捕获 dismiss 结果：_PanelApp 的 push_screen 未传 callback，
-        # 直接在宿主记录 screen 被 pop
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             switcher = app.screen
@@ -282,9 +281,10 @@ def test_switcher_delete_active_session_falls_back_to_new():
             await pilot.pause()
             await pilot.press("y")
             deadline = _t.monotonic() + 5
-            while not deleted and _t.monotonic() < deadline:
+            while (not deleted or not app.dismissed) and _t.monotonic() < deadline:
                 await asyncio.sleep(0.05)
             assert deleted == ["s-alpha-01"]
+            assert app.dismissed == ["__deleted_active__"]
 
     asyncio.run(check())
 

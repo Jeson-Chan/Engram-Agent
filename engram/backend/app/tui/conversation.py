@@ -19,6 +19,8 @@ from rich.panel import Panel
 from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
+from textual import events
+from textual.geometry import Offset
 from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import RichLog
@@ -82,6 +84,8 @@ class ConversationLog(RichLog):
 
     def __init__(self) -> None:
         super().__init__(markup=True, auto_scroll=True)
+        self._drag_start: Offset | None = None
+        self._dragging: bool = False
         self.state: dict[str, Any] = {
             "full_answer": "",
             "tool_results": [],
@@ -332,6 +336,76 @@ class ConversationLog(RichLog):
 
         text = "\n".join(extracted).rstrip("\n")
         return (text, "\n") if text else None
+
+    def _event_content_offset(self, event: events.MouseEvent) -> Offset:
+        """Map widget-relative mouse coordinates to RichLog content (cell_x, line_y)."""
+        gx = event.x - self.gutter.left
+        gy = event.y - self.gutter.top
+        scroll_x, scroll_y = self.scroll_offset
+        max_y = max(0, len(self.lines) - 1)
+        cy = max(0, min(max_y, gy + int(scroll_y)))
+        line_width = self.lines[cy].cell_length if self.lines and cy < len(self.lines) else 0
+        cx = max(0, min(line_width, gx + int(scroll_x)))
+        return Offset(cx, cy)
+
+    def _set_drag_selection(self, start_off: Offset, cur_off: Offset) -> None:
+        """Apply inclusive drag selection across ConversationLog content offsets."""
+        sel = Selection.from_offsets(start_off, cur_off)
+        end = sel.end if sel.end is not None else cur_off
+        end_width = (
+            self.lines[end.y].cell_length
+            if self.lines and end.y < len(self.lines)
+            else 0
+        )
+        end_x = min(end_width, end.x + 1)
+        final_sel = Selection(sel.start, Offset(end_x, end.y))
+        try:
+            self.screen.selections = {self: final_sel}
+        except Exception:
+            pass
+
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        if event.button == 1:
+            self._drag_start = self._event_content_offset(event)
+            self._dragging = True
+            self.capture_mouse()
+            if hasattr(self.app, "_last_copied_selection"):
+                setattr(self.app, "_last_copied_selection", "")
+            try:
+                self.screen.clear_selection()
+            except Exception:
+                pass
+            event.stop()
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        if self._dragging and self._drag_start is not None:
+            cur = self._event_content_offset(event)
+            if cur != self._drag_start:
+                self._set_drag_selection(self._drag_start, cur)
+            event.stop()
+
+    def on_mouse_up(self, event: events.MouseUp) -> None:
+        if not self._dragging:
+            return
+        self._dragging = False
+        try:
+            self.release_mouse()
+        except Exception:
+            pass
+        cur = self._event_content_offset(event)
+        start = self._drag_start
+        self._drag_start = None
+        if start is None or cur == start:
+            try:
+                self.screen.clear_selection()
+            except Exception:
+                pass
+        else:
+            self._set_drag_selection(start, cur)
+            copy_cb = getattr(self.app, "_copy_active_selection", None)
+            if callable(copy_cb):
+                self.call_after_refresh(copy_cb)
+        event.stop()
 
     def render_line(self, y: int) -> Strip:
         """Render a line with safety-orange selection highlight when selected."""

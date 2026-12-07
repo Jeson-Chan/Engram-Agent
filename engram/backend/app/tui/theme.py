@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from textual.theme import Theme
+
 # ---- Surfaces ----
 BG = "#0E0F10"
 SURFACE = "#17191C"
@@ -40,3 +42,31 @@ MARK_FREE = "#22C55E"
 BAR_FILL = "#F97316"
 BAR_EMPTY = "#2A2E33"
 BAR_WARN = "#EF4444"
+
+# ---- Global Textual Theme (zero blue leakage) ----
+BRUTALISM_THEME = Theme(
+    name="engram-brutalism",
+    primary=ACCENT_ORANGE,
+    secondary=BORDER,
+    accent=ACCENT_BRAND,
+    foreground=TEXT_PRIMARY,
+    background=BG,
+    surface=SURFACE,
+    panel=SURFACE_ALT,
+    warning=ACCENT_WARN,
+    error=ACCENT_ERROR,
+    success=ACCENT_SUCCESS,
+    dark=True,
+    variables={
+        "block-cursor-background": ACCENT_BRAND,
+        "block-cursor-foreground": BG,
+        "input-cursor-background": ACCENT_BRAND,
+        "input-selection-background": f"{ACCENT_BRAND} 35%",
+        "scrollbar": BORDER,
+        "scrollbar-hover": ACCENT_BRAND,
+        "scrollbar-active": ACCENT_ORANGE,
+        "scrollbar-background": BG,
+        "footer-background": SURFACE,
+        "button-color-foreground": BG,
+    },
+)

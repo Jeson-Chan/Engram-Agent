@@ -701,9 +701,9 @@ class SessionSwitcher(ModalScreen):
                 self._sessions.pop(index)
                 self._remove_item(index)
                 self._note(Text(t("cockpit.sessions.deleted", sid=session_id[:12]), style="green"))
-                # 删除的是当前活跃会话 → 回落新建空会话（复用 __new__ dismiss）
+                # 删除的是当前活跃会话 → 退出到欢迎态（不自动新建空会话）
                 if session_id == self._active_session_id:
-                    self.dismiss("__new__")
+                    self.dismiss("__deleted_active__")
                     return
                 if not self._sessions:
                     self._note(Text(t("cockpit.sessions.all_deleted"), style="dim"))
