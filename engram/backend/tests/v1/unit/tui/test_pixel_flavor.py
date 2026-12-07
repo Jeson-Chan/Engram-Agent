@@ -1,75 +1,94 @@
-"""TUI 像素风回归测试 — tui-pixel-flavor change。
+"""TUI Industrial Brutalism UI 回归测试。
 
 锁两类契约：
-1. theme token：底色向 logo 靠（#0e1012 系）、roguelike 洋红紫（#a63fc0）、
-   青/橙语义不变、banner 渐变起点 #7C6FF0 不动（品牌资产与 UI 语义分离）
-2. side_panel 点阵词法：▓▓▓ 青色分组标题前缀、░ 横格线、明细行 ▓/▒/░
-   语义分层、块状进度条（▓ 填充 + ░ 空段）+ ≥80% WARN 橙换色
+1. theme token：Industrial Brutalism 底色系（#0E0F10 / #17191C / #202327）、
+   安全橙（#F97316 / #EA580C）、工业白（#F2F2EE）、警戒黄（#EAB308）、零蓝紫青
+2. side_panel Spec Sheet 词法：01 // ~ 04 // 编号大写标题、─ 硬直分隔线、
+   ● / ○ / ✕ 语义状态点、块尺度进度条 [████████░░░░░░░░] + ≥80% BAR_WARN 红
 """
 
 from __future__ import annotations
 
+import pytest
 from rich.console import Console
 from rich.text import Text
 
 from engram.backend.app.cli import banner
+from engram.backend.app.i18n import get_locale, set_locale
 from engram.backend.app.tui import theme
-from engram.backend.app.tui.side_panel import SidePanel, _bar, _gridline
+from engram.backend.app.tui.side_panel import SidePanel, _bar, _divider
+
+
+@pytest.fixture(autouse=True)
+def _restore_locale():
+    orig = get_locale()
+    yield
+    set_locale(orig)
 
 
 def _render(t: Text) -> str:
-    """无终端宽度截断地拿 Text 纯文本（词法断言用）。"""
     return t.plain
 
 
 # ── theme token 契约 ─────────────────────────────────────────
 
-def test_theme_bg_aligns_with_logo() -> None:
-    """底色三层 = logo 血缘锚定（#0e1012 系，等差亮度）。"""
-    assert theme.BG == "#0e1012"
-    assert theme.SURFACE == "#16181b"
-    assert theme.SURFACE_ALT == "#1e2124"
+
+def test_theme_bg_aligns_with_brutalist_palette() -> None:
+    assert theme.BG == "#0E0F10"
+    assert theme.SURFACE == "#17191C"
+    assert theme.SURFACE_ALT == "#202327"
+    assert theme.SURFACE_ELEVATED == "#282C32"
+    assert theme.BORDER == "#3A3F47"
+    assert theme.BORDER_SUBTLE == "#2A2E33"
 
 
-def test_theme_roguelike_purple_replaced() -> None:
-    """UI 语义紫家族 → roguelike 洋红紫 #a63fc0；青/橙语义不动。"""
-    assert theme.ACCENT_USER == "#a63fc0"
-    assert theme.BORDER_FOCUS == "#a63fc0"
-    assert theme.BAR_FILL == "#a63fc0"
-    assert theme.ACCENT_BRAND == "#b96fd0"
-    # 语义对不变
-    assert theme.ACCENT_ASSISTANT == "#45c4b8"
-    assert theme.ACCENT_THOUGHT == "#FF8C42"
+def test_theme_brutalist_accents_zero_aurora() -> None:
+    assert theme.ACCENT_ORANGE == "#EA580C"
+    assert theme.ACCENT_USER == "#EA580C"
+    assert theme.BORDER_FOCUS == "#F97316"
+    assert theme.BAR_FILL == "#F97316"
+    assert theme.BAR_WARN == "#EF4444"
+    assert theme.ACCENT_BRAND == "#F97316"
+    assert theme.ACCENT_ASSISTANT == "#F2F2EE"
+    assert theme.ACCENT_THOUGHT == "#EAB308"
+    assert theme.ACCENT_SUCCESS == "#22C55E"
+    assert theme.ACCENT_ERROR == "#EF4444"
+    assert theme.TOOL_BLUE == "#9CA3AF"
+    assert not hasattr(theme, "AURORA_STOPS")
+    assert not hasattr(theme, "aurora_color")
+    assert not hasattr(theme, "aurora_text")
+    assert not hasattr(theme, "is_reduced_motion")
 
 
-def test_banner_gradient_untouched() -> None:
-    """banner 渐变起点 #7C6FF0 不动（品牌资产，与 UI 语义色分离）。"""
-    assert banner._GRADIENT[0] == "#7C6FF0"
-    assert banner._GRADIENT[-1] == "#45C4B8"
+def test_banner_colors_brutalist() -> None:
+    assert banner._LETTER_COLOR == "#F2F2EE"
+    assert banner._SHADOW_COLOR == "#3A3F47"
+    assert banner._ACCENT_COLOR == "#EA580C"
 
 
-# ── side_panel 点阵词法 ──────────────────────────────────────
-
-def test_gridline_is_repeated_half_blocks() -> None:
-    """分组间 ░ 横格线（格律留白）。"""
-    line = _gridline(10)
-    assert _render(line) == "░" * 10
+# ── side_panel Brutalist Spec Sheet 词法 ──────────────────────
 
 
-def test_bar_block_rendering_and_threshold_color() -> None:
-    """块状进度条：▓ 填充 + ░ 空段；缺省紫、传色即换（≥80% 调用方传 WARN）。"""
+def test_divider_is_hard_hairline() -> None:
+    line = _divider(10)
+    assert _render(line) == "─" * 10
+
+
+def test_bar_block_scale_and_threshold_color() -> None:
+    """块尺度进度条：[████████░░░░░░░░]；≥80% 转 BAR_WARN 告警红。"""
     bar = _bar(0.4, width=10)
-    assert _render(bar) == "▓" * 4 + "░" * 6
-    # 颜色在 spans（append 挂 span 不挂 style）：默认 BAR_FILL（紫）
-    span_colors = [str(s.style) for s in _bar(0.4, width=4).spans]
+    assert _render(bar) == "[" + "█" * 4 + "░" * 6 + "]"
+    span_colors = [str(s.style) for s in bar.spans]
     assert theme.BAR_FILL in span_colors
-    # 传入 WARN 橙时填充段用橙
-    warn_colors = [str(s.style) for s in _bar(0.85, width=4, fill_color=theme.ACCENT_WARN).spans]
-    assert theme.ACCENT_WARN in warn_colors
+    assert theme.BAR_EMPTY in span_colors
+
+    warn_bar = _bar(0.85, width=10)
+    warn_colors = [str(s.style) for s in warn_bar.spans]
+    assert theme.BAR_WARN in warn_colors
 
 
-def test_sidepanel_renders_pixel_lexicon() -> None:
-    """SidePanel.update_state 渲染输出包含点阵词法三件套。"""
+def test_sidepanel_renders_brutalist_lexicon_and_i18n() -> None:
+    set_locale("zh")
     panel = SidePanel()
     state = {
         "current_tokens": 40_000,
@@ -84,23 +103,43 @@ def test_sidepanel_renders_pixel_lexicon() -> None:
         ],
     }
     panel.update_state(state)
-    # Static.update() 存 renderable 到 name-mangled 槽（版本内稳定）
     console = Console(width=100, record=True)
     console.print(panel._Static__content)
     out = console.export_text()
-    assert "▓▓▓ " in out            # 分组标题前缀
-    assert "░" * 10 in out or "░░" in out  # 横格线
-    assert "▒ " in out             # 配置行(model/mode)
-    assert "▓ " in out             # 数据行(window/free)
-    assert "sbx-1" in out          # 内容本身还在
+    assert "01 // " in out
+    assert "02 // " in out
+    assert "03 // " in out
+    assert "04 // " in out
+    assert "──" in out
+    assert "● " in out
+    assert "○ " in out
+    assert "[" in out and "█" in out and "░" in out
+    assert "│ " in out
+    assert "sbx-1" in out
+    assert "网关" in out
+
+    set_locale("en")
+    panel.update_state(state)
+    console_en = Console(width=100, record=True)
+    console_en.print(panel._Static__content)
+    out_en = console_en.export_text()
+    assert "01 // GATEWAY" in out_en
+    assert "02 // CONTEXT" in out_en
+    assert "03 // SANDBOX" in out_en
+    assert "04 // MCP" in out_en
 
 
-def test_mcp_health_uses_pixel_dots() -> None:
-    """MCP 健康度状态位：healthy=▓ / 异常=░（方块家族内分层）。"""
+def test_mcp_health_uses_status_dots() -> None:
+    """MCP 健康度状态点：healthy=● / unhealthy=✕。"""
     panel = SidePanel()
     state = {
-        "current_tokens": 0, "current_fraction": 0.0, "current_window": 0,
-        "mcp_count": 1, "model": "m", "mode": "default", "sandbox_id": "",
+        "current_tokens": 0,
+        "current_fraction": 0.0,
+        "current_window": 0,
+        "mcp_count": 1,
+        "model": "m",
+        "mode": "default",
+        "sandbox_id": "",
         "mcp_servers": [
             {"name": "s1", "transport": "http", "tool_count": 1, "health_state": "unhealthy"},
         ],
@@ -109,5 +148,4 @@ def test_mcp_health_uses_pixel_dots() -> None:
     console = Console(width=100, record=True)
     console.print(panel._Static__content)
     out = console.export_text()
-    # unhealthy server 行显示 ░ 状态位
-    assert "░" in out
+    assert "✕ s1" in out

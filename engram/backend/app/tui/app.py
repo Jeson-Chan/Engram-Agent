@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -28,14 +29,21 @@ from textual.message import Message
 from textual import events
 
 from engram.backend.app.cli.banner import render_logo
-from engram.backend.app.cli.commands import get_registry, handle_command
+from engram.backend.app.cli.commands import (
+    build_report_summary_panel,
+    get_registry,
+    handle_command,
+    parse_report_arg,
+)
 from engram.backend.app.client.gateway_client import (
     AsyncGatewayClient,
     GatewayClientError,
     GatewayStreamIncompleteError,
     sse_frame_to_stream_event,
 )
+from engram.backend.app.i18n import get_locale, t
 from engram.backend.app.tui.completion_host import CompletionHost
+from engram.backend.app.tui.spec_header import SpecHeader
 from engram.backend.app.tui.suggestion_popup import SuggestionPopup
 from engram.backend.app.tui import theme
 from engram.backend.app.tui.cockpit import (
@@ -53,6 +61,33 @@ from engram.backend.app.tui.status_bar import StatusBar
 
 # 宽屏阈值：>= 此列数时展开右侧会话信息面板（仅全屏/极宽终端触发）。
 _WIDE_THRESHOLD = 160
+_RECONNECT_BACKOFF_STEPS = (2.0, 4.0, 8.0, 15.0, 30.0)
+_LOCAL_SYNC_COMMANDS = frozenset({
+    "/exit",
+    "/quit",
+    "/help",
+    "/clear",
+    "/expand",
+    "/thinking",
+    "/expert",
+    "/default",
+    "/rounds",
+    "/effort",
+    "/window",
+    "/guide",
+    "/prompt",
+    "/lang",
+})
+_REMOVED_SKILL_SUBS = frozenset({
+    "enable",
+    "disable",
+    "install",
+    "search",
+    "health",
+    "history",
+    "eval-history",
+    "capture",
+})
 
 
 @dataclass
@@ -114,7 +149,7 @@ class WelcomeView(Container):
     WelcomeView > #subtitle {{
         width: 100%;
         text-align: center;
-        color: {theme.ACCENT_BRAND};
+        color: {theme.ACCENT_USER};
         margin: 0 0 2 0;
     }}
     WelcomeView > InputRow {{
@@ -127,13 +162,39 @@ class WelcomeView(Container):
         width: 64;
         max-width: 90%;
         height: 3;
-        border: tall {theme.BORDER};
+        border: heavy {theme.BORDER};
         background: {theme.SURFACE};
         color: {theme.TEXT_PRIMARY};
         padding: 0 1;
     }}
     WelcomeView > InputRow > #welcome-input:focus {{
-        border: tall {theme.BORDER_FOCUS};
+        border: heavy {theme.BORDER_FOCUS};
+    }}
+    WelcomeView > ResumeRow {{
+        width: 100%;
+        height: auto;
+        align: center middle;
+        margin: 1 0 0 0;
+        display: none;
+    }}
+    WelcomeView > ResumeRow.has-sessions {{
+        display: block;
+    }}
+    WelcomeView > ResumeRow > #welcome-resume-btn {{
+        width: auto;
+        min-width: 28;
+        height: 3;
+        border: solid {theme.ACCENT_BRAND};
+        background: {theme.SURFACE};
+        color: {theme.ACCENT_BRAND};
+        padding: 0 2;
+        text-style: bold;
+    }}
+    WelcomeView > ResumeRow > #welcome-resume-btn:hover,
+    WelcomeView > ResumeRow > #welcome-resume-btn:focus {{
+        border: heavy {theme.BORDER_FOCUS};
+        background: {theme.ACCENT_BRAND};
+        color: {theme.BG};
     }}
     WelcomeView > #tip {{
         width: 100%;
@@ -146,6 +207,10 @@ class WelcomeView(Container):
 
 class InputRow(Container):
     """欢迎页输入框的单独居中层——见 ``WelcomeView`` docstring 的对齐说明。"""
+
+
+class ResumeRow(Container):
+    """欢迎页会话恢复按钮的单子控件水平居中层——见 ``WelcomeView`` docstring 的对齐说明。"""
 
 
 class ConversationInput(TextArea):
@@ -180,7 +245,7 @@ class ConversationInput(TextArea):
     class Submitted(Message):
         """提交事件——对应原 ``Input.Submitted``，保持 App 层 handler 签名兼容。"""
 
-        def __init__(self, input: "ConversationInput", value: str) -> None:
+        def __init__(self, input: "ConversationInput | DraftSummary", value: str) -> None:
             self.input = input
             self.value = value
             super().__init__()
@@ -253,12 +318,12 @@ class DraftSummary(Static):
     DraftSummary {{
         height: auto;
         background: {theme.SURFACE};
-        border-left: solid {theme.ACCENT_USER};
-        padding: 1 2;
+        border: solid {theme.BORDER};
+        padding: 0 2;
         color: {theme.TEXT_PRIMARY};
     }}
     DraftSummary:focus {{
-        border-left: solid {theme.BORDER_FOCUS};
+        border: solid {theme.BORDER_FOCUS};
     }}
     """
 
@@ -281,10 +346,12 @@ class DraftSummary(Static):
         self.post_message(ConversationInput.Submitted(self, self.draft.text))
 
     def action_edit_draft(self) -> None:
-        self.app.open_draft_editor()
+        if isinstance(self.app, EngramTUI):
+            self.app.open_draft_editor()
 
     def action_clear_draft(self) -> None:
-        self.app.clear_draft()
+        if isinstance(self.app, EngramTUI):
+            self.app.clear_draft()
 
     def refresh_draft(self, draft: DraftState) -> None:
         self.draft = draft
@@ -300,12 +367,12 @@ class DraftEditor(ModalScreen[str | None]):
     ]
 
     DEFAULT_CSS = f"""
-    DraftEditor {{ align: center middle; background: $background 0%; }}
+    DraftEditor {{ align: center middle; background: {theme.BG} 65%; }}
     DraftEditor > #draft-editor-box {{
         width: 90%; height: 80%; background: {theme.SURFACE};
         border: solid {theme.BORDER_FOCUS}; padding: 1 2;
     }}
-    DraftEditor #draft-editor-input {{ height: 1fr; border: none; }}
+    DraftEditor #draft-editor-input {{ height: 1fr; border: none; background: {theme.BG}; }}
     DraftEditor #draft-editor-actions {{ height: 3; align: right middle; }}
     """
 
@@ -315,11 +382,11 @@ class DraftEditor(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Container(id="draft-editor-box"):
-            yield Static("Edit full draft · Ctrl+Enter send · Esc keep editing later")
+            yield Static(t("draft.editor_title"))
             yield TextArea(self._text, soft_wrap=True, id="draft-editor-input")
             with Horizontal(id="draft-editor-actions"):
-                yield Button("Keep draft", id="draft-cancel")
-                yield Button("Send", variant="primary", id="draft-send")
+                yield Button(t("draft.keep"), id="draft-cancel")
+                yield Button(t("draft.send"), variant="primary", id="draft-send")
 
     def on_mount(self) -> None:
         self.query_one("#draft-editor-input", TextArea).focus()
@@ -338,23 +405,20 @@ class DraftEditor(ModalScreen[str | None]):
 
 
 class InputBox(Container):
-    """底部深灰输入框——直角矩形 + 左细竖线，和历史消息卡片同一视觉语言，简约极客。
-
-    内含输入行 + Build·模型 信息行，统一间距。上下留白全部用 InputBox 自身的
-    padding 控制（不再额外给子控件加 margin），避免两套间距机制在窗口重绘/
-    resize 时相互打架造成错位。
-    """
+    """底部混凝土输入框——锐角 90° 边框 + 重型安全橙左边框。"""
 
     DEFAULT_CSS = f"""
     InputBox {{
         height: auto;
         background: {theme.SURFACE};
-        border-left: solid {theme.ACCENT_USER};
-        padding: 1 2 1 2;
+        border: solid {theme.BORDER};
+        border-left: heavy {theme.ACCENT_USER};
+        padding: 0 2;
         margin: 0 2 0 2;
     }}
     InputBox:focus-within {{
-        border-left: solid {theme.BORDER_FOCUS};
+        border: solid {theme.BORDER_FOCUS};
+        border-left: heavy {theme.BORDER_FOCUS};
     }}
     InputBox > #input-info {{
         height: 1;
@@ -420,9 +484,11 @@ class EngramTUI(CompletionHost, App):
     EngramTUI.wide.conversation-mode #side {{ display: block; }}
 
     #exec-panel {{
-        height: 1;
+        height: auto;
+        min-height: 3;
         color: {theme.TEXT_SECONDARY};
         background: {theme.SURFACE};
+        border: solid {theme.BORDER};
         padding: 0 2;
         margin: 0 2;
         display: none;
@@ -480,6 +546,12 @@ class EngramTUI(CompletionHost, App):
         self._owns_async_gateway = async_gateway_client is None
         self._gateway_session_id: str | None = None
         self._active_run_id: str | None = None
+        self._active_task_kind: str | None = None  # "research" | "command" | None
+        self._active_command_worker: Any = None
+        self._research_worker: Any = None
+        self._reconnect_attempt: int = 0
+        self._reconnect_timer: Any = None
+        self._available_sessions_count: int = 0
         self.cli_state: dict[str, Any] = {
             "pending_expert_mode": None,
             "pending_report": None,
@@ -498,12 +570,20 @@ class EngramTUI(CompletionHost, App):
             "current_window": 128000,
             "mcp_count": 0,
             "msg_count": 0,
+            "session_count": 0,
             "sandbox_id": "",
+            "sandbox_configured": False,
+            "gateway_state": "connecting",
+            "gateway_error": "",
             "mcp_servers": [],
             "skills": [],
             "available_models": [],
             "tools": [],
+            "user_id": user_id,
+            "current_round": 0,
+            "max_rounds": 0,
             "_running": False,
+            "_running_label": "",
         }
         self.registry = get_registry()
 
@@ -512,24 +592,64 @@ class EngramTUI(CompletionHost, App):
             token = self._gateway_token
             if token is None and hasattr(self._gateway, "_resolve_token"):
                 token = self._gateway._resolve_token()
-            base_url = self._gateway_url or getattr(self._gateway, "base", "http://127.0.0.1:8000")
+            base_url = str(self._gateway_url or getattr(self._gateway, "base", "http://127.0.0.1:8000"))
             self._async_gateway = AsyncGatewayClient(base_url, token=token)
             self._owns_async_gateway = True
         return self._async_gateway
 
     async def on_unmount(self) -> None:
+        self._stop_reconnect_timer()
         if self._owns_async_gateway and self._async_gateway is not None:
             try:
                 await self._async_gateway.aclose()
             except Exception:
                 pass
             self._async_gateway = None
+        if self._gateway is not None and hasattr(self._gateway, "close"):
+            try:
+                self._gateway.close()
+            except Exception:
+                pass
+
+    def _welcome_subtitle(self) -> Text:
+        mode = str(self.cli_state["mode"]).upper()
+        model = str(self.cli_state["model"])
+        gw_state = self.cli_state.get("gateway_state", "connecting")
+        out = Text()
+        out.append(f"[ SYS.V1.0 // {mode} // ", style=theme.ACCENT_USER)
+        if gw_state == "online":
+            out.append(model, style=theme.TEXT_PRIMARY)
+        else:
+            status_map = {
+                "auth_error": t("status.auth_error"),
+                "reconnecting": t("status.reconnecting"),
+                "offline": t("status.offline"),
+                "connecting": t("status.connecting"),
+            }
+            label = status_map.get(gw_state, t("status.connecting"))
+            if self.model:
+                out.append(f"{model} ({label})", style=theme.TEXT_PRIMARY)
+            else:
+                out.append(label, style=theme.TEXT_PRIMARY)
+        out.append(" ]", style=theme.ACCENT_USER)
+        return out
 
     def _input_info(self) -> str:
         model = self.cli_state["model"]
         provider = self.cli_state.get("provider") or ""
-        base = f"■ Build · {model}"
-        return f"{base}  {provider}" if provider else base
+        gw_state = self.cli_state.get("gateway_state", "online")
+        base = t("input.build_label", model=model)
+        if provider:
+            base = f"{base}  {provider}"
+        if gw_state == "reconnecting":
+            base = f"{base}  ·  {t('status.reconnecting')}"
+        elif gw_state == "offline":
+            base = f"{base}  ·  {t('status.offline')}"
+        elif gw_state == "auth_error":
+            base = f"{base}  ·  {t('status.auth_error')}"
+        elif gw_state == "connecting":
+            base = f"{base}  ·  {t('status.connecting')}"
+        return base
 
     # ---- 补全宿主数据源（command-completion；全部来自 Gateway /status 缓存）----
 
@@ -542,27 +662,32 @@ class EngramTUI(CompletionHost, App):
         return [str(m["provider"]) for m in models if isinstance(m, dict) and m.get("provider")]
 
     def compose(self) -> ComposeResult:
-        # 欢迎页（居中 logo + 副标题 + 输入框 + 提示）
-        subtitle = f"v1.0.0 · {self.cli_state['mode']} · {self.cli_state['model']}"
+        # 欢迎页（logo 居中 + 铭牌副标题 + 输入框 + 提示）
+        subtitle = self._welcome_subtitle()
         yield WelcomeView(
             Static(render_logo(), id="logo"),
             Static(subtitle, id="subtitle"),
             InputRow(
                 SuggestionPopup(id="welcome-completion"),
-                ConversationInput(placeholder="Ask anything...  (输入 / 查看命令)", id="welcome-input"),
+                ConversationInput(placeholder=t("welcome.placeholder"), id="welcome-input"),
                 DraftSummary(self.draft, id="welcome-summary"),
+            ),
+            ResumeRow(
+                Button(t("welcome.resume_btn", count=0), id="welcome-resume-btn"),
+                id="welcome-resume-row",
             ),
             Static("", id="tip"),
         )
         # 对话主体：左对话列 + 右信息面板
         yield Horizontal(
             Vertical(
+                SpecHeader(id="conv-header"),
                 ConversationLog(),
                 Static("", id="exec-panel"),
                 InputBox(
                     SuggestionPopup(id="conv-completion"),
                     ConversationInput(
-                        placeholder="Ask anything...  (输入 / 查看命令 · Enter 发送 · Ctrl+Enter 换行)",
+                        placeholder=t("conv.placeholder"),
                         id="conv-input",
                     ),
                     DraftSummary(self.draft, id="conv-summary"),
@@ -579,6 +704,7 @@ class EngramTUI(CompletionHost, App):
         self._apply_markdown_theme()
         self.add_class("welcome-mode")
         self._apply_responsive(self.size.width)
+        self._refresh_spec_header()
         self._load_gateway_status()
         self.query_one("#welcome-input", ConversationInput).focus()
 
@@ -607,26 +733,26 @@ class EngramTUI(CompletionHost, App):
             pass
 
     def _apply_markdown_theme(self) -> None:
-        """agent 输出的 Markdown 标题统一改成深橙→橙色（呼应参考设计的标题色），
-        不用 Rich Markdown 默认的紫色系。``self.console`` 是 RichLog.write() 实际
-        用来渲染的 Console（见 textual RichLog.write 内部用 ``self.app.console``），
-        push_theme 覆盖 ``markdown.h1``~``h6`` 的 style 即可全局生效，不用逐处传参。
-        """
+        """agent 输出的 Markdown 标题统一改成安全橙系（Industrial Brutalism）。"""
         from rich.theme import Theme
-        heading_style = f"bold {theme.ACCENT_THOUGHT}"
         self.console.push_theme(Theme({
-            "markdown.h1": heading_style,
-            "markdown.h2": heading_style,
-            "markdown.h3": heading_style,
-            "markdown.h4": heading_style,
-            "markdown.h5": heading_style,
-            "markdown.h6": theme.ACCENT_THOUGHT,
+            "markdown.h1": f"bold {theme.ACCENT_BRAND}",
+            "markdown.h2": f"bold {theme.ACCENT_BRAND}",
+            "markdown.h3": f"bold {theme.ACCENT_USER}",
+            "markdown.h4": f"bold {theme.ACCENT_USER}",
+            "markdown.h5": theme.ACCENT_BRAND,
+            "markdown.h6": theme.ACCENT_USER,
         }))
 
     def on_resize(self, event: Any) -> None:
         self._apply_responsive(event.size.width)
 
     def _apply_responsive(self, width: int) -> None:
+        if width > 0:
+            try:
+                self.query_one("#logo", Static).update(render_logo(compact=width < 78))
+            except Exception:
+                pass
         if width >= _WIDE_THRESHOLD:
             self.add_class("wide")
             self._refresh_side_panel()
@@ -638,6 +764,51 @@ class EngramTUI(CompletionHost, App):
             self.query_one(SidePanel).update_state(self.cli_state)
         except Exception:
             pass
+
+    def _refresh_spec_header(self) -> None:
+        try:
+            self.query_one("#conv-header", SpecHeader).update_state(
+                self.cli_state, self.active_thread_title
+            )
+        except Exception:
+            pass
+
+    def refresh_locale_ui(self) -> None:
+        """Hot-reload localized UI text, headers, and status bars across TUI."""
+        self.cli_state["locale"] = get_locale()
+        try:
+            self.query_one("#subtitle", Static).update(self._welcome_subtitle())
+        except Exception:
+            pass
+        try:
+            self._apply_mcp_count(int(self.cli_state.get("mcp_count", 0) or 0))
+        except Exception:
+            pass
+        try:
+            self.query_one("#welcome-input", ConversationInput).placeholder = t("welcome.placeholder")
+        except Exception:
+            pass
+        try:
+            self.query_one("#conv-input", ConversationInput).placeholder = t("conv.placeholder")
+        except Exception:
+            pass
+        try:
+            self.query_one("#welcome-resume-btn", Button).label = t(
+                "welcome.resume_btn",
+                count=self._available_sessions_count,
+            )
+        except Exception:
+            pass
+        try:
+            self.query_one("#input-info", Static).update(self._input_info())
+        except Exception:
+            pass
+        self._refresh_spec_header()
+        try:
+            self.query_one(StatusBar).update_state(self.cli_state)
+        except Exception:
+            pass
+        self._refresh_side_panel()
 
     def action_cancel_run(self) -> None:
         """Esc: single press = interrupt (resumable), double within 3s = rollback."""
@@ -660,14 +831,32 @@ class EngramTUI(CompletionHost, App):
             if popup.visible:
                 popup.hide()
                 return
+        cmd_worker = getattr(self, "_active_command_worker", None)
+        if self._active_task_kind == "command" or (cmd_worker is not None and cmd_worker.is_running):
+            if cmd_worker is not None and cmd_worker.is_running:
+                cmd_worker.cancel()
+            self._active_command_worker = None
+            self._active_task_kind = None
+            self.cli_state["_running"] = False
+            self.cli_state["_running_label"] = ""
+            self.remove_class("running")
+            try:
+                self.query_one(ConversationLog).write(
+                    Text("⏹ Command cancelled by user.", style=theme.ACCENT_WARN)
+                )
+                self.query_one(StatusBar).update_state(self.cli_state)
+            except Exception:
+                pass
+            self._focus_conv_input()
+            return
         worker = getattr(self, "_research_worker", None)
         if not self.cli_state.get("_running") and not (worker is not None and worker.is_running):
             return
         now = time.monotonic()
-        last_esc = getattr(self, "_last_esc_time", 0)
+        last_esc = float(getattr(self, "_last_esc_time", 0.0))
         if now - last_esc < 3.0:
             self._cancel_run(action="rollback")
-            self._last_esc_time = 0
+            self._last_esc_time = 0.0
         else:
             self._cancel_run(action="interrupt")
             self._last_esc_time = now
@@ -682,7 +871,12 @@ class EngramTUI(CompletionHost, App):
         worker = getattr(self, "_research_worker", None)
         if worker is not None and worker.is_running:
             worker.cancel()
+        if self._active_task_kind == "research":
+            self._active_task_kind = None
         self.cli_state["_running"] = False
+        self.cli_state["_running_label"] = ""
+        self.cli_state["current_round"] = 0
+        self.cli_state["max_rounds"] = 0
         self.remove_class("running")
         self.query_one(StatusBar).update_state(self.cli_state)
         self._update_exec_panel(None)
@@ -703,28 +897,111 @@ class EngramTUI(CompletionHost, App):
     ) -> None:
         """同步更新 cli_state 的 MCP 工具数与 server 列表、欢迎页提示与侧边栏。"""
         if servers is None or mcp_tool_count is None:
-            data = self._gateway.list_mcp_servers() if self._gateway else None
-            if isinstance(data, dict):
-                servers = list(data.get("servers") or [])
-                mcp_tool_count = int(data.get("mcp_tool_count", 0) or 0)
+            self._refresh_mcp_state_worker()
+            return
         count = int(mcp_tool_count or 0)
         self.cli_state["mcp_count"] = count
-        if servers is not None:
-            self.cli_state["mcp_servers"] = list(servers)
+        self.cli_state["mcp_servers"] = list(servers)
         try:
             self._apply_mcp_count(count)
         except Exception:
             self._refresh_side_panel()
 
+    def _stop_reconnect_timer(self) -> None:
+        timer = getattr(self, "_reconnect_timer", None)
+        self._reconnect_timer = None
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:
+                pass
+
+    def _schedule_reconnect(self) -> None:
+        self._stop_reconnect_timer()
+        if not self.is_running:
+            return
+        idx = min(self._reconnect_attempt, len(_RECONNECT_BACKOFF_STEPS) - 1)
+        delay = _RECONNECT_BACKOFF_STEPS[idx]
+        self._reconnect_attempt = min(self._reconnect_attempt + 1, len(_RECONNECT_BACKOFF_STEPS) - 1)
+        self._reconnect_timer = self.set_timer(delay, self._trigger_reconnect)
+
+    def _trigger_reconnect(self) -> None:
+        self._reconnect_timer = None
+        if not self.is_running:
+            return
+        self._load_gateway_status()
+
     @work(thread=True, exclusive=True, group="status")
     def _load_gateway_status(self) -> None:
-        data = self._gateway.status() if self._gateway else None
-        self.call_from_thread(self._apply_gateway_status, data)
+        if not self._gateway:
+            return
+        data = self._gateway.status()
+        error_kind: str | None = None
+        error_hint = ""
+        if data is None:
+            error_kind = getattr(self._gateway, "last_error_kind", None)
+            if hasattr(self._gateway, "error_hint"):
+                error_hint = self._gateway.error_hint()
+        if not self.is_running:
+            return
+        try:
+            # 先立即应用 /status（确保警告、模型、在线状态不等 /sessions）
+            self.call_from_thread(
+                self._apply_gateway_status,
+                data,
+                None,
+                error_kind,
+                error_hint,
+            )
+        except Exception:
+            return
+        if (
+            isinstance(data, dict)
+            and self._first_input
+            and hasattr(self._gateway, "sessions")
+            and self.is_running
+        ):
+            try:
+                sessions = self._gateway.sessions(self._user_id)
+            except Exception:
+                sessions = None
+            if self.is_running:
+                try:
+                    self.call_from_thread(self._apply_welcome_sessions, sessions)
+                except Exception:
+                    pass
 
-    def _apply_gateway_status(self, data: dict[str, Any] | None) -> None:
+    def _apply_gateway_status(
+        self,
+        data: dict[str, Any] | None,
+        sessions: list[dict[str, Any]] | None = None,
+        error_kind: str | None = None,
+        error_hint: str = "",
+    ) -> None:
         if isinstance(data, dict):
-            if not self.model and data.get("model"):
-                self.cli_state["model"] = str(data["model"])
+            self._reconnect_attempt = 0
+            self._stop_reconnect_timer()
+            self.cli_state["gateway_state"] = "online"
+            self.cli_state["gateway_error"] = ""
+            if not self.model:
+                if self.provider:
+                    avail = list(data.get("models") or [])
+                    matched = next(
+                        (
+                            m
+                            for m in avail
+                            if isinstance(m, dict) and m.get("provider") == self.provider
+                        ),
+                        None,
+                    )
+                    if matched and matched.get("model"):
+                        self.cli_state["model"] = str(matched["model"])
+                    elif data.get("provider") == self.provider and data.get("model"):
+                        self.cli_state["model"] = str(data["model"])
+                    elif self.cli_state.get("model") == "connecting...":
+                        self.cli_state["model"] = f"{self.provider}/default"
+                elif data.get("model"):
+                    self.cli_state["model"] = str(data["model"])
             if not self.provider and data.get("provider"):
                 self.cli_state["provider"] = str(data["provider"])
             if data.get("mode"):
@@ -738,34 +1015,104 @@ class EngramTUI(CompletionHost, App):
             self.cli_state["skills"] = list(data.get("skills") or [])
             self.cli_state["available_models"] = list(data.get("models") or [])
             self.cli_state["tools"] = list(data.get("tools") or [])
+            sandbox_info = data.get("sandbox")
+            if isinstance(sandbox_info, dict):
+                self.cli_state["sandbox_configured"] = bool(
+                    sandbox_info.get("enabled") or sandbox_info.get("use")
+                )
             if "reasoning_effort_supported" in data:
                 self.cli_state["reasoning_effort_supported"] = data["reasoning_effort_supported"]
             self._startup_warnings = [str(w) for w in (data.get("startup_warnings") or [])]
             self._emit_startup_warnings()
-            try:
-                subtitle = f"v1.0.0 · {self.cli_state['mode']} · {self.cli_state['model']}"
-                self.query_one("#subtitle", Static).update(subtitle)
-            except Exception:
-                pass
-            try:
-                self.query_one("#input-info", Static).update(self._input_info())
-                self.query_one(StatusBar).update_state(self.cli_state)
-            except Exception:
-                pass
+        else:
+            if error_kind == "auth":
+                self.cli_state["gateway_state"] = "auth_error"
+                self.cli_state["gateway_error"] = error_hint
+                self._stop_reconnect_timer()
+            else:
+                self.cli_state["gateway_state"] = "reconnecting"
+                self.cli_state["gateway_error"] = error_hint
+                self._schedule_reconnect()
+
+        try:
+            self.query_one("#subtitle", Static).update(self._welcome_subtitle())
+        except Exception:
+            pass
+        try:
+            self.query_one("#input-info", Static).update(self._input_info())
+            self.query_one(StatusBar).update_state(self.cli_state)
+        except Exception:
+            pass
+        self._refresh_spec_header()
         self._apply_mcp_count(int(self.cli_state.get("mcp_count", 0) or 0))
+
+        if isinstance(data, dict) and sessions is not None:
+            self._apply_welcome_sessions(sessions)
+
+    def _apply_welcome_sessions(self, sessions: list[dict[str, Any]] | None) -> None:
+        count = len(sessions) if isinstance(sessions, list) else 0
+        self._available_sessions_count = count
+        self.cli_state["session_count"] = count
+        try:
+            btn = self.query_one("#welcome-resume-btn", Button)
+            btn.label = t("welcome.resume_btn", count=count)
+        except Exception:
+            pass
+        try:
+            row = self.query_one("#welcome-resume-row", ResumeRow)
+            if count > 0:
+                row.add_class("has-sessions")
+            else:
+                row.remove_class("has-sessions")
+        except Exception:
+            pass
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Handle clickable welcome-page resume button."""
+        if event.button.id == "welcome-resume-btn":
+            self.action_session_switcher()
+
+    @work(thread=True, exclusive=True, group="welcome_sessions")
+    def _refresh_welcome_sessions(self) -> None:
+        """Refresh welcome-page session count after SessionSwitcher closes."""
+        if not self._gateway or not hasattr(self._gateway, "sessions") or not self.is_running:
+            return
+        try:
+            sessions = self._gateway.sessions(self._user_id)
+        except Exception:
+            sessions = None
+        if self.is_running and sessions is not None:
+            try:
+                self.call_from_thread(self._apply_welcome_sessions, sessions)
+            except Exception:
+                pass
 
     def _apply_mcp_count(self, count: int) -> None:
         tip = self.query_one("#tip", Static)
-        mcp_hint = f"{count} MCP tools" if count else "no MCP tools"
-        warn_hint = (
-            f"  ·  ⚠ {len(self._startup_warnings)} startup warning(s)"
-            if self._startup_warnings
-            else ""
-        )
-        remote_hint = "  ·  remote gateway" if self._is_remote_gateway else ""
-        tip.update(
-            f"{mcp_hint}{warn_hint}{remote_hint}  ·  Shift+拖动选取复制  ·  /help 命令  ·  Ctrl+C 退出"
-        )
+        gw_state = self.cli_state.get("gateway_state", "connecting")
+        gw_error = str(self.cli_state.get("gateway_error") or "")
+        if gw_state == "auth_error":
+            status_hint = f"✕ {gw_error}" if gw_error else t("welcome.tip.auth_error")
+        elif gw_state in ("offline", "reconnecting"):
+            status_hint = (
+                t("welcome.tip.reconnecting", err=gw_error)
+                if gw_error
+                else t("welcome.tip.reconnecting_plain")
+            )
+        else:
+            mcp_hint = (
+                t("welcome.tip.mcp_count", count=count)
+                if count
+                else t("welcome.tip.no_mcp")
+            )
+            warn_hint = (
+                f"  ·  {t('welcome.tip.warnings', count=len(self._startup_warnings))}"
+                if self._startup_warnings
+                else ""
+            )
+            remote_hint = f"  ·  {t('welcome.tip.remote')}" if self._is_remote_gateway else ""
+            status_hint = f"{mcp_hint}{warn_hint}{remote_hint}"
+        tip.update(f"{status_hint}  ·  {t('welcome.tip.footer')}")
         self._refresh_side_panel()
 
     def action_clear_screen(self) -> None:
@@ -785,12 +1132,15 @@ class EngramTUI(CompletionHost, App):
     @work(thread=True, exclusive=True, group="mcp_sync")
     def _refresh_mcp_state_worker(self) -> None:
         data = self._gateway.list_mcp_servers() if self._gateway else None
-        if isinstance(data, dict):
-            self.call_from_thread(
-                self._sync_mcp_ui_state,
-                servers=list(data.get("servers") or []),
-                mcp_tool_count=int(data.get("mcp_tool_count", 0) or 0),
-            )
+        if isinstance(data, dict) and self.is_running:
+            try:
+                self.call_from_thread(
+                    self._sync_mcp_ui_state,
+                    servers=list(data.get("servers") or []),
+                    mcp_tool_count=int(data.get("mcp_tool_count", 0) or 0),
+                )
+            except Exception:
+                pass
 
     # ---- 研究驾驶舱（tui-research-cockpit） ----
 
@@ -842,28 +1192,66 @@ class EngramTUI(CompletionHost, App):
                 self._on_session_picked,
             )
 
+    def _reset_session_metrics(self) -> None:
+        """切换或新建会话时重置上一会话的用量/沙箱/消息计数指标。"""
+        self.cli_state["current_tokens"] = 0
+        self.cli_state["current_fraction"] = 0.0
+        self.cli_state["sandbox_id"] = ""
+        self.cli_state["msg_count"] = 0
+        self.cli_state["current_round"] = 0
+        self.cli_state["max_rounds"] = 0
+        try:
+            self.query_one(StatusBar).update_state(self.cli_state)
+        except Exception:
+            pass
+        self._refresh_side_panel()
+
+    @work(exclusive=True, group="session_create")
+    async def _create_gateway_session_worker(self) -> None:
+        try:
+            record = await asyncio.to_thread(
+                self._gateway.create_session,
+                thread_id=self.active_thread_id or None,
+                title=self.active_thread_title,
+                user_id=self._user_id,
+            )
+        except Exception:
+            record = None
+        if isinstance(record, dict) and record.get("session_id"):
+            self._gateway_session_id = str(record["session_id"])
+            self.active_thread_id = str(record.get("thread_id") or self.active_thread_id)
+            self.cli_state["session_id"] = self._gateway_session_id
+            self.cli_state["thread_id"] = self.active_thread_id
+        conv = self.query_one(ConversationLog)
+        conv.clear()
+        tid_label = self.active_thread_id or "(pending)"
+        conv.write(Text(
+            f"◈ 新会话已创建（thread {tid_label}）——从空对话开始",
+            style=theme.ACCENT_BRAND,
+        ))
+        self._focus_conv_input()
+
     def _on_session_picked(self, result: Any) -> None:
         if result is None:
+            if self.has_class("welcome-mode"):
+                self._refresh_welcome_sessions()
             return
         self._enter_conversation_mode()
         if result == "__new__":
+            self._reset_session_metrics()
             self._thread_count += 1
             self.active_thread_id = ""
             self.active_thread_title = f"会话 {self._thread_count}"
             self._gateway_session_id = None
-            self._register_gateway_session()
-            conv = self.query_one(ConversationLog)
-            conv.clear()
-            tid_label = self.active_thread_id or "(pending)"
-            conv.write(Text(
-                f"◈ 新会话已创建（thread {tid_label}）——从空对话开始",
-                style=theme.ACCENT_BRAND,
-            ))
-            self._focus_conv_input()
+            self.cli_state["session_id"] = None
+            self.cli_state["thread_id"] = ""
+            self._refresh_spec_header()
+            self._create_gateway_session_worker()
             return
         record = result if isinstance(result, dict) else None
         if record is None:
             return
+        self._reset_session_metrics()
         self.active_thread_id = str(record.get("thread_id") or "")
         self.active_thread_title = str(
             (record.get("metadata") or {}).get("title") or f"会话 {str(record['session_id'])[:8]}",
@@ -871,6 +1259,7 @@ class EngramTUI(CompletionHost, App):
         self._gateway_session_id = str(record["session_id"])
         self.cli_state["session_id"] = self._gateway_session_id
         self.cli_state["thread_id"] = self.active_thread_id
+        self._refresh_spec_header()
         self._load_thread_history()
 
     def _enter_conversation_mode(self) -> None:
@@ -882,6 +1271,7 @@ class EngramTUI(CompletionHost, App):
             self.add_class("conversation-mode")
             self.query_one("#input-info", Static).update(self._input_info())
             self.query_one(StatusBar).update_state(self.cli_state)
+            self._refresh_spec_header()
             self._refresh_side_panel()
             self.call_after_refresh(self._flush_startup_warnings_to_conv)
             self.call_after_refresh(self._focus_conv_input)
@@ -901,6 +1291,8 @@ class EngramTUI(CompletionHost, App):
             return
         try:
             messages = await self._get_async_gateway().get_messages(self._gateway_session_id)
+            self.cli_state["msg_count"] = len(messages) if isinstance(messages, list) else 0
+            self._refresh_side_panel()
             conv.render_history(messages)
             if not messages:
                 conv.write(Text("（空会话）", style="dim"))
@@ -923,7 +1315,13 @@ class EngramTUI(CompletionHost, App):
         if isinstance(self.screen, MemoryPanel):
             self.pop_screen()
         else:
-            self.push_screen(MemoryPanel(self._gateway, self._user_id))
+            self.push_screen(
+                MemoryPanel(
+                    self._gateway,
+                    self._user_id,
+                    session_id=self._gateway_session_id,
+                )
+            )
 
     def action_inspector(self) -> None:
         """Ctrl+U：Inspector（模型/模式/能力 + Context 预算）。"""
@@ -947,14 +1345,15 @@ class EngramTUI(CompletionHost, App):
                     timeout=6,
                 )
             env_path = Path(__file__).parents[4] / ".env"
-            if not env_path.exists():
-                conv = self.query_one(ConversationLog)
-                conv.write(Text(".env not found — run `engram init` on this host first.", style="dim"))
-                return
-            self.push_screen(SettingsScreen(env_path))
+            self.push_screen(
+                SettingsScreen(env_path),
+                lambda saved: self.refresh_locale_ui() if saved else None,
+            )
 
     def _focus_conv_input(self) -> None:
         """聚焦对话输入框（切换布局/完成一轮后调用，确保可继续输入）。"""
+        if len(getattr(self, "screen_stack", [])) > 1:
+            return
         try:
             if self.has_class("conversation-mode"):
                 self.query_one("#conv-input", ConversationInput).focus()
@@ -1014,19 +1413,33 @@ class EngramTUI(CompletionHost, App):
         if not text:
             return
 
-        # Steer: running 时用户输入不中断，排队等当前工具 batch 完成后注入
-        if self.cli_state.get("_running") and not text.startswith("/"):
-            self._queue_steer(text)
+        if text.lower() in {"/exit", "/quit"}:
+            self.exit()
             return
 
-        # 首次输入：从欢迎态切换到对话态（异步注册会话，不阻塞 Textual 事件循环）
+        # 单任务互斥：research 中允许纯文本 Steer，拒绝 / 命令；command 中拒绝一切输入
+        if self._active_task_kind == "research" or (
+            self.cli_state.get("_running") and self._active_task_kind != "command"
+        ):
+            if not text.startswith("/"):
+                self._queue_steer(text)
+                return
+            self.query_one(ConversationLog).write(Text(
+                "⚠ 当前有研究任务运行中，请等待完成或按 Esc 取消后再执行命令",
+                style=theme.ACCENT_WARN,
+            ))
+            return
+
+        if self._active_task_kind == "command":
+            self.query_one(ConversationLog).write(Text(
+                "⚠ 当前有命令执行中，请等待完成或按 Esc 取消",
+                style=theme.ACCENT_WARN,
+            ))
+            return
+
+        # 首次输入：从欢迎态切换到对话态
         if self._first_input:
             self._enter_conversation_mode()
-            if not text.startswith("/"):
-                try:
-                    await self._ensure_gateway_session_async()
-                except Exception:
-                    pass
 
         # / 命令
         if text.startswith("/"):
@@ -1040,7 +1453,7 @@ class EngramTUI(CompletionHost, App):
             pending_report = self.cli_state.get("pending_report")
             if pending_report is not None:
                 self.cli_state["pending_report"] = None
-                self._trigger_report(pending_report)
+                self._active_command_worker = self._trigger_report(pending_report)
             return
 
         # 研究流：先等上一轮 worker 真正取消，避免并发打同一会话触发 409
@@ -1058,21 +1471,84 @@ class EngramTUI(CompletionHost, App):
         except Exception:
             pass
 
-    def _handle_command(self, cmd: str) -> None:
-        """处理 / 命令（全部通过 Gateway 客户端与会话级状态生效）。"""
-        from pathlib import Path
-        from rich.console import Console
+    @staticmethod
+    def _is_async_gateway_command(cmd: str) -> bool:
+        """判断斜杠命令是否涉及 Gateway 网络调用（必须在异步 worker 中执行）。"""
+        parts = cmd.strip().split(maxsplit=1)
+        name = parts[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if name in _LOCAL_SYNC_COMMANDS:
+            return False
+        if name in {"/tools", "/model", "/thread", "/report"}:
+            return True
+        if name == "/memory":
+            sub = arg.split(maxsplit=1)[0].lower() if arg else ""
+            return sub in {"save", "consolidate", "stats"}
+        if name == "/mcp":
+            return arg in {"list", "reload"}
+        if name == "/skill":
+            if not arg or arg == "off":
+                return False
+            sub_parts = arg.split(maxsplit=1)
+            sub = sub_parts[0]
+            if sub in _REMOVED_SKILL_SUBS:
+                return False
+            if sub in {"list", "evolve", "info"}:
+                return True
+            return " " not in arg
+        return False
+
+    def _apply_model_switch_state(self, prov: str | None, mod: str | None) -> None:
+        self.provider = prov
+        self.model = mod
+        self.cli_state["provider"] = prov or ""
+        if mod:
+            self.cli_state["model"] = mod
+        elif prov:
+            avail = self.cli_state.get("available_models") or []
+            matched = next(
+                (m for m in avail if isinstance(m, dict) and m.get("provider") == prov),
+                None,
+            )
+            default_mod = (matched.get("model") if matched else None) or f"{prov}/default"
+            self.cli_state["model"] = str(default_mod)
+        try:
+            self.query_one("#input-info", Static).update(self._input_info())
+            self.query_one(StatusBar).update_state(self.cli_state)
+        except Exception:
+            pass
+        self._refresh_spec_header()
+        self._refresh_side_panel()
+
+    def _exec_sync_command(self, cmd: str) -> tuple[str, bool]:
+        """执行纯同步/线程内 `handle_command`，返回 (缓冲输出, should_exit)。"""
         from io import StringIO
+        from rich.console import Console
 
         buf = StringIO()
-        temp_console = Console(file=buf, force_terminal=False, width=100)
+        try:
+            width = max(80, min(110, self.size.width - 12))
+        except Exception:
+            width = 100
+        temp_console = Console(
+            file=buf,
+            force_terminal=True,
+            color_system="truecolor",
+            width=width,
+        )
         conv = self.query_one(ConversationLog)
 
         class _MockRenderer:
             state = conv.state
-            def expand_last_round(self):
+
+            def expand_last_round(self) -> None:
                 conv.expand_last_round()
-            def _stop_spinner(self):
+
+            def render_markdown(self, md: str) -> None:
+                conv.write(Markdown(md))
+                conv.write("")
+
+            def _stop_spinner(self) -> None:
                 pass
 
         should_exit = handle_command(
@@ -1085,10 +1561,30 @@ class EngramTUI(CompletionHost, App):
             thread_id=self.active_thread_id,
             is_remote_gateway=self._is_remote_gateway,
         )
+        return buf.getvalue().rstrip("\r\n"), should_exit
 
-        output = buf.getvalue().strip()
+    def _handle_command(self, cmd: str) -> None:
+        """处理 / 命令：本地即时命令同步执行，Gateway 命令进异步 worker。"""
+        from pathlib import Path
+
+        stripped = cmd.strip()
+        parts = stripped.split(maxsplit=1)
+        name = parts[0].lower() if parts else ""
+        if name == "/clear":
+            self.action_clear_screen()
+            return
+        if name in {"/exit", "/quit"}:
+            self.exit()
+            return
+
+        if self._is_async_gateway_command(stripped):
+            self._active_command_worker = self._run_command_worker(stripped)
+            return
+
+        output, should_exit = self._exec_sync_command(stripped)
+        conv = self.query_one(ConversationLog)
         if output:
-            conv.write(Text(output))
+            conv.write(Text.from_ansi(output))
 
         if should_exit:
             self.exit()
@@ -1112,33 +1608,159 @@ class EngramTUI(CompletionHost, App):
             self.cli_state["mode"] = "expert" if pending else "default"
             self.query_one("#input-info", Static).update(self._input_info())
             self.query_one(StatusBar).update_state(self.cli_state)
+            self._refresh_spec_header()
             self._refresh_side_panel()
 
-        # /model <provider> [model]：切换本会话模型路由（按请求传给 Gateway）
-        pending_model = self.cli_state.get("pending_model_switch")
-        if pending_model is not None:
-            self.cli_state["pending_model_switch"] = None
-            prov, mod = pending_model
-            self.provider = prov
-            self.model = mod
-            self.cli_state["provider"] = prov or ""
-            if mod:
-                self.cli_state["model"] = mod
-            self.query_one("#input-info", Static).update(self._input_info())
-            self.query_one(StatusBar).update_state(self.cli_state)
-            self._refresh_side_panel()
+        # /lang：热刷新界面语言与组件文案
+        pending_locale = self.cli_state.get("pending_locale_change")
+        if pending_locale is not None:
+            self.cli_state["pending_locale_change"] = None
+            self.refresh_locale_ui()
 
-        pending_report = self.cli_state.get("pending_report")
-        if pending_report is not None:
-            self.cli_state["pending_report"] = None
-            self._trigger_report(pending_report)
+    @work(exclusive=True, group="command")
+    async def _run_command_worker(self, cmd: str) -> None:
+        """在可取消异步 worker 中执行涉及 Gateway 的斜杠命令，绝不阻塞 UI 事件循环。"""
+        parts = cmd.strip().split(maxsplit=1)
+        name = parts[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        conv = self.query_one(ConversationLog)
+        status = self.query_one(StatusBar)
 
-        if self.cli_state.get("pending_mcp_reload"):
-            self.cli_state["pending_mcp_reload"] = None
-            self._reload_mcp_via_gateway()
+        self._active_task_kind = "command"
+        self.cli_state["_running"] = True
+        self.cli_state["_running_label"] = (
+            "generating report" if name == "/report" else f"running {name}"
+        )
+        status.update_state(self.cli_state)
+        self.add_class("running")
 
-    @work(exclusive=True, group="mcp_reload")
-    async def _reload_mcp_via_gateway(self) -> None:
+        try:
+            if name == "/report":
+                await self._execute_report(arg)
+                return
+            if name == "/memory":
+                mem_parts = arg.split(maxsplit=1)
+                sub = mem_parts[0].lower() if mem_parts else ""
+                rest = mem_parts[1].strip() if len(mem_parts) > 1 else ""
+                if sub == "save":
+                    await self._execute_memory_save_turns(rest)
+                    return
+                if sub == "consolidate":
+                    await self._execute_memory_consolidate()
+                    return
+            if name == "/mcp" and arg == "reload":
+                await self._execute_mcp_reload()
+                return
+            if name == "/skill" and arg.split(maxsplit=1)[0] == "evolve":
+                sub_parts = arg.split(maxsplit=1)
+                rest = sub_parts[1].strip() if len(sub_parts) > 1 else ""
+                await self._execute_skill_evolve(rest)
+                return
+
+            output, should_exit = await asyncio.to_thread(self._exec_sync_command, cmd)
+            if output:
+                conv.write(Text.from_ansi(output))
+            if should_exit:
+                self.exit()
+                return
+
+            pending_model = self.cli_state.get("pending_model_switch")
+            if pending_model is not None:
+                self.cli_state["pending_model_switch"] = None
+                prov, mod = pending_model
+                self._apply_model_switch_state(prov, mod)
+
+            pending_report = self.cli_state.get("pending_report")
+            if pending_report is not None:
+                self.cli_state["pending_report"] = None
+                await self._execute_report(pending_report)
+
+            if self.cli_state.get("pending_mcp_reload"):
+                self.cli_state["pending_mcp_reload"] = None
+                await self._execute_mcp_reload()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            conv.write(Text(f"✗ Command failed: {exc}", style=theme.ACCENT_WARN))
+        finally:
+            if self._active_task_kind == "command":
+                self._active_task_kind = None
+            self._active_command_worker = None
+            self.cli_state["_running"] = False
+            self.cli_state["_running_label"] = ""
+            self.remove_class("running")
+            status.update_state(self.cli_state)
+            self._focus_conv_input()
+
+    async def _execute_memory_save_turns(self, rest: str) -> None:
+        conv = self.query_one(ConversationLog)
+        if not rest:
+            turns = 1
+        else:
+            try:
+                turns = int(rest)
+            except ValueError:
+                conv.write(Text(t("usage./memory.save"), style="yellow"))
+                return
+            if turns < 1:
+                conv.write(Text(t("usage./memory.save"), style="yellow"))
+                return
+
+        if not self._gateway_session_id:
+            conv.write(Text(t("memory.no_session"), style="yellow"))
+            return
+
+        try:
+            res = await self._get_async_gateway().save_memory_turns(
+                self._gateway_session_id,
+                turns=turns,
+                user_id=self._user_id,
+            )
+            saved_count = int(res.get("saved_count", 0) or 0)
+            turns_scanned = int(res.get("turns_scanned", 0) or 0)
+            conv.write(
+                Text(
+                    t("memory.save_turns_ok", turns=turns_scanned, count=saved_count),
+                    style="green",
+                )
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            conv.write(
+                Text(
+                    f"✗ {t('memory.save_turns_failed', err=exc)}",
+                    style=theme.ACCENT_WARN,
+                )
+            )
+
+    async def _execute_memory_consolidate(self) -> None:
+        conv = self.query_one(ConversationLog)
+        try:
+            res = await self._get_async_gateway().consolidate_memory(
+                session_id=self._gateway_session_id,
+                user_id=self._user_id,
+                force=True,
+            )
+            encoded = int(res.get("encoded_count", 0) or 0)
+            consolidated = int(res.get("consolidated", 0) or 0)
+            conv.write(
+                Text(
+                    t("memory.consolidate_ok", encoded=encoded, consolidated=consolidated),
+                    style="green",
+                )
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            conv.write(
+                Text(
+                    f"✗ {t('memory.consolidate_failed', err=exc)}",
+                    style=theme.ACCENT_WARN,
+                )
+            )
+
+    async def _execute_mcp_reload(self) -> None:
         conv = self.query_one(ConversationLog)
         try:
             res = await self._get_async_gateway().reload_mcp()
@@ -1148,30 +1770,131 @@ class EngramTUI(CompletionHost, App):
             )
             count = int(res.get("mcp_tool_count", 0) or 0)
             conv.write(Text(f"✓ MCP tools reloaded ({count} MCP tools)", style="green"))
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             conv.write(Text(f"✗ MCP reload failed: {exc}", style=theme.ACCENT_WARN))
+
+    async def _execute_skill_evolve(self, rest: str) -> None:
+        conv = self.query_one(ConversationLog)
+        try:
+            client = self._get_async_gateway()
+            if not rest:
+                res = await client.evolve_skills(mode="cycle")
+                records = list(res.get("records") or [])
+                if not records:
+                    conv.write(Text("Evolution cycle finished: no skills triggered", style="dim"))
+                else:
+                    conv.write(Text(f"Evolution cycle finished: {len(records)} processed", style="green"))
+                    for rec in records:
+                        conv.write(Text(
+                            f"  {rec['skill_name']} type={rec['evolution_type']} "
+                            f"score={float(rec['eval_score']):.2f} decision={rec['gate_decision']}"
+                        ))
+                return
+
+            new_parts = rest.split(maxsplit=1)
+            if new_parts[0] == "new":
+                payload = new_parts[1].strip() if len(new_parts) > 1 else ""
+                if not payload:
+                    conv.write(Text("Usage: /skill evolve new [name] <pattern>", style="yellow"))
+                    return
+                tokens = payload.split(maxsplit=1)
+                if len(tokens) == 2 and re.fullmatch(r"[a-z0-9-]+", tokens[0]):
+                    cap_name, pattern = tokens[0], tokens[1].strip()
+                else:
+                    cap_name, pattern = "", payload
+                rec = await client.evolve_skills(
+                    mode="capture", skill_name=cap_name or None, pattern=pattern
+                )
+                if rec.get("accepted"):
+                    conv.write(Text(
+                        f"Captured '{rec['skill_name']}' "
+                        f"score={float(rec['eval_score']):.2f} decision={rec['gate_decision']}",
+                        style="green",
+                    ))
+                else:
+                    reason = f" ({rec['reason']})" if rec.get("reason") else ""
+                    conv.write(Text(
+                        f"Capture rejected for '{rec['skill_name']}' "
+                        f"score={float(rec['eval_score']):.2f} decision={rec['gate_decision']}{reason}",
+                        style="yellow",
+                    ))
+                return
+
+            if " " in rest:
+                conv.write(Text("Usage: /skill evolve [<name> | new [name] <pattern>]", style="yellow"))
+                return
+
+            rec = await client.evolve_skills(mode="skill", skill_name=rest)
+            if rec.get("accepted"):
+                conv.write(Text(
+                    f"Evolved '{rest}' type={rec['evolution_type']} "
+                    f"score={float(rec['eval_score']):.2f} decision={rec['gate_decision']}",
+                    style="green",
+                ))
+            else:
+                reason = f" ({rec['reason']})" if rec.get("reason") else ""
+                conv.write(Text(
+                    f"Evolution rejected for '{rest}' "
+                    f"type={rec['evolution_type']} score={float(rec['eval_score']):.2f} "
+                    f"decision={rec['gate_decision']}{reason}",
+                    style="yellow",
+                ))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            conv.write(Text(f"✗ Skill evolve failed: {exc}", style=theme.ACCENT_WARN))
 
     def _handle_report_intent(self, intent: Any, rt: Any) -> bool:
         topic = intent.payload.get("topic", "") if getattr(intent, "payload", None) else ""
         self.cli_state["pending_report"] = topic or ""
         return True
 
-    @work(exclusive=True, group="report")
-    async def _trigger_report(self, topic: str) -> None:
+    async def _execute_report(self, pending: str | dict[str, Any]) -> None:
+        topic, full = parse_report_arg(pending)
         conv = self.query_one(ConversationLog)
-        conv.write(Text(f"Generating report{' on: ' + topic if topic else ''}...", style="cyan"))
+        conv.write(Text(f"Generating report{' on: ' + topic if topic else ''}...", style=theme.ACCENT_BRAND))
         try:
             sid = await self._ensure_gateway_session_async()
             result = await self._get_async_gateway().generate_report(sid, topic=topic or None)
             final_report = str(result.get("final_report") or "")
-            if final_report:
-                conv.write(Markdown(final_report))
+            self.cli_state["_last_report_markdown"] = final_report
+            self.cli_state["_last_report_unexpanded"] = (not full) and bool(final_report)
+            if full:
+                if final_report:
+                    conv.write(Markdown(final_report))
+                    conv.write("")
+            else:
+                conv.write(build_report_summary_panel(result, topic=topic, final_report=final_report))
                 conv.write("")
             artifact_path = result.get("artifact_path")
             where = f" → {artifact_path}" if artifact_path else ""
             conv.write(Text(f"Report generated{where}", style="green"))
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             conv.write(Text(f"Report failed: {exc}", style="red"))
+
+    @work(exclusive=True, group="command")
+    async def _trigger_report(self, topic: str | dict[str, Any]) -> None:
+        status = self.query_one(StatusBar)
+        self._active_task_kind = "command"
+        self.cli_state["_running"] = True
+        self.cli_state["_running_label"] = "generating report"
+        status.update_state(self.cli_state)
+        self.add_class("running")
+        try:
+            await self._execute_report(topic)
+        finally:
+            if self._active_task_kind == "command":
+                self._active_task_kind = None
+            self._active_command_worker = None
+            self.cli_state["_running"] = False
+            self.cli_state["_running_label"] = ""
+            self.remove_class("running")
+            status.update_state(self.cli_state)
+            self._focus_conv_input()
 
     @work(exclusive=True, group="research")
     async def _run_research(self, question: str) -> None:
@@ -1183,10 +1906,24 @@ class EngramTUI(CompletionHost, App):
         conv.state["round_t0"] = time.monotonic()
         conv.state["model"] = self.cli_state["model"]
 
+        max_r = int(
+            self.cli_state.get("max_loop_steps")
+            or self.cli_state.get("default_max_loop_steps")
+            or 20
+        )
+        self._active_task_kind = "research"
         self.cli_state["_running"] = True
+        self.cli_state["current_round"] = 1
+        self.cli_state["max_rounds"] = max_r
+        self.cli_state["_running_label"] = f"Round 1/{max_r} · running"
+        self.cli_state["msg_count"] = int(self.cli_state.get("msg_count", 0) or 0) + 1
         status.update_state(self.cli_state)
+        self._refresh_side_panel()
         self.add_class("running")
         self._run_start_time = time.monotonic()
+        self._update_exec_panel({"type": "round_start", "round": 1, "max_rounds": max_r})
+        saw_answer = False
+        assistant_counted = False
 
         try:
             sid = await self._ensure_gateway_session_async()
@@ -1209,6 +1946,15 @@ class EngramTUI(CompletionHost, App):
                 if frame.event == "run_started":
                     if frame.data.get("run_id"):
                         self._active_run_id = str(frame.data["run_id"])
+                    if frame.data.get("max_loop_steps"):
+                        max_r = int(frame.data["max_loop_steps"])
+                        cur_r = int(self.cli_state.get("current_round") or 1)
+                        self.cli_state["max_rounds"] = max_r
+                        self.cli_state["_running_label"] = f"Round {cur_r}/{max_r} · running"
+                        status.update_state(self.cli_state)
+                        self._update_exec_panel(
+                            {"type": "round_start", "round": cur_r, "max_rounds": max_r}
+                        )
                     continue
                 if frame.event == "buffer_truncated":
                     conv.write(Text(
@@ -1218,20 +1964,40 @@ class EngramTUI(CompletionHost, App):
                     try:
                         runs = await client.get_runs(sid)
                         if runs:
-                            latest = runs[-1]
+                            latest = runs[0]
                             conv.write(Text(
                                 f"最新 Run：{latest.get('run_id', '?')} ({latest.get('status', '?')})",
                                 style="dim",
                             ))
+                        msgs = await client.get_messages(sid)
+                        if isinstance(msgs, list):
+                            self.cli_state["msg_count"] = len(msgs)
+                            self._refresh_side_panel()
+                            last_ai = next(
+                                (
+                                    m
+                                    for m in reversed(msgs)
+                                    if isinstance(m, dict)
+                                    and str(m.get("role", "")).lower() in ("assistant", "ai")
+                                    and m.get("content")
+                                ),
+                                None,
+                            )
+                            if last_ai is not None:
+                                conv.write(Markdown(str(last_ai["content"])))
                     except Exception:
                         pass
-                    self._load_thread_history()
                     break
                 if frame.event == "cancelled":
                     conv.write(Text("⏹ Run cancelled by gateway.", style=theme.ACCENT_WARN))
                     break
 
                 event = sse_frame_to_stream_event(frame)
+                if event.get("type") == "answer" and event.get("content"):
+                    saw_answer = True
+                if event.get("type") == "done" and saw_answer and not assistant_counted:
+                    assistant_counted = True
+                    self.cli_state["msg_count"] = int(self.cli_state.get("msg_count", 0) or 0) + 1
                 budget = event.get("budget")
                 if budget:
                     self.cli_state["current_tokens"] = budget.get("total", 0)
@@ -1246,6 +2012,14 @@ class EngramTUI(CompletionHost, App):
                 if event.get("type") == "sandbox_update":
                     self.cli_state["sandbox_id"] = event.get("content", "")
                     self._refresh_side_panel()
+                if event.get("type") == "round_start":
+                    r = int(event.get("round") or self.cli_state.get("current_round") or 1)
+                    m = int(event.get("max_rounds") or self.cli_state.get("max_rounds") or max_r)
+                    self.cli_state["current_round"] = r
+                    self.cli_state["max_rounds"] = m
+                    self.cli_state["_running_label"] = f"Round {r}/{m} · running"
+                    status.update_state(self.cli_state)
+                    self._update_exec_panel(event)
                 if event.get("type") in ("tool_start", "tool_end"):
                     self._update_exec_panel(event)
                 conv.render_event(event)
@@ -1262,7 +2036,12 @@ class EngramTUI(CompletionHost, App):
         except Exception as exc:
             conv.write(Text(f"✗ {exc}", style=theme.ACCENT_WARN))
         finally:
+            if self._active_task_kind == "research":
+                self._active_task_kind = None
             self.cli_state["_running"] = False
+            self.cli_state["_running_label"] = ""
+            self.cli_state["current_round"] = 0
+            self.cli_state["max_rounds"] = 0
             self._active_run_id = None
             self.remove_class("running")
             status.update_state(self.cli_state)
@@ -1282,11 +2061,20 @@ class EngramTUI(CompletionHost, App):
         elapsed = time.monotonic() - getattr(self, "_run_start_time", time.monotonic())
         mins = int(elapsed // 60)
         secs = int(elapsed % 60)
+        r = int(self.cli_state.get("current_round") or 0)
+        m = int(self.cli_state.get("max_rounds") or 0)
+        round_prefix = f"Round {r}/{m} · " if m > 0 else ""
+        etype = event.get("type")
+        if etype == "round_start":
+            er = int(event.get("round") or r or 1)
+            em = int(event.get("max_rounds") or m or 20)
+            panel.update(f"● Round {er}/{em} · thinking… · {mins}m{secs:02d}s · Esc cancel")
+            return
         tool_name = event.get("tool_name") or ""
-        if event.get("type") == "tool_start":
-            panel.update(f"● {tool_name} · {mins}m{secs:02d}s · Esc cancel")
-        elif event.get("type") == "tool_end":
-            panel.update(f"✓ {tool_name} · {mins}m{secs:02d}s")
+        if etype == "tool_start":
+            panel.update(f"● {round_prefix}{tool_name} · {mins}m{secs:02d}s · Esc cancel")
+        elif etype == "tool_end":
+            panel.update(f"✓ {round_prefix}{tool_name} · {mins}m{secs:02d}s")
 
     def _queue_steer(self, text: str) -> None:
         """运行中插话：经由 Gateway POST /sessions/{id}/steer 投递。"""

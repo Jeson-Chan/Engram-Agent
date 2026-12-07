@@ -40,13 +40,13 @@ class HelpRequestScreen(ModalScreen[str | None]):
     }}
     HelpRequestScreen #help-input {{
         height: 3;
-        border: tall {theme.BORDER};
+        border: solid {theme.BORDER};
         background: {theme.BG};
         color: {theme.TEXT_PRIMARY};
         padding: 0 1;
     }}
     HelpRequestScreen #help-input:focus {{
-        border: tall {theme.BORDER_FOCUS};
+        border: solid {theme.BORDER_FOCUS};
     }}
     HelpRequestScreen #help-actions {{
         height: 3;

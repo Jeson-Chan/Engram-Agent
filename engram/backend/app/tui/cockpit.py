@@ -16,7 +16,9 @@ TUI 本体的对话/研究流（进程内 runtime）不受影响——Web 故障
 
 from __future__ import annotations
 
+import inspect
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -24,33 +26,39 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual import events
-from textual.containers import Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Input, Label, ListItem, ListView, LoadingIndicator, Static
+from textual.widgets import Button, Input, Label, ListItem, ListView, LoadingIndicator, Select, Static
 
 from engram.backend.app.client.gateway_client import (
+    GatewayAuthError,
     GatewayClient as _CoreGatewayClient,
     GatewayClientError,
+    GatewayConnectionError,
+    GatewayRunError,
+    GatewayTimeoutError,
 )
+from engram.backend.app.i18n import t
+from engram.backend.app.tui import theme
 
 
 def capability_lines(report: Any) -> list[Text]:
     """能力矩阵 → Text 行。与 CLI `engram doctor` 消费同一份 DoctorReport。"""
     marks = {
-        "on": ("●", "green"),
-        "off": ("○", "dim"),
-        "broken": ("✕", "red"),
+        "on": ("●", theme.ACCENT_SUCCESS),
+        "off": ("○", theme.TEXT_DIM),
+        "broken": ("✕", theme.ACCENT_ERROR),
     }
-    lines = [Text("能力矩阵（engram doctor 同源）", style="bold")]
+    lines = [Text(t("cockpit.caps.heading"), style=f"bold {theme.TEXT_PRIMARY}")]
     deployment = getattr(report, "deployment", None)
     if deployment:
-        env_label = "docker 容器（记忆层由 compose 注入）" if deployment == "docker" else "宿主机直跑（venv）"
-        lines.append(Text(f"运行环境：{env_label}", style="cyan"))
+        env_label = t("cockpit.caps.docker") if deployment == "docker" else t("cockpit.caps.host")
+        lines.append(Text(t("cockpit.caps.env", env=env_label), style=theme.ACCENT_BRAND))
     for cap in report.capabilities:
-        symbol, style = marks.get(cap.state, ("?", "dim"))
+        symbol, style = marks.get(cap.state, ("?", theme.TEXT_DIM))
         row = Text(f"{symbol} {cap.label}: {cap.state}", style=style)
         if cap.state != "on":
-            row.append(f" — {cap.detail}", style="dim")
+            row.append(f" — {cap.detail}", style=theme.TEXT_DIM)
         lines.append(row)
     return lines
 
@@ -58,10 +66,26 @@ def capability_lines(report: Any) -> list[Text]:
 _OFFLINE = "网关离线（ENGRAM_GATEWAY_URL）——面板数据不可用，请确认网关已启动后重试"
 
 
+def _call_capabilities_on(client: Any, *, refresh: bool = False) -> Any:
+    """调用 capabilities(refresh=...)，若注入 stub 未声明 refresh 参数则回退无参调用。"""
+    fn = client.capabilities
+    try:
+        params = inspect.signature(fn).parameters
+        accepts_refresh = "refresh" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+    except (TypeError, ValueError):
+        accepts_refresh = False
+    if accepts_refresh:
+        return fn(refresh=refresh)
+    return fn()
+
+
 class GatewayClient:
     """驾驶舱容错适配器：统一委托 `engram/backend/app/client/gateway_client.GatewayClient`。
 
-    保持面板层容错语义（网络离线或超时返回 None / False，由面板展示离线态而不崩溃）。
+    保持面板层容错语义（网络离线或超时返回 None / False，由面板展示离线态而不崩溃）；
+    内部按线程隔离最近错误态并复用底层 httpx 连接池。
     """
 
     def __init__(
@@ -70,7 +94,7 @@ class GatewayClient:
         *,
         token: str | None = None,
         runtime_dir: Path | None = None,
-        timeout: float = 3.0,
+        timeout: float = 5.0,
         core_client: _CoreGatewayClient | None = None,
     ) -> None:
         self.base = (
@@ -81,8 +105,41 @@ class GatewayClient:
         self._explicit_token = token
         self._runtime_dir = runtime_dir
         self._injected_core = core_client
-        self.last_error: str | None = None
-        self.last_error_kind: str | None = None  # "auth" | "service_unavailable" | "offline" | "error"
+        self._client_lock = threading.Lock()
+        self._core_clients: dict[float, _CoreGatewayClient] = {}
+        self._core_tokens: dict[float, str | None] = {}
+        self._err_lock = threading.Lock()
+        self._err_local = threading.local()
+        self._latest_error: str | None = None
+        self._latest_error_kind: str | None = None
+
+    @property
+    def last_error(self) -> str | None:
+        if getattr(self._err_local, "_initialized", False):
+            return getattr(self._err_local, "last_error", None)
+        with self._err_lock:
+            return self._latest_error
+
+    @last_error.setter
+    def last_error(self, value: str | None) -> None:
+        self._err_local._initialized = True
+        self._err_local.last_error = value
+        with self._err_lock:
+            self._latest_error = value
+
+    @property
+    def last_error_kind(self) -> str | None:
+        if getattr(self._err_local, "_initialized", False):
+            return getattr(self._err_local, "last_error_kind", None)
+        with self._err_lock:
+            return self._latest_error_kind
+
+    @last_error_kind.setter
+    def last_error_kind(self, value: str | None) -> None:
+        self._err_local._initialized = True
+        self._err_local.last_error_kind = value
+        with self._err_lock:
+            self._latest_error_kind = value
 
     def _resolve_token(self) -> str | None:
         if self._explicit_token is not None:
@@ -102,53 +159,112 @@ class GatewayClient:
             headers.update(extra)
         return headers
 
-    def _client(self) -> _CoreGatewayClient:
+    def _get_core(self, timeout: float | None = None) -> _CoreGatewayClient:
         if self._injected_core is not None:
             return self._injected_core
-        return _CoreGatewayClient(
-            self.base,
-            token=self._resolve_token(),
-            timeout=float(self.timeout),
-        )
+        eff_timeout = float(self.timeout if timeout is None else timeout)
+        token = self._resolve_token()
+        with self._client_lock:
+            existing = self._core_clients.get(eff_timeout)
+            if existing is not None and self._core_tokens.get(eff_timeout) == token:
+                return existing
+            if existing is not None:
+                try:
+                    existing.close()
+                except Exception:
+                    pass
+            cli = _CoreGatewayClient(
+                self.base,
+                token=token,
+                timeout=eff_timeout,
+            )
+            self._core_clients[eff_timeout] = cli
+            self._core_tokens[eff_timeout] = token
+            return cli
+
+    def _client(self) -> _CoreGatewayClient:
+        return self._get_core()
+
+    def close(self) -> None:
+        """关闭所有缓存的底层 HTTP 客户端连接池。"""
+        with self._client_lock:
+            clients = list(self._core_clients.values())
+            self._core_clients.clear()
+            self._core_tokens.clear()
+        for cli in clients:
+            try:
+                cli.close()
+            except Exception:
+                pass
 
     def _record_error(self, exc: Exception) -> None:
         msg = str(exc)
-        self.last_error = msg
-        if "HTTP 401" in msg or "HTTP 403" in msg or "authentication failed" in msg.lower():
-            self.last_error_kind = "auth"
+        msg_lower = msg.lower()
+        if (
+            isinstance(exc, GatewayAuthError)
+            or "HTTP 401" in msg
+            or "HTTP 403" in msg
+            or "authentication failed" in msg_lower
+        ):
+            kind = "auth"
+        elif (
+            isinstance(exc, GatewayTimeoutError)
+            or "timed out" in msg_lower
+            or "timeout" in msg_lower
+        ):
+            kind = "timeout"
         elif "HTTP 503" in msg:
-            self.last_error_kind = "service_unavailable"
-        elif isinstance(exc, (OSError, ValueError)):
-            self.last_error_kind = "offline"
+            kind = "service_unavailable"
+        elif isinstance(exc, GatewayRunError) or "HTTP " in msg:
+            kind = "error"
+        elif (
+            isinstance(exc, (GatewayConnectionError, OSError, ValueError))
+            or "connection refused" in msg_lower
+            or ("failed:" in msg_lower and "HTTP " not in msg)
+        ):
+            kind = "offline"
         else:
-            self.last_error_kind = "offline" if "failed:" in msg and "HTTP " not in msg else "error"
+            kind = "error"
+        self._err_local._initialized = True
+        self._err_local.last_error = msg
+        self._err_local.last_error_kind = kind
+        with self._err_lock:
+            self._latest_error = msg
+            self._latest_error_kind = kind
 
-    def error_hint(self, fallback: str = _OFFLINE) -> str:
-        """根据最近一次错误类型返回面向用户的诊断文案，区分 401/503 与真离线。"""
-        if self.last_error_kind == "auth":
-            return f"网关鉴权失败（401/403）——请检查 Bearer Token 配置（{self.last_error}）"
-        if self.last_error_kind == "service_unavailable":
-            return f"网关能力暂不可用（503）：{self.last_error}"
+    def error_hint(self, fallback: str | None = None) -> str:
+        """根据当前线程最近一次错误类型返回面向用户的诊断文案。"""
+        kind = self.last_error_kind
+        err = self.last_error
+        if kind == "auth":
+            return t("err.auth", err=err)
+        if kind == "timeout":
+            return t("err.timeout", err=err)
+        if kind == "service_unavailable":
+            return t("err.503", err=err)
+        if kind == "error":
+            return t("err.error", err=err)
+        if fallback is None or fallback == _OFFLINE:
+            return t("err.offline")
         return fallback
 
-    def _call(self, fn: Any, default: Any = None) -> Any:
-        self.last_error = None
-        self.last_error_kind = None
-        if self._injected_core is not None:
-            try:
-                return fn(self._injected_core)
-            except (GatewayClientError, OSError, ValueError) as exc:
-                self._record_error(exc)
-                return default
+    def _call(self, fn: Any, default: Any = None, *, timeout: float | None = None) -> Any:
+        self._err_local._initialized = True
+        self._err_local.last_error = None
+        self._err_local.last_error_kind = None
+        cli = self._get_core(timeout=timeout)
         try:
-            with self._client() as cli:
-                return fn(cli)
+            return fn(cli)
         except (GatewayClientError, OSError, ValueError) as exc:
             self._record_error(exc)
             return default
 
-    def capabilities(self) -> dict | None:
-        return self._call(lambda c: c.capabilities(), None)
+    def capabilities(self, refresh: bool = False) -> dict | None:
+        return self._call(
+            lambda c: _call_capabilities_on(c, refresh=refresh),
+            None,
+            timeout=max(float(self.timeout), 12.0),
+        )
 
     def sessions(self, user_id: str | None = None) -> list[dict] | None:
         return self._call(lambda c: c.list_sessions(user_id=user_id), None)
@@ -205,39 +321,70 @@ class GatewayClient:
             None,
         )
 
+    def create_memory_trace(
+        self,
+        content: str,
+        memory_type: str = "episodic",
+        importance: float = 0.7,
+        user_id: str = "default-user",
+        thread_id: str | None = None,
+    ) -> dict | None:
+        return self._call(
+            lambda c: c.create_memory_trace(
+                content=content,
+                type=memory_type,
+                importance=importance,
+                user_id=user_id,
+                thread_id=thread_id,
+            ),
+            None,
+        )
+
+    def consolidate_memory(
+        self,
+        session_id: str | None = None,
+        user_id: str = "default-user",
+        force: bool = True,
+    ) -> dict | None:
+        return self._call(
+            lambda c: c.consolidate_memory(
+                session_id=session_id,
+                user_id=user_id,
+                force=force,
+            ),
+            None,
+            timeout=max(float(self.timeout), 60.0),
+        )
+
+    def save_memory_turns(
+        self,
+        session_id: str,
+        *,
+        turns: int = 1,
+        user_id: str = "default-user",
+    ) -> dict[str, Any] | None:
+        return self._call(
+            lambda c: c.save_memory_turns(
+                session_id,
+                turns=turns,
+                user_id=user_id,
+            ),
+            None,
+            timeout=max(float(self.timeout), 60.0),
+        )
+
     def list_mcp_servers(self) -> dict | None:
         return self._call(lambda c: c.list_mcp_servers(), None)
 
     def add_mcp_server(self, payload: dict[str, Any]) -> dict[str, Any]:
         """添加 MCP Server（异常向上透传以便面板展示脱敏后的具体错误）。"""
-        if self._injected_core is not None:
-            return self._injected_core.add_mcp_server(payload)
-        with _CoreGatewayClient(
-            self.base,
-            token=self._resolve_token(),
-            timeout=max(float(self.timeout), 60.0),
-        ) as cli:
-            return cli.add_mcp_server(payload)
+        return self._get_core(timeout=max(float(self.timeout), 60.0)).add_mcp_server(payload)
 
     def remove_mcp_server(self, name: str) -> dict[str, Any]:
-        if self._injected_core is not None:
-            return self._injected_core.remove_mcp_server(name)
-        with _CoreGatewayClient(
-            self.base,
-            token=self._resolve_token(),
-            timeout=max(float(self.timeout), 30.0),
-        ) as cli:
-            return cli.remove_mcp_server(name)
+        return self._get_core(timeout=max(float(self.timeout), 30.0)).remove_mcp_server(name)
 
     def reload_mcp(self) -> dict[str, Any]:
-        if self._injected_core is not None:
-            return self._injected_core.reload_mcp()
-        with _CoreGatewayClient(
-            self.base,
-            token=self._resolve_token(),
-            timeout=max(float(self.timeout), 60.0),
-        ) as cli:
-            return cli.reload_mcp()
+        return self._get_core(timeout=max(float(self.timeout), 60.0)).reload_mcp()
 
     def list_skills(self, q: str | None = None) -> dict | None:
         return self._call(lambda c: c.list_skills(q=q), None)
@@ -246,10 +393,7 @@ class GatewayClient:
         return self._call(lambda c: c.list_skills_info(), None)
 
     def get_skill_info(self, name: str) -> dict[str, Any]:
-        if self._injected_core is not None:
-            return self._injected_core.get_skill_info(name)
-        with self._client() as cli:
-            return cli.get_skill_info(name)
+        return self._get_core().get_skill_info(name)
 
     def evolve_skills(
         self,
@@ -258,47 +402,32 @@ class GatewayClient:
         skill_name: str | None = None,
         pattern: str | None = None,
     ) -> dict[str, Any]:
-        if self._injected_core is not None:
-            return self._injected_core.evolve_skills(
-                mode=mode, skill_name=skill_name, pattern=pattern
-            )
-        with _CoreGatewayClient(
-            self.base,
-            token=self._resolve_token(),
-            timeout=max(float(self.timeout), 120.0),
-        ) as cli:
-            return cli.evolve_skills(mode=mode, skill_name=skill_name, pattern=pattern)
+        return self._get_core(timeout=max(float(self.timeout), 120.0)).evolve_skills(
+            mode=mode, skill_name=skill_name, pattern=pattern
+        )
 
     def steer(self, session_id: str, message: str) -> dict[str, Any]:
-        if self._injected_core is not None:
-            return self._injected_core.steer(session_id, message=message)
-        with self._client() as cli:
-            return cli.steer(session_id, message=message)
+        return self._get_core().steer(session_id, message=message)
 
     def generate_report(
         self, session_id: str, topic: str | None = None
     ) -> dict[str, Any]:
-        if self._injected_core is not None:
-            return self._injected_core.generate_report(session_id, topic=topic)
-        with _CoreGatewayClient(
-            self.base,
-            token=self._resolve_token(),
-            timeout=max(float(self.timeout), 120.0),
-        ) as cli:
-            return cli.generate_report(session_id, topic=topic)
+        return self._get_core(timeout=max(float(self.timeout), 120.0)).generate_report(
+            session_id, topic=topic
+        )
 
 
 class CockpitPanel(ModalScreen):
-    """驾驶舱弹层基类：Escape priority（缺陷 H）+ 统一容器。"""
+    """驾驶舱弹层基类：Escape priority（缺陷 H）+ 统一 Brutalist 容器。"""
 
     BINDINGS = [Binding("escape", "dismiss_panel", "Close", show=False, priority=True)]
 
-    DEFAULT_CSS = """
-    CockpitPanel { align: center middle; background: $background 40%; }
-    CockpitPanel > #panel-box {
-        width: 80%; height: 80%; background: $surface;
-        border: solid $primary; padding: 1 2;
-    }
+    DEFAULT_CSS = f"""
+    CockpitPanel {{ align: center middle; background: {theme.BG} 65%; }}
+    CockpitPanel > #panel-box {{
+        width: 80%; height: 80%; background: {theme.SURFACE};
+        border: heavy {theme.BORDER}; padding: 1 2;
+    }}
     """
 
     def compose(self) -> ComposeResult:
@@ -320,14 +449,14 @@ class RenamePrompt(ModalScreen):
     dismiss(title: str) 提交；dismiss(None) 取消。
     """
 
-    BINDINGS = [Binding("escape", "cancel", "取消", show=False, priority=True)]
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False, priority=True)]
 
-    DEFAULT_CSS = """
-    RenamePrompt { align: center middle; background: $background 40%; }
-    RenamePrompt > #rename-box {
-        width: 60%; height: auto; background: $surface;
-        border: solid $primary; padding: 1 2;
-    }
+    DEFAULT_CSS = f"""
+    RenamePrompt {{ align: center middle; background: {theme.BG} 65%; }}
+    RenamePrompt > #rename-box {{
+        width: 60%; height: auto; background: {theme.SURFACE};
+        border: heavy {theme.BORDER_FOCUS}; padding: 1 2;
+    }}
     """
 
     def __init__(self, current: str) -> None:
@@ -336,7 +465,7 @@ class RenamePrompt(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="rename-box"):
-            yield Static("重命名会话（Enter 提交 · Esc 取消）", id="rename-title")
+            yield Static(t("cockpit.sessions.rename_title"), id="rename-title")
             yield Input(value=self._current, id="rename-input")
 
     def on_mount(self) -> None:
@@ -350,7 +479,7 @@ class RenamePrompt(ModalScreen):
         if not title:
             try:
                 self.query_one("#rename-title", Static).update(
-                    Text("标题不能为空——请重新输入或 Esc 取消", style="red"),
+                    Text(t("cockpit.sessions.rename_empty"), style="red"),
                 )
             except Exception:
                 pass
@@ -366,12 +495,12 @@ class SessionSwitcher(ModalScreen):
 
     BINDINGS = [Binding("escape", "dismiss_panel", "Close", show=False, priority=True)]
 
-    DEFAULT_CSS = """
-    SessionSwitcher { align: center middle; background: $background 40%; }
-    SessionSwitcher > #panel-box {
-        width: 80%; height: 70%; background: $surface;
-        border: solid $primary; padding: 1 2;
-    }
+    DEFAULT_CSS = f"""
+    SessionSwitcher {{ align: center middle; background: {theme.BG} 65%; }}
+    SessionSwitcher > #panel-box {{
+        width: 80%; height: 70%; background: {theme.SURFACE};
+        border: heavy {theme.BORDER}; padding: 1 2;
+    }}
     """
 
     def __init__(
@@ -391,14 +520,14 @@ class SessionSwitcher(ModalScreen):
     def compose(self) -> ComposeResult:
         with Vertical(id="panel-box"):
             yield Static(
-                "会话切换 · ↑↓ 选择 · Enter 确认 · d 删除 · r 重命名 · Esc 取消",
+                t("cockpit.sessions.title_bar"),
                 id="switcher-title",
             )
             # 加载态（fix-skill-command-and-panel-polish）：动画 + 文案，
             # _render_data 三路（成功/离线/回退）都会清除本区。
             with Vertical(id="switcher-loading"):
                 yield LoadingIndicator(id="switcher-progress")
-                yield Static("加载中…", id="switcher-loading-text")
+                yield Static(t("cockpit.common.loading"), id="switcher-loading-text")
             yield Static("", id="switcher-status")
             yield ListView(id="switcher-list")
 
@@ -409,25 +538,37 @@ class SessionSwitcher(ModalScreen):
 
     def _fetch_sessions(self) -> None:
         sessions = self._gateway.sessions(self._user_id)
-        if sessions is None and self._fallback_threads:
-            # 网关离线回退（fix-tui-smoke-issues）：checkpointer thread 列表
-            # （标题降级为 id 尾段——thread-* 前缀无区分度）；形态对齐网关
-            # 记录供同一渲染/选择路径。
-            sessions = [
-                {
-                    "session_id": tid,
-                    "thread_id": tid,
-                    "user_id": self._user_id,
-                    "metadata": {"title": f"（本地）…{tid[-12:]}"},
-                }
-                for tid in self._fallback_threads
-            ]
+        hint = t("err.offline")
+        if sessions is None:
+            if hasattr(self._gateway, "error_hint"):
+                hint = self._gateway.error_hint(hint)
+            if self._fallback_threads:
+                # 网关离线回退（fix-tui-smoke-issues）：checkpointer thread 列表
+                # （标题降级为 id 尾段——thread-* 前缀无区分度）；形态对齐网关
+                # 记录供同一渲染/选择路径。
+                sessions = [
+                    {
+                        "session_id": tid,
+                        "thread_id": tid,
+                        "user_id": self._user_id,
+                        "metadata": {"title": f"{t('cockpit.sessions.local_prefix')}…{tid[-12:]}"},
+                    }
+                    for tid in self._fallback_threads
+                ]
         # call_from_thread 是 App 的方法（Screen 没有）——经 self.app 转发
-        self.app.call_from_thread(self._render_data, sessions)
+        try:
+            self.app.call_from_thread(self._render_data, sessions, error_hint=hint)
+        except Exception:
+            pass
 
     def _label_for(self, s: dict) -> str:
+        prefix = (
+            "● "
+            if self._active_session_id and s.get("session_id") == self._active_session_id
+            else ""
+        )
         return (
-            f"{str((s.get('metadata') or {}).get('title') or s['session_id'][:8])}"
+            f"{prefix}{str((s.get('metadata') or {}).get('title') or s['session_id'][:8])}"
             f"  ·  {s.get('user_id', '')}  ·  {s['session_id'][:12]}"
         )
 
@@ -438,16 +579,21 @@ class SessionSwitcher(ModalScreen):
         except Exception:
             pass
 
-    def _render_data(self, sessions: list[dict] | None) -> None:
+    def _render_data(
+        self,
+        sessions: list[dict] | None,
+        *,
+        error_hint: str | None = None,
+    ) -> None:
         self._clear_loading()
         status = self.query_one("#switcher-status", Static)
         if sessions is None:
-            hint = (
-                self._gateway.error_hint(_OFFLINE)
+            hint = error_hint or (
+                self._gateway.error_hint(t("err.offline"))
                 if hasattr(self._gateway, "error_hint")
-                else _OFFLINE
+                else t("err.offline")
             )
-            self.offline_text = hint + "\n新建会话入口仍可用（最后一项）。"
+            self.offline_text = hint + "\n" + t("cockpit.sessions.offline_new")
             status.update(Text(self.offline_text, style="dim"))
             sessions = []
         else:
@@ -459,12 +605,12 @@ class SessionSwitcher(ModalScreen):
             # 空态（fix-skill-command-and-panel-polish）：无任何会话时明确提示，
             # 不留"加载中"或空列表假象；放 status 行（列表项会被误选中）。
             # 离线路径（offline_text 非空）保留离线文案，不覆盖。
-            status.update(Text("（暂无历史会话——对话后会出现在这里）", style="dim"))
+            status.update(Text(t("cockpit.sessions.empty_hint"), style="dim"))
         items = [
             ListItem(Label(self._label_for(s)))
             for s in self._sessions
         ]
-        items.append(ListItem(Label("＋ 新建会话（新 thread，从空对话开始）")))
+        items.append(ListItem(Label(t("cockpit.sessions.new_item"))))
         self.query_one("#switcher-list", ListView).extend(items)
         try:
             lv = self.query_one("#switcher-list", ListView)
@@ -498,8 +644,8 @@ class SessionSwitcher(ModalScreen):
                 index = self._list_index()
                 if index is not None and 0 <= index < len(self._sessions):
                     self._pending_delete = index
-                    self._set_item_label(index, "确认删除？y 确认 / 其他键取消")
-                    self._note(Text("删除将不可恢复（含会话映射；网关侧历史独立保留）", style="yellow"))
+                    self._set_item_label(index, t("cockpit.sessions.confirm_delete"))
+                    self._note(Text(t("cockpit.sessions.delete_warn"), style="yellow"))
                 event.stop()  # 不落入 ListView 的键处理
             elif event.key == "r":
                 # surface-parity：行内重命名（弹入输入层，Enter PATCH 提交）
@@ -554,17 +700,17 @@ class SessionSwitcher(ModalScreen):
             if deleted:
                 self._sessions.pop(index)
                 self._remove_item(index)
-                self._note(Text(f"已删除会话 {session_id[:12]}", style="green"))
+                self._note(Text(t("cockpit.sessions.deleted", sid=session_id[:12]), style="green"))
                 # 删除的是当前活跃会话 → 回落新建空会话（复用 __new__ dismiss）
                 if session_id == self._active_session_id:
                     self.dismiss("__new__")
                     return
                 if not self._sessions:
-                    self._note(Text("全部会话已删除", style="dim"))
+                    self._note(Text(t("cockpit.sessions.all_deleted"), style="dim"))
             else:
                 # 失败：恢复行文案，提示重试；列表不变
                 self._restore_item_label(index)
-                self._note(Text("删除失败（网关不可达或 404）——列表未变", style="red"))
+                self._note(Text(t("cockpit.sessions.delete_failed"), style="red"))
 
         # 阻塞 HTTP 挪 thread worker（review medium 同款模式）
         def _run() -> None:
@@ -577,7 +723,7 @@ class SessionSwitcher(ModalScreen):
         if self._pending_delete is not None:
             self._restore_item_label(self._pending_delete)
             self._pending_delete = None
-            self._note(Text("已取消", style="dim"))
+            self._note(Text(t("cockpit.common.cancelled"), style="dim"))
 
     def _apply_rename(self, record: dict, title: str | None) -> None:
         """surface-parity：重命名结果回调（title None = 取消）。"""
@@ -587,14 +733,14 @@ class SessionSwitcher(ModalScreen):
 
         def _done(updated: dict | None) -> None:
             if not updated:
-                self._note(Text("重命名失败（网关不可达或 404）", style="red"))
+                self._note(Text(t("cockpit.sessions.rename_failed"), style="red"))
                 return
             record.setdefault("metadata", {})["title"] = title
             for i, s in enumerate(self._sessions):
                 if s.get("session_id") == session_id:
                     self._set_item_label(i, self._label_for(s))
                     break
-            self._note(Text(f"已重命名为「{title}」", style="green"))
+            self._note(Text(t("cockpit.sessions.renamed", title=title), style="green"))
 
         def _run() -> None:
             updated = self._gateway.patch_session(session_id, title)
@@ -616,11 +762,7 @@ class SessionSwitcher(ModalScreen):
 
     def _restore_item_label(self, index: int) -> None:
         if index < len(self._sessions):
-            s = self._sessions[index]
-            self._set_item_label(index, (
-                f"{str((s.get('metadata') or {}).get('title') or s['session_id'][:8])}"
-                f"  ·  {s.get('user_id', '')}  ·  {s['session_id'][:12]}"
-            ))
+            self._set_item_label(index, self._label_for(self._sessions[index]))
 
     def action_dismiss_panel(self) -> None:
         self.dismiss(None)
@@ -642,8 +784,8 @@ class RunTimelinePanel(CockpitPanel):
         self.rendered_text = ""  # worker 完成前测试可读（空态）
 
     def panel_content(self) -> ComposeResult:
-        yield Static("Run Inspector · Esc 关闭", id="timeline-title")
-        yield Static("加载中…", id="timeline-content")
+        yield Static(t("cockpit.runs.title"), id="timeline-title")
+        yield Static(t("cockpit.common.loading"), id="timeline-content")
 
     def on_mount(self) -> None:
         # review medium：阻塞 HTTP 挪 thread worker
@@ -652,44 +794,55 @@ class RunTimelinePanel(CockpitPanel):
     def _fetch_timeline(self) -> None:
         session_id = self._session_id
         reconcile_failed = False
+        hint = t("err.offline")
         if not session_id and self._reconcile_thread_id:
             # 无已注册 session（旧会话/注册时网关离线）→ 按 thread_id 反查
             # 注册表对账（fix-tui-smoke-issues 补录）：命中即自愈，不误报离线
             sessions = self._gateway.sessions()
             if sessions is None:
                 reconcile_failed = True
+                if hasattr(self._gateway, "error_hint"):
+                    hint = self._gateway.error_hint(hint)
             else:
                 for record in sessions:
                     if record.get("thread_id") == self._reconcile_thread_id:
                         session_id = record.get("session_id")
                         break
         runs = self._gateway.runs(session_id) if session_id else None
+        if runs is None and session_id and hasattr(self._gateway, "error_hint"):
+            hint = self._gateway.error_hint(hint)
         events = self._gateway.run_events(runs[0]["run_id"]) if runs else None
-        self.app.call_from_thread(
-            self._render_data, runs, events, session_id, reconcile_failed,
-        )
+        try:
+            self.app.call_from_thread(
+                self._render_data, runs, events, session_id, reconcile_failed, error_hint=hint,
+            )
+        except Exception:
+            pass
 
     def _render_data(
-        self, runs: list[dict] | None, events: dict | None,
-        session_id: str | None = None, reconcile_failed: bool = False,
+        self,
+        runs: list[dict] | None,
+        events: dict | None,
+        session_id: str | None = None,
+        reconcile_failed: bool = False,
+        *,
+        error_hint: str | None = None,
     ) -> None:
-        lines = [Text("运行历史", style="bold")]
+        lines = [Text(t("cockpit.runs.history_heading"), style="bold")]
         if runs is None:
             if session_id or reconcile_failed:
-                hint = (
-                    self._gateway.error_hint(_OFFLINE)
+                hint = error_hint or (
+                    self._gateway.error_hint(t("err.offline"))
                     if hasattr(self._gateway, "error_hint")
-                    else _OFFLINE
+                    else t("err.offline")
                 )
                 lines.append(Text(hint, style="dim"))
+            elif self._reconcile_thread_id:
+                lines.append(Text(t("cockpit.runs.unregistered"), style="dim"))
             else:
-                # 会话未注册到网关（remove-web 前建立/注册时网关离线）
-                lines.append(Text(
-                    "本会话未注册到网关——新会话将自动注册；对话流不受影响",
-                    style="dim",
-                ))
+                lines.append(Text(t("cockpit.runs.new_session"), style="dim"))
         elif not runs:
-            lines.append(Text("本会话还没有运行", style="dim"))
+            lines.append(Text(t("cockpit.runs.empty"), style="dim"))
         else:
             for r in runs[:10]:
                 status = r.get("status", "?")
@@ -697,7 +850,10 @@ class RunTimelinePanel(CockpitPanel):
                 lines.append(Text(f"● {r['run_id'][:18]}  {status}", style=style))
             latest = runs[0]
             if events:
-                lines.append(Text(f"最近 Run 事件（{latest['run_id'][:18]}）：", style="bold"))
+                lines.append(Text(
+                    t("cockpit.runs.recent_events", run_id=latest["run_id"][:18]),
+                    style="bold",
+                ))
                 for e in events.get("events", [])[:40]:
                     lines.append(
                         Text(f"  · {e.get('event_type', '')}  {(e.get('created_at') or '')[11:19]}", style="dim"),
@@ -706,27 +862,105 @@ class RunTimelinePanel(CockpitPanel):
         self.query_one("#timeline-content", Static).update(Text("\n").join(lines))
 
 
-class MemoryPanel(CockpitPanel):
-    """Memory 面板（Ctrl+M）：统计 + 记忆列表。
+class AddMemoryPrompt(ModalScreen[tuple[str, str] | None]):
+    """手动添加记忆输入弹层（a 键触发）。
 
-    surface-parity：↑↓ 选择 · d 删除选中（行内确认）· c 清空当前用户分区
-    （先 preview 取将删计数再确认）· Esc 关闭。分区即当前用户（TUI 面板口径）。
+    输入记忆正文并选择记忆类型（episodic / semantic / procedural），
+    Enter 或点击添加按钮返回 (content, memory_type)，Esc 返回 None。
     """
 
-    def __init__(self, gateway: GatewayClient, user_id: str) -> None:
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False, priority=True)]
+
+    DEFAULT_CSS = f"""
+    AddMemoryPrompt {{ align: center middle; background: {theme.BG} 65%; }}
+    AddMemoryPrompt > #add-memory-box {{
+        width: 68; max-width: 90%; height: auto; background: {theme.SURFACE};
+        border: heavy {theme.BORDER_FOCUS}; padding: 1 2;
+    }}
+    AddMemoryPrompt #add-memory-input {{ height: 3; margin: 1 0; }}
+    AddMemoryPrompt #add-memory-type {{ height: 3; margin-bottom: 1; }}
+    AddMemoryPrompt #add-memory-actions {{ height: 3; align-horizontal: right; }}
+    """
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="add-memory-box"):
+            yield Static(t("cockpit.memory.add_title"), id="add-memory-title")
+            yield Input(placeholder=t("cockpit.memory.add_placeholder"), id="add-memory-input")
+            yield Select(
+                [
+                    (t("cockpit.memory.type_episodic"), "episodic"),
+                    (t("cockpit.memory.type_semantic"), "semantic"),
+                    (t("cockpit.memory.type_procedural"), "procedural"),
+                ],
+                value="episodic",
+                allow_blank=False,
+                id="add-memory-type",
+            )
+            with Horizontal(id="add-memory-actions"):
+                yield Button(t("cockpit.memory.add_cancel"), id="add-memory-cancel")
+                yield Button(t("cockpit.memory.add_submit"), variant="primary", id="add-memory-submit")
+
+    def on_mount(self) -> None:
+        try:
+            self.query_one("#add-memory-input", Input).focus()
+        except Exception:
+            pass
+
+    def _submit(self) -> None:
+        content = self.query_one("#add-memory-input", Input).value.strip()
+        if not content:
+            try:
+                self.query_one("#add-memory-title", Static).update(
+                    Text(t("cockpit.memory.add_empty"), style="red"),
+                )
+                self.query_one("#add-memory-input", Input).focus()
+            except Exception:
+                pass
+            return
+        sel = self.query_one("#add-memory-type", Select)
+        mem_type = "episodic" if sel.value is Select.BLANK else str(sel.value)
+        self.dismiss((content, mem_type))
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "add-memory-input":
+            self._submit()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "add-memory-submit":
+            self._submit()
+        elif event.button.id == "add-memory-cancel":
+            self.action_cancel()
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class MemoryPanel(CockpitPanel):
+    """Memory 面板（Ctrl+G）：统计 + 记忆列表。
+
+    surface-parity：↑↓ 选择 · a 添加 · s 巩固 · d 删除选中 · c 清空当前用户分区 · Esc 关闭。
+    """
+
+    def __init__(
+        self,
+        gateway: GatewayClient,
+        user_id: str,
+        session_id: str | None = None,
+    ) -> None:
         super().__init__()
         self._gateway = gateway
         self._user_id = user_id
+        self._session_id = session_id
         self._traces: list[dict] = []
         self._pending: str | None = None  # "delete" | "clear"
         self.rendered_text = ""  # worker 完成前测试可读（空态）
 
     def panel_content(self) -> ComposeResult:
         yield Static(
-            "Memory Explorer · ↑↓ 选择 · d 删除 · c 清空 · Esc 关闭",
+            t("cockpit.memory.title"),
             id="memory-title",
         )
-        yield Static("加载中…", id="memory-content")
+        yield Static(t("cockpit.common.loading"), id="memory-content")
         yield Static("", id="memory-note")
         yield ListView(id="memory-list")
 
@@ -736,38 +970,120 @@ class MemoryPanel(CockpitPanel):
 
     def _fetch_memory(self) -> None:
         stats = self._gateway.memory_stats(self._user_id)
+        offline_msg = t("err.offline")
+        stats_error = (
+            self._gateway.error_hint(offline_msg)
+            if stats is None and hasattr(self._gateway, "error_hint")
+            else offline_msg
+        )
         traces = self._gateway.memory_traces(self._user_id)
-        self.app.call_from_thread(self._render_data, stats, traces)
+        traces_error = (
+            self._gateway.error_hint(offline_msg)
+            if traces is None and hasattr(self._gateway, "error_hint")
+            else offline_msg
+        )
+        try:
+            self.app.call_from_thread(
+                self._schedule_render,
+                stats,
+                traces,
+                stats_error=stats_error,
+                traces_error=traces_error,
+            )
+        except Exception:
+            pass
 
-    def _render_data(self, stats: dict | None, traces: list[dict] | None) -> None:
-        lines = [Text("Memory 面板", style="bold")]
+    def _schedule_render(
+        self,
+        stats: dict | None,
+        traces: list[dict] | None,
+        *,
+        stats_error: str | None = None,
+        traces_error: str | None = None,
+    ) -> None:
+        if not self.is_mounted:
+            return
+        self.run_worker(
+            self._render_data(
+                stats,
+                traces,
+                stats_error=stats_error,
+                traces_error=traces_error,
+            ),
+            exclusive=False,
+        )
+
+    async def _render_data(
+        self,
+        stats: dict | None,
+        traces: list[dict] | None,
+        *,
+        stats_error: str | None = None,
+        traces_error: str | None = None,
+    ) -> None:
+        lines = [Text(t("cockpit.memory.heading"), style="bold")]
         if stats is None:
-            hint = (
-                self._gateway.error_hint(_OFFLINE)
+            hint = stats_error or (
+                self._gateway.error_hint(t("err.offline"))
                 if hasattr(self._gateway, "error_hint")
-                else _OFFLINE
+                else t("err.offline")
             )
             lines.append(Text(hint, style="dim"))
         else:
-            lines.append(Text(
-                f"全部 {stats.get('total', 0)} · 热 {stats.get('hot', 0)} · 冷 {stats.get('cold', 0)}"
-                f" · 遗忘 {stats.get('forgotten', 0)} · 巩固 {stats.get('consolidation', 0)}",
-            ))
-        self.rendered_text = "\n".join(str(t) for t in lines)
+            total = int(stats.get("total", 0) or 0)
+            hot = int(stats.get("hot", 0) or 0)
+            cold = int(stats.get("cold", 0) or 0)
+            has_layer_in_traces = any(
+                isinstance(tr, dict) and bool(tr.get("layer")) for tr in (traces or [])
+            )
+            is_single_tier = (
+                stats.get("tiered") is False
+                or (total > 0 and hot == 0 and cold == 0 and not has_layer_in_traces)
+            )
+            if is_single_tier:
+                lines.append(Text(
+                    t(
+                        "cockpit.memory.stats_single",
+                        total=total,
+                        forgotten=stats.get("forgotten", 0),
+                        consolidation=stats.get("consolidation", 0),
+                    ),
+                ))
+            else:
+                lines.append(Text(
+                    t(
+                        "cockpit.memory.stats_tiered",
+                        total=total,
+                        hot=hot,
+                        cold=cold,
+                        forgotten=stats.get("forgotten", 0),
+                        consolidation=stats.get("consolidation", 0),
+                    ),
+                ))
+        self.rendered_text = "\n".join(str(line) for line in lines)
         self.query_one("#memory-content", Static).update(Text("\n").join(lines))
 
-        self._traces = list(traces or [])[:50]
         lv = self.query_one("#memory-list", ListView)
-        lv.clear()
-        if not self._traces:
-            lv.append(ListItem(Label("（无记忆）")))
+        await lv.clear()
+        if traces is None:
+            self._traces = []
+            if stats is not None:
+                err_hint = traces_error or t("err.offline")
+                await lv.append(ListItem(Label(Text(t("cockpit.memory.traces_failed", err=err_hint)))))
+            else:
+                await lv.append(ListItem(Label(t("cockpit.memory.empty"))))
+        elif not traces:
+            self._traces = []
+            await lv.append(ListItem(Label(t("cockpit.memory.empty"))))
         else:
-            for t in self._traces:
-                layer = t.get("layer") or "?"
-                flag = " [已遗忘]" if t.get("forgotten") else ""
-                lv.append(ListItem(Label(
-                    f"[{t.get('type', '?')}/{layer}] {str(t.get('content', ''))[:60]}{flag}",
-                )))
+            self._traces = list(traces)[:50]
+            for tr in self._traces:
+                layer = tr.get("layer")
+                prefix = f"[{tr.get('type', '?')}/{layer}]" if layer else f"[{tr.get('type', '?')}]"
+                flag = t("cockpit.memory.forgotten_tag") if tr.get("forgotten") else ""
+                await lv.append(ListItem(Label(Text(
+                    f"{prefix} {str(tr.get('content', ''))[:60]}{flag}",
+                ))))
         try:
             if self._traces and lv.index is None:
                 lv.index = 0  # 聚焦不自动高亮——d 需要 index
@@ -802,30 +1118,94 @@ class MemoryPanel(CockpitPanel):
                 else:
                     self._do_clear()
             else:
-                self._note(Text("已取消", style="dim"))
+                self._note(Text(t("cockpit.common.cancelled"), style="dim"))
             event.stop()
             return
-        if event.key == "d":
+        if event.key == "a":
+            self.app.push_screen(AddMemoryPrompt(), self._on_add_memory)
+            event.stop()
+        elif event.key == "s":
+            self._do_consolidate()
+            event.stop()
+        elif event.key == "d":
             index = self._current_index()
             if index is not None and 0 <= index < len(self._traces):
                 self._pending = "delete"
-                self._note(Text("确认删除选中的这条记忆？y 确认 / 其他键取消", style="yellow"))
+                self._note(Text(t("cockpit.memory.confirm_delete"), style="yellow"))
             event.stop()
         elif event.key == "c":
             self._pending = "clear"
             self._note(Text(
-                f"确认清空用户 {self._user_id} 的全部记忆？y 确认 / 其他键取消",
+                t("cockpit.memory.confirm_clear", user_id=self._user_id),
                 style="yellow",
             ))
             self.run_worker(self._preview_clear, thread=True, exclusive=True)
             event.stop()
+
+    def _on_add_memory(self, payload: tuple[str, str] | None) -> None:
+        if payload is None:
+            return
+        content, memory_type = payload
+        self._note(Text(t("cockpit.memory.adding"), style=theme.ACCENT_BRAND))
+
+        def _run() -> None:
+            created = self._gateway.create_memory_trace(
+                content,
+                memory_type=memory_type,
+                user_id=self._user_id,
+            )
+            self.app.call_from_thread(self._after_add_memory, created)
+
+        self.run_worker(_run, thread=True, exclusive=True)
+
+    def _after_add_memory(self, created: dict | None) -> None:
+        if created is None:
+            hint = (
+                self._gateway.error_hint(t("cockpit.memory.add_failed"))
+                if hasattr(self._gateway, "error_hint")
+                else t("cockpit.memory.add_failed")
+            )
+            self._note(Text(hint, style="red"))
+            return
+        self._note(Text(t("cockpit.memory.added"), style="green"))
+        self.run_worker(self._fetch_memory, thread=True, exclusive=True)
+
+    def _do_consolidate(self) -> None:
+        self._note(Text(t("cockpit.memory.consolidating"), style=theme.ACCENT_BRAND))
+
+        def _run() -> None:
+            res = self._gateway.consolidate_memory(
+                session_id=self._session_id,
+                user_id=self._user_id,
+                force=True,
+            )
+            self.app.call_from_thread(self._after_consolidate, res)
+
+        self.run_worker(_run, thread=True, exclusive=True)
+
+    def _after_consolidate(self, res: dict | None) -> None:
+        if res is None:
+            hint = (
+                self._gateway.error_hint(t("cockpit.memory.consolidate_failed"))
+                if hasattr(self._gateway, "error_hint")
+                else t("cockpit.memory.consolidate_failed")
+            )
+            self._note(Text(hint, style="red"))
+            return
+        encoded = int(res.get("encoded_count", 0) or 0)
+        consolidated = int(res.get("consolidated", 0) or 0)
+        self._note(Text(
+            t("cockpit.memory.consolidated", encoded=encoded, consolidated=consolidated),
+            style="green",
+        ))
+        self.run_worker(self._fetch_memory, thread=True, exclusive=True)
 
     def _preview_clear(self) -> None:
         preview = self._gateway.memory_delete(user_id=self._user_id, preview=True)
         count = (preview or {}).get("count", "?")
         self.app.call_from_thread(
             self._note,
-            Text(f"将清空 {count} 条记忆 —— y 确认 / 其他键取消", style="yellow"),
+            Text(t("cockpit.memory.clear_preview", count=count), style="yellow"),
         )
 
     def _do_delete(self) -> None:
@@ -849,17 +1229,22 @@ class MemoryPanel(CockpitPanel):
 
     def _after_mutation(self, result: dict | None) -> None:
         if result is None:
-            self._note(Text("操作失败（网关不可达 / 404 / 记忆未配置）", style="red"))
+            self._note(Text(t("cockpit.memory.mutation_failed"), style="red"))
             return
         deleted = result.get("deleted")
         if deleted is None:
             deleted = result.get("count", "?")
-        self._note(Text(f"已删除 {deleted} 条记忆", style="green"))
+        self._note(Text(t("cockpit.memory.deleted", count=deleted), style="green"))
         self.run_worker(self._fetch_memory, thread=True, exclusive=True)
 
 
 class InspectorPanel(CockpitPanel):
     """Inspector（Ctrl+U）：模型/模式/能力 + Context 预算。"""
+
+    BINDINGS = [
+        Binding("escape", "dismiss_panel", "Close", show=False, priority=True),
+        Binding("r", "refresh_panel", "Refresh", show=False),
+    ]
 
     def __init__(self, gateway: GatewayClient, cli_state: dict[str, Any]) -> None:
         super().__init__()
@@ -868,19 +1253,37 @@ class InspectorPanel(CockpitPanel):
         self.rendered_text = ""  # 测试可读（worker 完成前空态）
 
     def panel_content(self) -> ComposeResult:
-        yield Static("Inspector · Esc 关闭", id="inspector-title")
-        yield Static("加载中…", id="inspector-content")
+        yield Static(t("cockpit.inspector.title"), id="inspector-title")
+        yield Static(t("cockpit.common.loading"), id="inspector-content")
 
     def on_mount(self) -> None:
         # review medium：阻塞 HTTP 挪 thread worker
-        self.run_worker(self._fetch_status, thread=True, exclusive=True)
+        self.run_worker(lambda: self._fetch_status(refresh=False), thread=True, exclusive=True)
 
-    def _fetch_status(self) -> None:
+    def action_refresh_panel(self) -> None:
+        """按 r 强制刷新网关能力矩阵与运行状态。"""
+        try:
+            self.query_one("#inspector-content", Static).update(t("cockpit.common.refreshing"))
+        except Exception:
+            pass
+        self.run_worker(lambda: self._fetch_status(refresh=True), thread=True, exclusive=True)
+
+    def _fetch_status(self, *, refresh: bool = False) -> None:
         status = self._gateway.status()
-        # 优先经由 Gateway GET /capabilities 获取服务端能力矩阵（支持远端网关无本地 .env）；
-        # 仅在本地回环且 /capabilities 不可用时回退本机 build_report。
+        offline_msg = t("err.offline")
+        status_error = (
+            self._gateway.error_hint(offline_msg)
+            if status is None and hasattr(self._gateway, "error_hint")
+            else offline_msg
+        )
+        # 严格经由 Gateway GET /capabilities 获取服务端能力矩阵，不再回退本机 build_report
         report: Any = None
-        caps_payload = self._gateway.capabilities() if hasattr(self._gateway, "capabilities") else None
+        caps_error = offline_msg
+        caps_payload: Any = None
+        if hasattr(self._gateway, "capabilities"):
+            caps_payload = _call_capabilities_on(self._gateway, refresh=refresh)
+            if caps_payload is None and hasattr(self._gateway, "error_hint"):
+                caps_error = self._gateway.error_hint(offline_msg)
         if isinstance(caps_payload, dict) and isinstance(caps_payload.get("capabilities"), list):
             from types import SimpleNamespace
 
@@ -896,75 +1299,165 @@ class InspectorPanel(CockpitPanel):
                     if isinstance(c, dict)
                 ],
             )
-        else:
-            from urllib.parse import urlparse
-            from engram.backend.app.gateway.auth import is_loopback_host
+        try:
+            self.app.call_from_thread(
+                self._render_data,
+                status,
+                report,
+                status_error=status_error,
+                caps_error=caps_error,
+            )
+        except Exception:
+            pass
 
-            host = urlparse(getattr(self._gateway, "base", "")).hostname or "127.0.0.1"
-            if is_loopback_host(host):
-                try:
-                    from engram.backend.app.cli.doctor import build_report
+    def _render_data(
+        self,
+        status: dict | None,
+        report: Any = None,
+        *,
+        status_error: str | None = None,
+        caps_error: str | None = None,
+    ) -> None:
+        lines = [Text(t("cockpit.inspector.heading"), style="bold")]
+        session_model = self._cli_state.get("model")
+        session_provider = (self._cli_state.get("provider") or "").strip()
+        session_mode = self._cli_state.get("mode")
 
-                    report = build_report(Path(__file__).resolve().parents[4])
-                except Exception:
-                    report = None
-        self.app.call_from_thread(self._render_data, status, report)
-
-    def _render_data(self, status: dict | None, report: Any = None) -> None:
-        lines = [Text("Runtime Inspector", style="bold")]
         if status is None:
-            hint = (
-                self._gateway.error_hint(_OFFLINE)
+            hint = status_error or (
+                self._gateway.error_hint(t("err.offline"))
                 if hasattr(self._gateway, "error_hint")
-                else _OFFLINE
+                else t("err.offline")
             )
             lines.append(Text(hint, style="dim"))
-            lines.append(Text(f"本地模型：{self._cli_state.get('model', '?')}"))
+            model_disp = (
+                f"{session_provider}/{session_model}"
+                if session_provider and session_model and "/" not in str(session_model)
+                else (session_model or "?")
+            )
+            lines.append(Text(t("cockpit.inspector.session_model", model=model_disp)))
+            if session_mode:
+                lines.append(Text(t("cockpit.inspector.session_mode", mode=session_mode)))
         else:
-            lines.append(Text(f"模型：{status.get('model') or '?'}"))
-            lines.append(Text(f"模式：{status.get('mode') or '?'}"))
-            lines.append(Text(f"Skills：{len(status.get('skills') or [])} 个"))
-            lines.append(Text(f"MCP：{len(status.get('mcp') or [])} 个 server"))
+            gw_model = status.get("model") or "?"
+            gw_provider = (status.get("provider") or "").strip()
+            gw_mode_raw = status.get("mode") or "?"
+            gw_mode_norm = "default" if gw_mode_raw == "lightweight" else gw_mode_raw
+
+            eff_model = session_model or gw_model
+            eff_provider = session_provider or gw_provider
+            model_disp = (
+                f"{eff_provider}/{eff_model}"
+                if eff_provider and "/" not in str(eff_model)
+                else str(eff_model)
+            )
+            if (session_model and session_model != gw_model) or (
+                session_provider and session_provider != gw_provider
+            ):
+                gw_disp = f"{gw_provider}/{gw_model}" if gw_provider else str(gw_model)
+                lines.append(
+                    Text(
+                        t(
+                            "cockpit.inspector.model_override",
+                            model=model_disp,
+                            gw_model=gw_disp,
+                        )
+                    )
+                )
+            else:
+                lines.append(Text(t("cockpit.inspector.model", model=model_disp)))
+
+            eff_mode = session_mode or gw_mode_norm
+            if session_mode and session_mode != gw_mode_norm:
+                lines.append(
+                    Text(
+                        t(
+                            "cockpit.inspector.mode_override",
+                            mode=eff_mode,
+                            gw_mode=gw_mode_raw,
+                        )
+                    )
+                )
+            else:
+                lines.append(Text(t("cockpit.inspector.mode", mode=eff_mode)))
+
+            lines.append(Text(t("cockpit.inspector.skills_count", count=len(status.get("skills") or []))))
+            lines.append(Text(t("cockpit.inspector.mcp_count", count=len(status.get("mcp") or []))))
+
         tokens = self._cli_state.get("current_tokens") or 0
-        window = self._cli_state.get("current_window") or 0
+        window_override = self._cli_state.get("context_window")
+        window = window_override or self._cli_state.get("current_window") or 0
         if window:
-            pct = (self._cli_state.get("current_fraction") or 0) * 100
-            lines.append(Text(f"Context：{tokens} / {window} tok（{pct:.0f}%）"))
+            pct = (tokens / window * 100) if window_override else (
+                (self._cli_state.get("current_fraction") or 0) * 100
+            )
+            lines.append(
+                Text(
+                    t(
+                        "cockpit.inspector.context_line",
+                        tokens=tokens,
+                        window=window,
+                        pct=pct,
+                    )
+                )
+            )
 
         # runtime-knobs：三旋钮当前值与来源（manual=本会话设置 / auto=缺省）
         rounds = self._cli_state.get("max_loop_steps")
         effort = self._cli_state.get("reasoning_effort")
-        window_override = self._cli_state.get("context_window")
-        # spec runtime-knobs：思考强度条目 MUST 标注当前 provider 是否支持（优先读 Gateway /status 字段）
+        # spec runtime-knobs：思考强度条目 MUST 标注当前 provider 是否支持；优先校验会话覆盖的 provider
+        gw_prov_lower = (
+            (status.get("provider") if isinstance(status, dict) else None) or ""
+        ).strip().lower()
+        session_prov_lower = session_provider.lower()
         supported = ""
-        effort_flag = (
-            status.get("reasoning_effort_supported")
-            if isinstance(status, dict) and "reasoning_effort_supported" in status
-            else self._cli_state.get("reasoning_effort_supported")
-        )
-        if effort_flag is False:
-            supported = "（当前 provider 不支持）"
-        elif effort_flag is None:
+        if session_prov_lower and session_prov_lower != gw_prov_lower:
             try:
                 from engram.backend.agents.config.reasoning_effort import effort_kwargs
 
-                prov = (
-                    (status.get("provider") if isinstance(status, dict) else None)
-                    or self._cli_state.get("provider")
-                    or ""
-                ).strip().lower()
-                if prov:
-                    supported = "" if effort_kwargs(prov, "low") else "（当前 provider 不支持）"
+                supported = "" if effort_kwargs(session_prov_lower, "low") else t("cockpit.inspector.effort_unsupported")
             except Exception:
                 supported = ""
-        lines.append(Text(
-            f"轮数预算：{f'manual: {rounds}' if rounds else 'auto'}  "
-            f"思考强度：{f'manual: {effort}' if effort else 'auto（provider 默认）'}{supported}  "
-            f"窗口覆写：{f'manual: {window_override}' if window_override else 'auto'}"
-        ))
+        else:
+            effort_flag = (
+                status.get("reasoning_effort_supported")
+                if isinstance(status, dict) and "reasoning_effort_supported" in status
+                else self._cli_state.get("reasoning_effort_supported")
+            )
+            if effort_flag is False:
+                supported = t("cockpit.inspector.effort_unsupported")
+            elif effort_flag is None:
+                prov = session_prov_lower or gw_prov_lower
+                if prov:
+                    try:
+                        from engram.backend.agents.config.reasoning_effort import effort_kwargs
+
+                        supported = "" if effort_kwargs(prov, "low") else t("cockpit.inspector.effort_unsupported")
+                    except Exception:
+                        supported = ""
+        lines.append(
+            Text(
+                t(
+                    "cockpit.inspector.knobs_line",
+                    rounds=f"manual: {rounds}" if rounds else "auto",
+                    effort=f"manual: {effort}" if effort else t("cockpit.inspector.knobs_effort_auto"),
+                    supported=supported,
+                    window=f"manual: {window_override}" if window_override else "auto",
+                )
+            )
+        )
 
         if report is not None:
             lines.append(Text(""))
             lines.extend(capability_lines(report))
-        self.rendered_text = "\n".join(str(t) for t in lines)
+        else:
+            lines.append(Text(""))
+            lines.append(
+                Text(
+                    t("cockpit.inspector.caps_unavailable", err=caps_error or t("err.offline")),
+                    style="dim",
+                )
+            )
+            lines.append(Text(t("cockpit.inspector.caps_retry"), style="dim"))
+        self.rendered_text = "\n".join(str(line) for line in lines)
         self.query_one("#inspector-content", Static).update(Text("\n").join(lines))

@@ -20,15 +20,16 @@ import shlex
 import shutil
 from typing import Any
 
+from rich.cells import cell_len
+from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Container, Horizontal, Vertical
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Select, Static
 
-from rich.text import Text
-
+from engram.backend.app.i18n import t
 from engram.backend.app.tui import theme
 
 
@@ -40,15 +41,13 @@ class McpPanel(ModalScreen[None]):
         Binding("ctrl+n", "dismiss_panel", "Close", show=False),
         Binding("up", "focus_previous", "Previous", show=False, priority=True),
         Binding("down", "focus_next", "Next", show=False, priority=True),
-        Binding("left", "focus_previous", "Previous", show=False, priority=True),
-        Binding("right", "focus_next", "Next", show=False, priority=True),
         Binding("ctrl+enter", "submit_form", "Load MCP", show=False, priority=True),
     ]
 
     DEFAULT_CSS = f"""
     McpPanel {{
         align: center middle;
-        background: $background 0%;
+        background: {theme.BG} 65%;
     }}
     McpPanel > #mcp-box {{
         width: 76;
@@ -56,7 +55,7 @@ class McpPanel(ModalScreen[None]):
         height: 38;
         max-height: 92%;
         background: {theme.SURFACE};
-        border: solid {theme.BORDER};
+        border: heavy {theme.BORDER};
         padding: 1 2;
     }}
     McpPanel #mcp-title {{
@@ -81,9 +80,9 @@ class McpPanel(ModalScreen[None]):
         margin: 1 0 1 0;
     }}
     McpPanel #mcp-server-list {{
-        height: 4;
-        min-height: 4;
-        max-height: 4;
+        height: auto;
+        min-height: 3;
+        max-height: 8;
         background: {theme.SURFACE_ALT};
         padding: 0 1;
         margin: 0 0 1 0;
@@ -155,6 +154,9 @@ class McpPanel(ModalScreen[None]):
     McpPanel #mcp-add-btn {{
         min-width: 18;
         margin: 0 1 0 0;
+        background: {theme.ACCENT_USER};
+        color: {theme.TEXT_PRIMARY};
+        border: none;
     }}
     McpPanel #mcp-cancel-btn {{
         min-width: 12;
@@ -173,43 +175,48 @@ class McpPanel(ModalScreen[None]):
         super().__init__()
         self._gateway = gateway
         self._servers: list[dict[str, Any]] = []
+        self._gateway_reachable: bool = True
         self._mcp_enabled: bool = True
 
     def compose(self) -> ComposeResult:
         with Container(id="mcp-box"):
             with Horizontal(id="mcp-title"):
-                yield Static("MCP 管理", id="mcp-title-left")
+                yield Static(t("mcp.title"), id="mcp-title-left")
                 yield Static("esc", id="mcp-title-right")
-            yield Static("已加载 server", classes="mcp-section-title")
-            with Vertical(id="mcp-server-list"):
+            yield Static(t("mcp.section_loaded"), classes="mcp-section-title")
+            with VerticalScroll(id="mcp-server-list"):
                 pass
-            yield Static("添加 server", classes="mcp-section-title")
+            yield Static(t("mcp.section_add"), classes="mcp-section-title")
             with Vertical(id="mcp-form"):
                 with Horizontal(classes="mcp-input-row"):
-                    yield Static("Name", classes="mcp-input-label")
-                    yield Input(placeholder="唯一名称，例如 my_search", id="mcp-name", classes="mcp-input-field")
+                    yield Static(t("mcp.label.name"), classes="mcp-input-label")
+                    yield Input(placeholder=t("mcp.placeholder.name"), id="mcp-name", classes="mcp-input-field")
                 with Horizontal(classes="mcp-input-row"):
-                    yield Static("Transport", classes="mcp-input-label")
+                    yield Static(t("mcp.label.transport"), classes="mcp-input-label")
                     yield Select(
-                        [("stdio  · 本地命令", "stdio"), ("http  · 远程服务", "http"), ("sse  · 事件流", "sse")],
+                        [
+                            (t("mcp.opt.stdio"), "stdio"),
+                            (t("mcp.opt.http"), "http"),
+                            (t("mcp.opt.sse"), "sse"),
+                        ],
                         value="stdio",
                         allow_blank=False,
                         id="mcp-transport-select",
                     )
                 with Horizontal(classes="mcp-input-row"):
-                    yield Static("URL / Command", classes="mcp-input-label")
-                    yield Input(placeholder="https://server/mcp 或 npx", id="mcp-url-cmd", classes="mcp-input-field")
+                    yield Static(t("mcp.label.url_cmd"), classes="mcp-input-label")
+                    yield Input(placeholder=t("mcp.placeholder.url_cmd"), id="mcp-url-cmd", classes="mcp-input-field")
                 with Horizontal(classes="mcp-input-row"):
-                    yield Static("Args", classes="mcp-input-label")
-                    yield Input(placeholder="仅 stdio：-y package-name", id="mcp-args", classes="mcp-input-field")
+                    yield Static(t("mcp.label.args"), classes="mcp-input-label")
+                    yield Input(placeholder=t("mcp.placeholder.args"), id="mcp-args", classes="mcp-input-field")
                 with Horizontal(classes="mcp-input-row"):
-                    yield Static("Headers / Env", classes="mcp-input-label")
-                    yield Input(placeholder="key=value, key2=value2", id="mcp-headers-env", classes="mcp-input-field")
-            yield Static("  ↑↓/Tab 移动  Enter/空格 选择 transport  Ctrl+Enter 加载  Esc 关闭", classes="mcp-hint")
+                    yield Static(t("mcp.label.headers_env"), classes="mcp-input-label")
+                    yield Input(placeholder=t("mcp.placeholder.headers_env"), id="mcp-headers-env", classes="mcp-input-field")
+            yield Static(t("mcp.hint"), classes="mcp-hint")
             with Horizontal(classes="mcp-button-row"):
-                yield Button("加载并应用", id="mcp-add-btn", variant="primary")
-                yield Button("关闭", id="mcp-cancel-btn")
-            yield Static("状态  等待输入", id="mcp-status", classes="mcp-status")
+                yield Button(t("mcp.btn.add"), id="mcp-add-btn", variant="primary")
+                yield Button(t("mcp.btn.close"), id="mcp-cancel-btn")
+            yield Static(t("mcp.status.waiting"), id="mcp-status", classes="mcp-status")
 
     def on_mount(self) -> None:
         self.run_worker(self._fetch_servers_worker, thread=True, exclusive=True)
@@ -217,10 +224,26 @@ class McpPanel(ModalScreen[None]):
 
     def _fetch_servers_worker(self) -> None:
         data = self._gateway.list_mcp_servers() if self._gateway is not None else None
-        self.app.call_from_thread(self._render_server_list, data)
+        error_hint = t("mcp.status.offline")
+        if data is None and self._gateway is not None and hasattr(self._gateway, "error_hint"):
+            error_hint = self._gateway.error_hint(error_hint)
+        try:
+            self.app.call_from_thread(self._schedule_render_servers, data, error_hint=error_hint)
+        except Exception:
+            pass
+
+    def _schedule_render_servers(
+        self,
+        data: dict[str, Any] | None,
+        *,
+        error_hint: str | None = None,
+    ) -> None:
+        if not self.is_mounted:
+            return
+        self.run_worker(self._render_server_list(data, error_hint=error_hint), exclusive=False)
 
     def _server_row(self, s: dict) -> Text:
-        """单行 server 信息（row_text 风格）。"""
+        """单行 server 信息（row_text 风格，按终端显示列宽对齐 CJK）。"""
         name = s.get("name", "?")
         transport = s.get("transport", "?")
         tool_count = s.get("tool_count", 0)
@@ -228,48 +251,56 @@ class McpPanel(ModalScreen[None]):
         mark = "●" if health == "healthy" else "○"
         label = f"  {mark} {name}"
         hint = f"{transport}  {tool_count} tools  {health}"
-        pad = max(2, 52 - len(label))
+        pad = max(2, 52 - cell_len(label))
         t = Text()
         t.append(label, style=theme.TEXT_PRIMARY)
         t.append(" " * pad)
         t.append(hint, style=theme.TEXT_DIM)
         return t
 
-    def _render_server_list(self, data: dict[str, Any] | None) -> None:
+    async def _render_server_list(
+        self,
+        data: dict[str, Any] | None,
+        *,
+        error_hint: str | None = None,
+    ) -> None:
         """渲染已从 Gateway 拉取到的 server 列表（不在事件循环做同步网络请求）。"""
         try:
-            server_list = self.query_one("#mcp-server-list", Vertical)
+            server_list = self.query_one("#mcp-server-list", VerticalScroll)
         except Exception:
             return
-        server_list.remove_children()
+        await server_list.remove_children()
         if self._gateway is None:
+            self._gateway_reachable = False
             self._mcp_enabled = False
             self._servers = []
-            server_list.mount(Static("  网关未连接，无法读取 MCP 状态", classes="mcp-server-row"))
+            await server_list.mount(Static(t("mcp.status.not_connected"), classes="mcp-server-row"))
             return
         if data is None:
+            self._gateway_reachable = False
             self._mcp_enabled = False
             self._servers = []
-            hint = (
-                self._gateway.error_hint("网关离线，无法加载 MCP 列表")
+            hint = error_hint or (
+                self._gateway.error_hint(t("mcp.status.offline"))
                 if hasattr(self._gateway, "error_hint")
-                else "网关离线，无法加载 MCP 列表"
+                else t("mcp.status.offline")
             )
-            server_list.mount(Static(f"  {hint}", classes="mcp-server-row"))
+            await server_list.mount(Static(f"  {hint}", classes="mcp-server-row"))
             return
+        self._gateway_reachable = True
         if not data.get("enabled", True):
             self._mcp_enabled = False
             self._servers = []
-            server_list.mount(Static("  MCP 未启用（设置 ENGRAM_MCP_ENABLED=true）", classes="mcp-server-row"))
+            await server_list.mount(Static(t("mcp.status.disabled"), classes="mcp-server-row"))
             return
         self._mcp_enabled = True
         servers = list(data.get("servers") or [])
         self._servers = servers
         if not servers:
-            server_list.mount(Static("  （无已加载 server）", classes="mcp-server-row"))
+            await server_list.mount(Static(t("mcp.status.empty"), classes="mcp-server-row"))
             return
         for s in servers:
-            server_list.mount(Static(self._server_row(s), classes="mcp-server-row"))
+            await server_list.mount(Static(self._server_row(s), classes="mcp-server-row"))
 
     def _set_status(self, msg: str) -> None:
         try:
@@ -307,20 +338,20 @@ class McpPanel(ModalScreen[None]):
         headers_env_raw = self.query_one("#mcp-headers-env", Input).value.strip()
 
         if not name:
-            return None, "Name 不能为空"
+            return None, t("mcp.err.name_empty")
         if not url_cmd:
-            return None, "URL/Cmd 不能为空"
+            return None, t("mcp.err.url_empty")
 
         existing_names = {s.get("name") for s in self._servers}
         if name in existing_names:
-            return None, f"server 名 '{name}' 已存在，请改名"
+            return None, t("mcp.err.duplicate", name=name)
 
         kv = self._parse_headers_env(headers_env_raw)
 
         if transport == "stdio":
             cmd_base = url_cmd.split()[0] if " " in url_cmd else url_cmd
             if not shutil.which(cmd_base):
-                self._set_status(f"⚠️ Command '{cmd_base}' 不在本地 PATH（仍允许提交给网关）")
+                self._set_status(t("mcp.warn.path", cmd=cmd_base))
             args = shlex.split(args_raw) if args_raw else []
             return {
                 "name": name,
@@ -330,7 +361,7 @@ class McpPanel(ModalScreen[None]):
                 "env": kv,
             }, None
         if not (url_cmd.startswith("http://") or url_cmd.startswith("https://")):
-            return None, f"{transport} transport 需以 http:// 或 https:// 开头"
+            return None, t("mcp.err.url_scheme", transport=transport)
         return {
             "name": name,
             "transport": transport,
@@ -349,28 +380,31 @@ class McpPanel(ModalScreen[None]):
         try:
             payload, error = self._validate_and_build_payload()
         except Exception as exc:
-            self._set_status(f"❌ 输入解析失败: {exc}")
+            self._set_status(t("mcp.err.parse", err=exc))
             return
         if error:
             self._set_status(f"❌ {error}")
             return
 
         assert payload is not None
-        if self._gateway is None or not self._mcp_enabled:
-            self._set_status("❌ MCP 未启用或网关离线")
+        if self._gateway is None or not self._gateway_reachable:
+            self._set_status(t("mcp.err.offline"))
+            return
+        if not self._mcp_enabled:
+            self._set_status(t("mcp.err.disabled"))
             return
 
-        self._set_status("connecting...")
+        self._set_status(t("mcp.status.connecting"))
         try:
             result = await asyncio.to_thread(self._gateway.add_mcp_server, payload)
         except Exception as exc:
-            self._set_status(f"❌ 加载失败: {exc}")
+            self._set_status(t("mcp.err.load_failed", err=exc))
             return
 
         added_server = result.get("server") or {}
         tool_count = int(added_server.get("tool_count", 0) or 0)
-        self._set_status(f"✅ 加载成功，{tool_count} 个工具可用，下轮生效")
-        self._render_server_list(
+        self._set_status(t("mcp.status.added", count=tool_count))
+        await self._render_server_list(
             {
                 "enabled": True,
                 "servers": list(result.get("servers") or []),

@@ -13,6 +13,7 @@ from engram.backend.agents.agent_tools.mcp_metadata import count_mcp_tools, tag_
 from engram.backend.agents.capabilities.registry import CapabilityRegistry
 from engram.backend.agents.mcp import McpConfig, McpManager, McpServerConfig, ToolEntry
 from engram.backend.app.cli.commands import handle_command
+from engram.backend.app.i18n import t
 from engram.backend.app.tui.app import EngramTUI
 from engram.backend.app.tui.conversation import ConversationLog
 from engram.backend.app.tui.mcp_panel import McpPanel
@@ -136,7 +137,7 @@ def test_tui_mcp_count_and_slash_mcp_reload_updates_runtime_and_ui() -> None:
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause(0.1)
             assert app.cli_state["mcp_count"] == 1
-            assert "1 MCP tools" in str(app.query_one("#tip").render())
+            assert t("welcome.tip.mcp_count", count=1) in str(app.query_one("#tip").render())
 
             app._enter_conversation_mode()
             app._handle_command("/mcp reload")
@@ -145,7 +146,7 @@ def test_tui_mcp_count_and_slash_mcp_reload_updates_runtime_and_ui() -> None:
             assert sync_gw.reloaded is True
             assert app.cli_state["pending_mcp_reload"] is None
             assert app.cli_state["mcp_count"] == 2
-            assert "2 MCP tools" in str(app.query_one("#tip").render())
+            assert t("welcome.tip.mcp_count", count=2) in str(app.query_one("#tip").render())
             conv = app.query_one(ConversationLog)
             rendered = "\n".join(line.text for line in conv.lines)
             assert "MCP tools reloaded (2 MCP tools)" in rendered

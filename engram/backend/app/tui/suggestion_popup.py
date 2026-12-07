@@ -19,16 +19,17 @@ from engram.backend.app.tui import theme
 
 
 class SuggestionPopup(Widget):
-    """候选列表（隐藏态零占位；无候选自动隐藏）。"""
+    """候选列表（隐藏态零占位；无候选自动隐藏；支持滚动窗口）。"""
 
-    MAX_ITEMS = 8
+    WINDOW_SIZE = 8
 
     DEFAULT_CSS = f"""
     SuggestionPopup {{
         height: auto;
-        max-height: 10;
+        max-height: 12;
         display: none;
         background: {theme.SURFACE};
+        border: solid {theme.BORDER};
         color: {theme.TEXT_PRIMARY};
         padding: 0 1;
     }}
@@ -45,6 +46,19 @@ class SuggestionPopup(Widget):
         self._items: list[tuple[str, str, bool]] = []
         # -1 = 无选中项（列表里全是不可插入的纯提示候选）
         self._index = -1
+        self._scroll_offset: int = 0
+
+    def _ensure_visible(self) -> None:
+        """Keep ``self._index`` within ``[scroll_offset, scroll_offset + WINDOW_SIZE - 1]``."""
+        if not self._items or self._index < 0:
+            self._scroll_offset = 0
+            return
+        if self._index < self._scroll_offset:
+            self._scroll_offset = self._index
+        elif self._index >= self._scroll_offset + self.WINDOW_SIZE:
+            self._scroll_offset = self._index - self.WINDOW_SIZE + 1
+        max_offset = max(0, len(self._items) - self.WINDOW_SIZE)
+        self._scroll_offset = max(0, min(self._scroll_offset, max_offset))
 
     # ---- 渲染 ----
 
@@ -52,15 +66,22 @@ class SuggestionPopup(Widget):
         if not self._items:
             return Text("")
         lines: list[Text] = []
-        for i, (text, meta, _insertable) in enumerate(self._items):
-            marker = "▸ " if i == self._index else "  "
-            line = Text(
-                marker + text,
-                style=theme.ACCENT_THOUGHT if i == self._index else theme.TEXT_PRIMARY,
-            )
+        window = self._items[self._scroll_offset : self._scroll_offset + self.WINDOW_SIZE]
+        for offset, (text, meta, _insertable) in enumerate(window):
+            actual_idx = self._scroll_offset + offset
+            is_selected = actual_idx == self._index
+            line = Text()
+            if is_selected:
+                line.append("▶ ", style=f"bold {theme.ACCENT_BRAND}")
+                line.append(text, style=f"bold {theme.ACCENT_BRAND}")
+            else:
+                line.append("  " + text, style=theme.TEXT_PRIMARY)
             if meta:
                 line.append(f"  {meta}", style=theme.TEXT_DIM)
             lines.append(line)
+        if len(self._items) > self.WINDOW_SIZE:
+            pos = (self._index + 1) if self._index >= 0 else (self._scroll_offset + 1)
+            lines.append(Text(f"  [{pos}/{len(self._items)}]", style=theme.TEXT_DIM))
         return Text("\n").join(lines)
 
     # ---- 状态 ----
@@ -68,6 +89,11 @@ class SuggestionPopup(Widget):
     @property
     def visible(self) -> bool:
         return bool(self._items)
+
+    @visible.setter
+    def visible(self, value: bool | str) -> None:
+        if not value:
+            self.hide()
 
     @property
     def selected(self) -> str | None:
@@ -86,7 +112,7 @@ class SuggestionPopup(Widget):
 
     def show(self, items: Any, index: int = 0) -> None:
         normalized: list[tuple[str, str, bool]] = []
-        for item in list(items)[: self.MAX_ITEMS]:
+        for item in list(items):
             if len(item) >= 3:
                 normalized.append((item[0], item[1], bool(item[2])))
             else:
@@ -103,12 +129,15 @@ class SuggestionPopup(Widget):
                 -1,
             )
         self._index = index
+        self._scroll_offset = 0
+        self._ensure_visible()
         self.add_class("visible")
         self.refresh(layout=True)
 
     def hide(self) -> None:
         self._items = []
         self._index = -1
+        self._scroll_offset = 0
         self.remove_class("visible")
         self.refresh(layout=True)
 
@@ -121,4 +150,5 @@ class SuggestionPopup(Widget):
         else:
             pos = 0
         self._index = insertable[max(0, min(len(insertable) - 1, pos))]
+        self._ensure_visible()
         self.refresh()

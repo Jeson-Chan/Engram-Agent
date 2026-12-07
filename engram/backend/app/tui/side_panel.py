@@ -1,16 +1,13 @@
-"""SidePanel — 宽屏时右侧会话信息面板（textual Static + rich）。
+"""SidePanel — 宽屏时右侧会话信息面板（Industrial Brutalism Spec Sheet）。
 
-展示：Context 用量 / 上下文窗口 / Compact 进度条 / MCP / 版本。
+展示：01 // GATEWAY、02 // CONTEXT、03 // SANDBOX、04 // MCP。
 终端足够宽（>= 阈值）时由 App 挂 ``wide`` class 显示，窄屏隐藏。
 
-像素风词法（tui-pixel-flavor，2026-11-20）：
-- 分组标题：``▓▓▓ `` 青色点阵前缀（agent 管理的记忆结构取青侧）
-- 分组之间：``░`` 重复横格线替代空行留白（格律留白）
-- 明细行前缀按语义分层：``▓`` 数据（window/free/sandbox） / ``▒`` 配置
-  （model/mode）/ ``●``→状态位（MCP 健康度）——同一方块家族粗细即层级
-- 进度条：``▓`` 满格填充 + ``░`` 空段；>=80% 填充色转 WARN 橙
-  （阈值判定沿用 pct_color 单一判定点，_bar 只接受颜色参数）
-- 词法全部走 Text 手工字符拼接（D12 红线：不碰 Textual border 渲染）
+Industrial Brutalism 视觉词法：
+- 分组标题：``01 // GATEWAY``（序号前缀粗体安全橙 ``#F97316`` + 大写白标题 ``#F2F2EE``）
+- 分组之间：硬直水平分隔线 ``─``（``theme.BORDER``）
+- 进度条：块尺度进度条 ``[████████░░░░░░░░]``（``█`` 填充 + ``░`` 空段；>=80% 转告警红 ``#EF4444``）
+- 左侧竖线：手工拼 ``│ `` 细线前缀（``theme.BORDER``）
 """
 
 from __future__ import annotations
@@ -21,6 +18,7 @@ from rich.console import Group
 from rich.text import Text
 from textual.widgets import Static
 
+from engram.backend.app.i18n import t
 from engram.backend.app.tui import theme
 
 
@@ -32,35 +30,28 @@ def _format_tokens(tokens: int) -> str:
     return str(tokens)
 
 
-def _bar(fraction: float, width: int = 22, fill_color: str | None = None) -> Text:
-    """块状进度条：▓ 满格填充 + ░ 空段。
-
-    fill_color 缺省紫（BAR_FILL）；>=80% 由调用方传 WARN 橙
-    （阈值判定单一在调用方 pct_color，bar 不重复判定）。
-    """
+def _bar(fraction: float, width: int = 16, fill_color: str | None = None) -> Text:
+    """Industrial block-scale progress bar: ``[████████░░░░░░░░]``."""
     fraction = max(0.0, min(1.0, fraction))
     filled = int(round(fraction * width))
-    t = Text()
-    t.append("▓" * filled, style=fill_color or theme.BAR_FILL)
-    t.append("░" * (width - filled), style=theme.BAR_EMPTY)
-    return t
+    color = fill_color or (theme.BAR_WARN if fraction >= 0.8 else theme.BAR_FILL)
+    bar = Text()
+    bar.append("[", style=theme.BORDER)
+    if filled:
+        bar.append("█" * filled, style=color)
+    if width - filled:
+        bar.append("░" * (width - filled), style=theme.BAR_EMPTY)
+    bar.append("]", style=theme.BORDER)
+    return bar
 
 
-def _gridline(width: int = 38) -> Text:
-    """分组间 ░ 横格线（格律留白，替代空行）。"""
-    return Text("░" * width, style=theme.BAR_EMPTY)
+def _divider(width: int = 38) -> Text:
+    """分组间硬直分隔线 ``─``。"""
+    return Text("─" * width, style=theme.BORDER)
 
 
 class SidePanel(Static):
-    """右侧会话信息面板。
-
-    左侧竖线不用 CSS ``border-left``——见 D12：真实终端（Windows Terminal/
-    PowerShell）下 border-left 在部分行会渲染出异常的白色线段（headless SVG
-    导出复现不了，怀疑是该终端对 box-drawing 字符的边框特殊路径处理有关），
-    改成手工在每行内容前拼一个受 theme.BORDER 控制的竖线字符，完全绕开
-    Textual border 渲染路径，同时 ``height: 1fr`` 撑满整列，未占满的空白行
-    背景仍是 SURFACE_ALT（不再有竖线，纯背景色分隔即可，不影响辨识度）。
-    """
+    """右侧会话信息面板（Industrial Brutalism）。"""
 
     DEFAULT_CSS = f"""
     SidePanel {{
@@ -80,88 +71,134 @@ class SidePanel(Static):
         model = cli_state.get("model", "?")
         mode = cli_state.get("mode", "default")
         sandbox_id = cli_state.get("sandbox_id", "")
+        sandbox_configured = bool(cli_state.get("sandbox_configured", False))
+        msg_count = int(cli_state.get("msg_count", 0) or 0)
+        gateway_state = str(cli_state.get("gateway_state") or "online")
         mcp_servers = cli_state.get("mcp_servers", [])
         pct = fraction * 100.0
-        pct_color = theme.ACCENT_WARN if pct >= 80 else theme.MARK_WINDOW
+        pct_color = theme.BAR_WARN if pct >= 80 else theme.TEXT_PRIMARY
 
-        def header(text: str) -> Text:
-            t = Text()
-            t.append("▓▓▓ ", style=theme.ACCENT_ASSISTANT)
-            t.append(text, style=f"bold {theme.ACCENT_BRAND}")
-            return t
+        def header(index: str, title: str) -> Text:
+            h = Text()
+            h.append(f"{index} // ", style=f"bold {theme.ACCENT_BRAND}")
+            h.append(title.upper(), style=f"bold {theme.TEXT_PRIMARY}")
+            return h
 
-        def mark_row(mark_color: str, label: str, value: str,
-                     mark: str = "▓") -> Text:
-            """明细行：前缀字符按语义分层——▓ 数据 / ▒ 配置 / 状态字符。"""
-            t = Text()
-            t.append(f"{mark} ", style=mark_color)
-            t.append(f"{label}: ", style=theme.TEXT_SECONDARY)
-            t.append(value, style=theme.TEXT_PRIMARY)
-            return t
+        def mark_row(
+            mark_color: str,
+            label: str,
+            value: str,
+            mark: str = "●",
+        ) -> Text:
+            row = Text()
+            row.append(f"{mark} ", style=mark_color)
+            row.append(f"{label}: ", style=theme.TEXT_SECONDARY)
+            row.append(value, style=theme.TEXT_PRIMARY)
+            return row
 
         lines: list[Any] = []
 
-        # Context——顶部大字号高亮当前用量
-        lines.append(header("Context"))
+        # 01 // GATEWAY
+        lines.append(header("01", t("side.gateway")))
+        if gateway_state == "online":
+            lines.append(mark_row(theme.ACCENT_SUCCESS, t("side.state"), t("side.online"), mark="●"))
+        elif gateway_state == "connecting":
+            lines.append(mark_row(theme.TEXT_DIM, t("side.state"), t("side.connecting"), mark="○"))
+        elif gateway_state == "reconnecting":
+            lines.append(
+                mark_row(theme.ACCENT_WARN, t("side.state"), t("side.reconnecting"), mark="○")
+            )
+        elif gateway_state == "auth_error":
+            lines.append(mark_row(theme.ACCENT_ERROR, t("side.state"), t("side.auth_error"), mark="✕"))
+        else:
+            lines.append(mark_row(theme.ACCENT_ERROR, t("side.state"), t("side.offline"), mark="✕"))
+        lines.append(_divider())
+
+        # 02 // CONTEXT
+        lines.append(header("02", t("side.context")))
         ctx_line = Text()
-        ctx_line.append(f"{_format_tokens(tokens)} ", style=f"bold {theme.MARK_WINDOW}")
+        ctx_line.append(f"{_format_tokens(tokens)} ", style=f"bold {theme.TEXT_PRIMARY}")
         ctx_line.append(f"({pct:.1f}%)", style=pct_color)
         lines.append(ctx_line)
-        lines.append(_gridline())
-
-        # Context Detail——每行前缀不同语义色方块，呼应参考设计但收敛色阶
-        lines.append(header("Context Detail"))
-        lines.append(mark_row(theme.MARK_WINDOW, "Context window", f"{_format_tokens(window)} ({pct:.1f}%)", mark="▓"))
-        lines.append(mark_row(theme.MARK_MODEL, "Model", model, mark="▒"))
-        lines.append(mark_row(theme.MARK_MODE, "Mode", mode, mark="▒"))
-        lines.append(mark_row(theme.MARK_MCP, "MCP tools", str(mcp_count), mark="▒"))
+        lines.append(
+            mark_row(
+                theme.MARK_WINDOW,
+                t("side.context_window"),
+                f"{_format_tokens(window)} ({pct:.1f}%)",
+                mark="●",
+            )
+        )
+        lines.append(mark_row(theme.MARK_MODEL, t("side.model"), str(model), mark="○"))
+        lines.append(mark_row(theme.MARK_MODE, t("side.mode"), str(mode), mark="○"))
+        lines.append(mark_row(theme.MARK_MODE, t("side.messages"), str(msg_count), mark="○"))
+        lines.append(mark_row(theme.MARK_MCP, t("side.mcp_tools"), str(mcp_count), mark="○"))
         free = max(0.0, 1.0 - fraction) * 100.0
-        lines.append(mark_row(theme.MARK_FREE, "Free space", f"{free:.1f}%", mark="▓"))
-        lines.append(_gridline())
-
-        # Compact 进度条
-        lines.append(header("Compact"))
-        bar = _bar(fraction, fill_color=pct_color)
+        lines.append(mark_row(theme.MARK_FREE, t("side.free_space"), f"{free:.1f}%", mark="●"))
+        bar = _bar(fraction, fill_color=theme.BAR_WARN if pct >= 80 else theme.BAR_FILL)
         bar.append(f"  {pct:.1f}%", style=pct_color)
         lines.append(bar)
         usable = window - tokens if window else 0
-        lines.append(Text(
-            f"{_format_tokens(tokens)} usage · {_format_tokens(max(0, usable))} usable",
-            style=theme.TEXT_DIM,
-        ))
-        lines.append(_gridline())
+        lines.append(
+            Text(
+                t(
+                    "side.usage_summary",
+                    used=_format_tokens(tokens),
+                    usable=_format_tokens(max(0, usable)),
+                ),
+                style=theme.TEXT_DIM,
+            )
+        )
+        lines.append(_divider())
 
-        # Sandbox——沙箱状态
-        lines.append(header("Sandbox"))
+        # 03 // SANDBOX
+        lines.append(header("03", t("side.sandbox")))
         if sandbox_id:
-            lines.append(mark_row(theme.MARK_WINDOW, "Sandbox ID", sandbox_id, mark="▓"))
-            lines.append(mark_row(theme.MARK_FREE, "Status", "active", mark="░"))
+            lines.append(mark_row(theme.ACCENT_BRAND, t("side.sandbox_id"), sandbox_id, mark="●"))
+            lines.append(
+                mark_row(theme.ACCENT_SUCCESS, t("side.status"), t("side.status_active"), mark="●")
+            )
+        elif sandbox_configured:
+            lines.append(mark_row(theme.TEXT_DIM, t("side.sandbox_id"), "—", mark="○"))
+            lines.append(
+                mark_row(theme.TEXT_SECONDARY, t("side.status"), t("side.status_configured"), mark="○")
+            )
         else:
-            lines.append(mark_row(theme.TEXT_DIM, "Sandbox ID", "—", mark="░"))
-            lines.append(mark_row(theme.TEXT_DIM, "Status", "idle", mark="░"))
-        lines.append(_gridline())
+            lines.append(mark_row(theme.TEXT_DIM, t("side.sandbox_id"), "—", mark="○"))
+            lines.append(
+                mark_row(theme.TEXT_DIM, t("side.status"), t("side.status_idle"), mark="○")
+            )
+        lines.append(_divider())
 
-        # MCP——已加载 server 列表
-        lines.append(header("MCP"))
+        # 04 // MCP
+        lines.append(header("04", t("side.mcp")))
         if mcp_servers:
             total_tools = sum(s.get("tool_count", 0) for s in mcp_servers)
             for s in mcp_servers:
-                mark = theme.MARK_FREE if s.get("health_state") == "healthy" else theme.ACCENT_WARN
-                status_dot = "▓" if s.get("health_state") == "healthy" else "░"
+                healthy = s.get("health_state") == "healthy"
+                mark_style = theme.ACCENT_SUCCESS if healthy else theme.ACCENT_ERROR
+                status_dot = "●" if healthy else "✕"
                 row = Text()
-                row.append("■ ", style=mark)
+                row.append(f"{status_dot} ", style=mark_style)
                 row.append(f"{s['name']}", style=theme.TEXT_PRIMARY)
-                row.append(f"  {s['transport']}  {status_dot}", style=theme.TEXT_DIM)
+                row.append(f"  {s['transport']}", style=theme.TEXT_DIM)
                 lines.append(row)
-            lines.append(mark_row(theme.MARK_MCP, "tools", f"{total_tools} loaded", mark="▒"))
+            lines.append(
+                mark_row(
+                    theme.MARK_MCP,
+                    t("side.tools"),
+                    t("side.tools_loaded", count=total_tools),
+                    mark="○",
+                )
+            )
         else:
-            lines.append(mark_row(theme.TEXT_DIM, "servers", "none", mark="░"))
-        lines.append(_gridline())
+            lines.append(
+                mark_row(theme.TEXT_DIM, t("side.servers"), t("side.servers_none"), mark="○")
+            )
+        lines.append(_divider())
 
-        # 底部版本
-        lines.append(Text("Engram v1.0.0", style=theme.TEXT_DIM))
+        # Version footer
+        lines.append(Text("ENGRAM // SYS.V1.0", style=theme.TEXT_DIM))
 
-        # 手工竖线前缀（非空行才加，空行只留背景，避免竖线断续更显眼）
         prefixed: list[Any] = []
         for line in lines:
             if isinstance(line, Text) and not line.plain:

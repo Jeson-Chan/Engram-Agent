@@ -21,31 +21,35 @@ from textual.widgets import RichLog
 
 from engram.backend.app.cli.stream_handler import (
     _result_summary,
-    _tool_color,
     _truncate_args,
 )
+from engram.backend.app.i18n import t
 from engram.backend.app.schemas.stream_events import StreamEvent
 from engram.backend.app.tui import theme
 
-# 仅左侧竖条的 box——左强调条 + 填充底，用户消息与助手回答共用同一视觉语言，
-# 仅强调色不同（用户=蓝紫，助手=青绿），呼应参考设计的对话栏形式。
-# 8 行分别对应 top/head/head_row/mid/row/foot_row/foot/bottom：Panel 用 top 画
-# 首行、mid 画内容行、bottom 画末行——若仅 mid 行留竖条字符，首/末行会被渲染成
-# 空白（背景仍填充），导致竖条比卡片矮一头一尾；这里每一行左列都设为同一字符，
-# 保证竖条从卡片第一行到最后一行完整贯通。用 "│"（轻量竖线，U+2502）而非块
-# 字符（如 "▏"/"▌"）——块字符的"墨色"贴在字符格左侧边缘，视觉上会比同列的
-# InputBox（Textual border-left: solid，渲染同款 "│"）看起来往左偏了小半个
-# 字符；换成同一根线字符后两处竖条视觉粗细一致、左边缘完全对齐。
+# 仅左侧重竖条的 box——Industrial Brutalism 混凝土底 + 安全橙重型左框线（┃）。
 _LEFT_BAR = Box(
-    "│   \n"
-    "│   \n"
-    "│   \n"
-    "│   \n"
-    "│   \n"
-    "│   \n"
-    "│   \n"
-    "│   \n"
+    "┃   \n"
+    "┃   \n"
+    "┃   \n"
+    "┃   \n"
+    "┃   \n"
+    "┃   \n"
+    "┃   \n"
+    "┃   \n"
 )
+
+
+def _tool_style(tool_name: str) -> str:
+    """Industrial Brutalism tool color mapping (zero blue/cyan/purple)."""
+    name = (tool_name or "").lower()
+    if name.startswith(("web_search", "tavily", "search")):
+        return theme.TEXT_PRIMARY
+    if name.startswith(("fetch", "browse", "scrape")):
+        return theme.TEXT_SECONDARY
+    if name.startswith(("write", "save", "store", "persist")):
+        return theme.ACCENT_WARN
+    return theme.TEXT_DIM
 
 
 class ConversationLog(RichLog):
@@ -133,7 +137,7 @@ class ConversationLog(RichLog):
                 self.write(Markdown(content))
                 self.write("")
 
-    def render_event(self, event: StreamEvent) -> None:
+    def render_event(self, event: StreamEvent | dict[str, Any]) -> None:
         """StreamEvent → rich renderable，写入 RichLog。"""
         etype = event["type"]
 
@@ -164,20 +168,29 @@ class ConversationLog(RichLog):
             self._render_skill_active(event)
         elif etype == "steer_injected":
             # real-steer：插话已注入下一模型步
-            self.write(Text(f"  ↳ Steer injected: {str(event.get('content', ''))[:80]}", style="dim"))
+            self.write(Text(
+                f"  ↳ {t('conv.steer_injected', content=str(event.get('content', ''))[:80])}",
+                style=theme.TEXT_DIM,
+            ))
         elif etype == "done":
             self._render_done()
         elif etype == "error":
             self._render_error(event)
         elif etype == "compaction_start":
-            self.write(Text(f"[compaction] {event.get('tool_name', '')} triggered", style="dim"))
+            self.write(Text(
+                t("conv.compaction_triggered", tool=event.get("tool_name", "")),
+                style=theme.TEXT_DIM,
+            ))
         elif etype == "compaction_progress":
-            self.write(Text(f"  {event['content']}", style="dim"))
+            self.write(Text(f"  {event['content']}", style=theme.TEXT_DIM))
         elif etype == "compaction_end":
             saved = event.get("tool_result") or ""
-            self.write(Text(f"[compaction] done {event['content']} (saved={saved})", style="dim"))
+            self.write(Text(
+                t("conv.compaction_done", content=event["content"], saved=saved),
+                style=theme.TEXT_DIM,
+            ))
 
-    def _render_thinking(self, event: StreamEvent) -> None:
+    def _render_thinking(self, event: StreamEvent | dict[str, Any]) -> None:
         """thinking——仅累积 buffer，不实时输出。与 CLI StreamRenderer 一致：
         段落结束（_flush_thinking）才打一行 ``+ Thought: Xms`` 摘要，原文供 /expand。
         """
@@ -197,21 +210,21 @@ class ConversationLog(RichLog):
             return
         elapsed_ms = int((time.monotonic() - t0) * 1000)
         text = self.state["_thinking_buffer"]
-        self.write(Text(f"+ Thought: {elapsed_ms}ms", style=theme.ACCENT_THOUGHT))
+        self.write(Text(f"+ {t('conv.thought')}: {elapsed_ms}ms", style=theme.ACCENT_THOUGHT))
         self.state["thinking_log"].append({"ms": elapsed_ms, "text": text})
         self.state["_thinking_t0"] = None
         self.state["_thinking_buffer"] = ""
 
-    def _render_answer(self, event: StreamEvent) -> None:
+    def _render_answer(self, event: StreamEvent | dict[str, Any]) -> None:
         content = event["content"]
         if content:
             self.state["full_answer"] += content
 
-    def _render_tool_start(self, event: StreamEvent) -> None:
+    def _render_tool_start(self, event: StreamEvent | dict[str, Any]) -> None:
         """工具调用请求行——与 CLI 一致：``tool_name(args)...`` 单行展示参数摘要。"""
         tool_name = event["tool_name"] or "unknown"
         args_str = _truncate_args(event["tool_args"])
-        color = _tool_color(tool_name)
+        color = _tool_style(tool_name)
         line = Text()
         line.append(f"{tool_name}", style=color)
         if args_str:
@@ -220,16 +233,16 @@ class ConversationLog(RichLog):
             line.append("...", style=theme.TEXT_DIM)
         self.write(line)
 
-    def _render_skill_active(self, event: StreamEvent) -> None:
+    def _render_skill_active(self, event: StreamEvent | dict[str, Any]) -> None:
         skills = event.get("skills") or []
         if not skills:
             return
-        label = Text("Skills", style=theme.TEXT_DIM)
+        label = Text(t("conv.skills"), style=theme.ACCENT_BRAND)
         for skill in skills:
-            label.append("\n  " + str(skill), style=theme.TEXT_DIM)
+            label.append("\n  " + str(skill), style=theme.TEXT_SECONDARY)
         self.write(label)
 
-    def _render_tool_end(self, event: StreamEvent) -> None:
+    def _render_tool_end(self, event: StreamEvent | dict[str, Any]) -> None:
         """工具结果行——与 CLI 一致：``✓ tool_name → result_summary``。
 
         结果全文仍存入 state["tool_results"] 供 /expand 查看；此处仅展示 80 字摘要，
@@ -237,9 +250,9 @@ class ConversationLog(RichLog):
         """
         tool_name = event["tool_name"] or "unknown"
         summary = _result_summary(event["tool_result"])
-        color = _tool_color(tool_name)
+        color = _tool_style(tool_name)
         line = Text()
-        line.append("  ✓ ", style=color)
+        line.append("  ✓ ", style=theme.ACCENT_SUCCESS)
         line.append(tool_name, style=color)
         line.append(f" → {summary}", style=theme.TEXT_DIM)
         self.write(line)
@@ -254,15 +267,15 @@ class ConversationLog(RichLog):
         if full:
             self.write("")
             self.write(Markdown(full, style=theme.TEXT_PRIMARY))
-        # 耗时尾行——■ Build · model · Ns
+        # 耗时尾行——◈ Build · model · Ns
         round_t0 = self.state.get("round_t0")
         model = self.state.get("model")
         if round_t0 is not None and model:
             import time
             elapsed = time.monotonic() - round_t0
             tail = Text()
-            tail.append("  ■ ", style=theme.ACCENT_ASSISTANT)
-            tail.append("Build", style=theme.TEXT_SECONDARY)
+            tail.append("  ◈ ", style=theme.ACCENT_BRAND)
+            tail.append(t("conv.build"), style=theme.TEXT_PRIMARY)
             tail.append(f" · {model} · {elapsed:.1f}s", style=theme.TEXT_DIM)
             self.write(tail)
         self.write("")
@@ -270,27 +283,25 @@ class ConversationLog(RichLog):
         self.state["_round_active"] = False
         self.state["round_t0"] = None
 
-    def _render_error(self, event: StreamEvent) -> None:
-        self.write(Text(f"✗ {event['content']}", style=theme.ACCENT_WARN))
+    def _render_error(self, event: StreamEvent | dict[str, Any]) -> None:
+        self.write(Text(f"✗ {event['content']}", style=theme.ACCENT_ERROR))
 
     def expand_last_round(self) -> None:
         """展开上一轮 Thought + 工具结果全文。"""
         thinking_log = self.state.get("thinking_log", [])
         results = self.state.get("tool_results", [])
         if not results and not thinking_log:
-            self.write(Text("No previous round data to expand", style=theme.TEXT_DIM))
+            self.write(Text(t("conv.no_expand_data"), style=theme.TEXT_DIM))
             return
         for entry in thinking_log:
             self.write(Panel(
                 Text(entry["text"], style=theme.TEXT_SECONDARY),
-                title=f"Thought ({entry['ms']}ms)",
-                title_style=theme.ACCENT_THOUGHT,
+                title=Text(f"{t('conv.thought')} ({entry['ms']}ms)", style=theme.ACCENT_THOUGHT),
                 border_style=theme.BORDER,
             ))
         for r in results:
             self.write(Panel(
                 Text(r["result"], style=theme.TEXT_SECONDARY),
-                title=r["tool"],
-                title_style=theme.TOOL_BLUE,
+                title=Text(str(r["tool"]), style=theme.TOOL_BLUE),
                 border_style=theme.BORDER,
             ))

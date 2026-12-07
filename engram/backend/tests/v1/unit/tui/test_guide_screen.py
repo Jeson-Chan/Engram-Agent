@@ -461,14 +461,17 @@ def test_memory_tier_step_visible_venv_and_writes(tmp_path: Path, monkeypatch):
             await pilot.press("enter")
             await pilot.pause()
             assert screen.choices["memory_tier"] is True
-            # 填两个字段：第一个字段（Redis）
-            value_input = screen.query_one("#guide-input")
-            value_input.value = "redis://localhost:6379/9"
+            # 填两个字段：Redis (#guide-input) 与 Postgres (#guide-input-1) 同时可见
+            redis_input = screen.query_one("#guide-input")
+            pg_input = screen.query_one("#guide-input-1")
+            assert redis_input.display is True and pg_input.display is True
+            redis_input.value = "redis://localhost:6379/9"
             await pilot.pause()
-            # Enter 提交第一字段 → 切第二字段
+            # Enter 提交第一字段 → 焦点切到第二字段
             await pilot.press("enter")
             await pilot.pause()
-            value_input.value = "postgresql://engram:engram@localhost:5433/engram"
+            assert pg_input.has_focus
+            pg_input.value = "postgresql://engram:engram@localhost:5433/engram"
             await pilot.pause()
             # Enter 提交第二字段（末字段 → 焦点还屏）
             await pilot.press("enter")

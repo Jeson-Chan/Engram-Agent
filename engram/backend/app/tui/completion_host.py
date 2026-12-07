@@ -57,6 +57,7 @@ class CompletionHost:
             get_registry(),
             skill_names=self._skill_names(),
             providers=self._provider_names(),
+            limit=50,
         )
         return [(c.text, c.meta, c.insertable) for c in candidates]
 
@@ -85,7 +86,9 @@ class CompletionHost:
         ``/ro`` vs ``/rounds`` 仍算真补全。比较用候选原文，不含补全协议
         追加的尾随空格。
         """
-        return bool(candidate) and word is not None and word.lower() == candidate.lower()
+        if not candidate or word is None:
+            return False
+        return word.lower() == candidate.lower()
 
     def _is_zero_gain(self, text_area: Any, popup: Any) -> bool:
         """补全零增益：可插入的选中项与当前词相等（补全只剩加尾随空格）。
