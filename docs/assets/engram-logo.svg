@@ -1,0 +1,218 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 320" width="960" height="320" role="img" aria-label="ENGRAM — Long-Term Memory Research Agent">
+  <title>ENGRAM — Long-Term Memory Research Agent</title>
+  <style>
+    .mono { font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", "SFMono-Regular", ui-monospace, monospace; }
+    .cursor { animation: blink 1.2s steps(1, end) infinite; }
+    .scan { animation: scan 5.5s linear infinite; }
+    @keyframes blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0.15; } }
+    @keyframes scan { 0% { transform: translateX(0px); opacity: 0.9; } 90% { transform: translateX(800px); opacity: 0.9; } 100% { transform: translateX(800px); opacity: 0.2; } }
+    @media (prefers-reduced-motion: reduce) {
+      .cursor, .scan { animation: none; }
+    }
+  </style>
+
+  <!-- Outer asphalt backdrop & steel frame -->
+  <rect x="0" y="0" width="960" height="320" fill="#0E0F10"/>
+  <rect x="12" y="12" width="936" height="296" fill="#0E0F10" stroke="#3A3F47" stroke-width="2"/>
+
+  <!-- Subtle concrete engineering grid -->
+  <g stroke="#17191C" stroke-width="1">
+    <line x1="36" y1="48" x2="36" y2="272"/>
+    <line x1="60" y1="48" x2="60" y2="272"/>
+    <line x1="84" y1="48" x2="84" y2="272"/>
+    <line x1="108" y1="48" x2="108" y2="272"/>
+    <line x1="132" y1="48" x2="132" y2="272"/>
+    <line x1="156" y1="48" x2="156" y2="272"/>
+    <line x1="180" y1="48" x2="180" y2="272"/>
+    <line x1="204" y1="48" x2="204" y2="272"/>
+    <line x1="228" y1="48" x2="228" y2="272"/>
+    <line x1="252" y1="48" x2="252" y2="272"/>
+    <line x1="276" y1="48" x2="276" y2="272"/>
+    <line x1="300" y1="48" x2="300" y2="272"/>
+    <line x1="324" y1="48" x2="324" y2="272"/>
+    <line x1="348" y1="48" x2="348" y2="272"/>
+    <line x1="372" y1="48" x2="372" y2="272"/>
+    <line x1="396" y1="48" x2="396" y2="272"/>
+    <line x1="420" y1="48" x2="420" y2="272"/>
+    <line x1="444" y1="48" x2="444" y2="272"/>
+    <line x1="468" y1="48" x2="468" y2="272"/>
+    <line x1="492" y1="48" x2="492" y2="272"/>
+    <line x1="516" y1="48" x2="516" y2="272"/>
+    <line x1="540" y1="48" x2="540" y2="272"/>
+    <line x1="564" y1="48" x2="564" y2="272"/>
+    <line x1="588" y1="48" x2="588" y2="272"/>
+    <line x1="612" y1="48" x2="612" y2="272"/>
+    <line x1="636" y1="48" x2="636" y2="272"/>
+    <line x1="660" y1="48" x2="660" y2="272"/>
+    <line x1="684" y1="48" x2="684" y2="272"/>
+    <line x1="708" y1="48" x2="708" y2="272"/>
+    <line x1="732" y1="48" x2="732" y2="272"/>
+    <line x1="756" y1="48" x2="756" y2="272"/>
+    <line x1="780" y1="48" x2="780" y2="272"/>
+    <line x1="804" y1="48" x2="804" y2="272"/>
+    <line x1="828" y1="48" x2="828" y2="272"/>
+    <line x1="852" y1="48" x2="852" y2="272"/>
+    <line x1="876" y1="48" x2="876" y2="272"/>
+    <line x1="900" y1="48" x2="900" y2="272"/>
+    <line x1="924" y1="48" x2="924" y2="272"/>
+    <line x1="12" y1="72" x2="948" y2="72"/>
+    <line x1="12" y1="96" x2="948" y2="96"/>
+    <line x1="12" y1="120" x2="948" y2="120"/>
+    <line x1="12" y1="144" x2="948" y2="144"/>
+    <line x1="12" y1="168" x2="948" y2="168"/>
+    <line x1="12" y1="192" x2="948" y2="192"/>
+    <line x1="12" y1="216" x2="948" y2="216"/>
+    <line x1="12" y1="240" x2="948" y2="240"/>
+    <line x1="12" y1="264" x2="948" y2="264"/>
+  </g>
+
+  <!-- Top telemetry header -->
+  <rect x="13" y="13" width="934" height="35" fill="#17191C"/>
+  <line x1="12" y1="48" x2="948" y2="48" stroke="#3A3F47" stroke-width="1"/>
+  <rect x="28" y="25" width="10" height="10" fill="#EA580C"/>
+  <text x="48" y="35" class="mono" font-size="13" font-weight="700" letter-spacing="1.5" fill="#F2F2EE">UNIT // ENGRAM-AGENT</text>
+  <rect x="782" y="25" width="10" height="10" fill="#22C55E"/>
+  <text x="800" y="35" class="mono" font-size="13" font-weight="700" letter-spacing="1.2" fill="#22C55E">ONLINE</text>
+  <text x="874" y="35" class="mono" font-size="13" font-weight="700" letter-spacing="1.2" fill="#9CA3AF">REV 1.0</text>
+
+  <!-- Heavy left safety-orange stripe & subtle scan beam -->
+  <rect x="12" y="48" width="6" height="224" fill="#EA580C"/>
+  <rect x="18" y="47" width="128" height="2" fill="#F97316" class="scan"/>
+
+  <!-- Four safety-orange registration brackets -->
+  <g stroke="#EA580C" stroke-width="2" fill="none">
+    <polyline points="34,74 34,62 46,62"/>
+    <polyline points="922,62 934,62 934,74"/>
+    <polyline points="34,246 34,258 46,258"/>
+    <polyline points="922,258 934,258 934,246"/>
+  </g>
+
+  <!-- ENGRAM stencil offset shadow (░) -->
+  <g fill="#3A3F47" shape-rendering="crispEdges">
+      <rect x="198" y="96" width="11" height="22"/>
+      <rect x="264" y="96" width="11" height="22"/>
+      <rect x="341" y="96" width="11" height="22"/>
+      <rect x="462" y="96" width="11" height="22"/>
+      <rect x="572" y="96" width="11" height="22"/>
+      <rect x="693" y="96" width="11" height="22"/>
+      <rect x="770" y="96" width="11" height="22"/>
+      <rect x="847" y="96" width="11" height="22"/>
+      <rect x="132" y="118" width="77" height="22"/>
+      <rect x="275" y="118" width="11" height="22"/>
+      <rect x="341" y="118" width="11" height="22"/>
+      <rect x="396" y="118" width="77" height="22"/>
+      <rect x="517" y="118" width="11" height="22"/>
+      <rect x="583" y="118" width="11" height="22"/>
+      <rect x="638" y="118" width="11" height="22"/>
+      <rect x="704" y="118" width="11" height="22"/>
+      <rect x="781" y="118" width="11" height="22"/>
+      <rect x="847" y="118" width="11" height="22"/>
+      <rect x="176" y="140" width="33" height="22"/>
+      <rect x="253" y="140" width="11" height="22"/>
+      <rect x="286" y="140" width="11" height="22"/>
+      <rect x="341" y="140" width="11" height="22"/>
+      <rect x="396" y="140" width="11" height="22"/>
+      <rect x="473" y="140" width="11" height="22"/>
+      <rect x="572" y="140" width="11" height="22"/>
+      <rect x="704" y="140" width="11" height="22"/>
+      <rect x="759" y="140" width="11" height="22"/>
+      <rect x="814" y="140" width="11" height="22"/>
+      <rect x="847" y="140" width="11" height="22"/>
+      <rect x="132" y="162" width="77" height="22"/>
+      <rect x="253" y="162" width="11" height="22"/>
+      <rect x="297" y="162" width="11" height="22"/>
+      <rect x="341" y="162" width="11" height="22"/>
+      <rect x="396" y="162" width="11" height="22"/>
+      <rect x="473" y="162" width="11" height="22"/>
+      <rect x="517" y="162" width="11" height="22"/>
+      <rect x="572" y="162" width="11" height="22"/>
+      <rect x="638" y="162" width="11" height="22"/>
+      <rect x="704" y="162" width="11" height="22"/>
+      <rect x="759" y="162" width="11" height="22"/>
+      <rect x="781" y="162" width="33" height="22"/>
+      <rect x="847" y="162" width="11" height="22"/>
+      <rect x="198" y="184" width="11" height="22"/>
+      <rect x="253" y="184" width="11" height="22"/>
+      <rect x="341" y="184" width="11" height="22"/>
+      <rect x="462" y="184" width="11" height="22"/>
+      <rect x="517" y="184" width="11" height="22"/>
+      <rect x="583" y="184" width="11" height="22"/>
+      <rect x="638" y="184" width="11" height="22"/>
+      <rect x="704" y="184" width="11" height="22"/>
+      <rect x="759" y="184" width="11" height="22"/>
+      <rect x="847" y="184" width="11" height="22"/>
+      <rect x="121" y="206" width="88" height="22"/>
+      <rect x="242" y="206" width="33" height="22"/>
+      <rect x="297" y="206" width="55" height="22"/>
+      <rect x="385" y="206" width="88" height="22"/>
+      <rect x="506" y="206" width="22" height="22"/>
+      <rect x="572" y="206" width="22" height="22"/>
+      <rect x="627" y="206" width="22" height="22"/>
+      <rect x="693" y="206" width="22" height="22"/>
+      <rect x="748" y="206" width="22" height="22"/>
+      <rect x="836" y="206" width="22" height="22"/>
+  </g>
+
+  <!-- ENGRAM stencil solid blocks (█) -->
+  <g fill="#F2F2EE" shape-rendering="crispEdges">
+      <rect x="110" y="96" width="88" height="22"/>
+      <rect x="231" y="96" width="33" height="22"/>
+      <rect x="319" y="96" width="22" height="22"/>
+      <rect x="374" y="96" width="88" height="22"/>
+      <rect x="495" y="96" width="77" height="22"/>
+      <rect x="627" y="96" width="66" height="22"/>
+      <rect x="737" y="96" width="33" height="22"/>
+      <rect x="814" y="96" width="33" height="22"/>
+      <rect x="110" y="118" width="22" height="22"/>
+      <rect x="231" y="118" width="44" height="22"/>
+      <rect x="319" y="118" width="22" height="22"/>
+      <rect x="374" y="118" width="22" height="22"/>
+      <rect x="495" y="118" width="22" height="22"/>
+      <rect x="561" y="118" width="22" height="22"/>
+      <rect x="616" y="118" width="22" height="22"/>
+      <rect x="682" y="118" width="22" height="22"/>
+      <rect x="737" y="118" width="44" height="22"/>
+      <rect x="803" y="118" width="44" height="22"/>
+      <rect x="110" y="140" width="66" height="22"/>
+      <rect x="231" y="140" width="22" height="22"/>
+      <rect x="264" y="140" width="22" height="22"/>
+      <rect x="319" y="140" width="22" height="22"/>
+      <rect x="374" y="140" width="22" height="22"/>
+      <rect x="429" y="140" width="44" height="22"/>
+      <rect x="495" y="140" width="77" height="22"/>
+      <rect x="616" y="140" width="88" height="22"/>
+      <rect x="737" y="140" width="22" height="22"/>
+      <rect x="770" y="140" width="44" height="22"/>
+      <rect x="825" y="140" width="22" height="22"/>
+      <rect x="110" y="162" width="22" height="22"/>
+      <rect x="231" y="162" width="22" height="22"/>
+      <rect x="275" y="162" width="22" height="22"/>
+      <rect x="319" y="162" width="22" height="22"/>
+      <rect x="374" y="162" width="22" height="22"/>
+      <rect x="451" y="162" width="22" height="22"/>
+      <rect x="495" y="162" width="22" height="22"/>
+      <rect x="550" y="162" width="22" height="22"/>
+      <rect x="616" y="162" width="22" height="22"/>
+      <rect x="682" y="162" width="22" height="22"/>
+      <rect x="737" y="162" width="22" height="22"/>
+      <rect x="825" y="162" width="22" height="22"/>
+      <rect x="110" y="184" width="88" height="22"/>
+      <rect x="231" y="184" width="22" height="22"/>
+      <rect x="286" y="184" width="55" height="22"/>
+      <rect x="374" y="184" width="88" height="22"/>
+      <rect x="495" y="184" width="22" height="22"/>
+      <rect x="561" y="184" width="22" height="22"/>
+      <rect x="616" y="184" width="22" height="22"/>
+      <rect x="682" y="184" width="22" height="22"/>
+      <rect x="737" y="184" width="22" height="22"/>
+      <rect x="825" y="184" width="22" height="22"/>
+  </g>
+
+  <!-- Bottom industrial nameplate bar -->
+  <rect x="13" y="272" width="934" height="35" fill="#17191C"/>
+  <line x1="12" y1="272" x2="948" y2="272" stroke="#3A3F47" stroke-width="1"/>
+  <text x="30" y="295" class="mono" font-size="13" font-weight="700" letter-spacing="1.2" fill="#F97316">[ ENGRAM // SYS.V1.0 ]</text>
+  <text x="238" y="295" class="mono" font-size="12" letter-spacing="1.1" fill="#9CA3AF">·  LONG-TERM MEMORY RESEARCH AGENT</text>
+  <text x="866" y="295" class="mono" font-size="12" font-weight="700" letter-spacing="1.2" fill="#6B7280">READY</text>
+  <rect x="920" y="283" width="11" height="15" fill="#F97316" class="cursor"/>
+</svg>
