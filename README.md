@@ -22,9 +22,10 @@ A terminal research assistant that remembers your work. Ask questions, run multi
 
 ## What It Does
 
-- **Live terminal output**: Reasoning steps, web searches, and answers stream into your terminal as they happen.
-- **Deep research reports**: Breaks down complex questions, gathers sources, and saves structured Markdown reports.
-- **Persistent memory**: Stores memory in local Markdown files out of the box with zero external databases. Add Redis and Postgres when you want multi-tier persistence.
+- **Industrial Brutalism full-screen TUI**: Always-welcome startup with `[ ^K ] RESUME SESSION (N)` trigger, bilingual `zh`/`en` hot-switch via `/lang`, live `Round X/Y` execution progress, and per-command inline completion & usage hints.
+- **Deep research reports**: Breaks down complex questions, gathers sources, and saves structured Markdown reports with compact `/report [--full]` summary cards.
+- **Active + automatic tiered memory**: Agent-callable `save_memory` tool, `/memory save [n]` & `Ctrl+G` interactive panel, local Markdown storage out of the box, optional Redis + Postgres hot/cold tiers, and Phase 2 auto-consolidation (default every `3` turns).
+- **Conservative Skill & MCP orchestration**: Lightweight mode avoids unwanted auto-selection; Expert mode uses per-`run_id` deduplicated LLM selection with no blind fallback, plus `/skill info` visual health cards.
 - **Three terminal modes**: Full-screen TUI (`engram`), scrolling CLI (`engram cli`), and one-shot commands (`engram run "question"`).
 
 ## 3-Minute Quick Start
@@ -67,10 +68,28 @@ In local mode, the CLI automatically starts and cleans up a local loopback gatew
 | --- | --- |
 | `Ctrl+K` | Switch or create a session |
 | `Ctrl+O` | View run timeline and saved events |
-| `Ctrl+G` | Open the Memory panel |
+| `Ctrl+G` | Open the Memory panel (`a` add / `s` consolidate / `d` delete / `c` clear) |
 | `Ctrl+U` | Inspect model, tools, and runtime status |
-| `Ctrl+B` | Edit local `.env` settings |
-| `Esc` | Close active popup |
+| `Ctrl+N` | Open the MCP server panel |
+| `Ctrl+B` | Edit local `.env` settings (aligned with `/guide`) |
+| `Ctrl+L` | Clear conversation log |
+| `Esc` | Close active popup or interrupt running task |
+| `Ctrl+C` | Quit Engram |
+
+### Common Slash Commands
+
+| Command | Action |
+| --- | --- |
+| `/help` | List all available commands and shortcuts |
+| `/lang [zh\|en]` | Hot-switch UI language between Chinese and English |
+| `/memory save [n] \| consolidate \| stats` | Save recent turns, trigger consolidation, or inspect memory stats |
+| `/rounds [n]` | Override max research/tool loop rounds (`off` restores default) |
+| `/report [topic] [--full]` | Generate a report summary card (`--full` outputs full Markdown) |
+| `/skill list \| info [name] \| <name> \| off \| evolve` | List, inspect, activate/clear, or evolve skills |
+| `/expert` / `/default` | Switch between deep research mode and lightweight chat mode |
+| `/model [provider] [model]` | Show or switch LLM provider and model |
+| `/guide` | Step-by-step local `.env` configuration wizard |
+| `/mcp [list \| reload]` | List MCP servers or reload MCP configuration |
 
 ---
 
@@ -102,7 +121,9 @@ engram --gateway-url http://127.0.0.1:8000
 docker compose run --rm agent
 ```
 
-After changing `.env`, rebuild and restart with `docker compose up -d --build`. Compose injects the internal Redis and Postgres DSNs automatically, so you do not need database DSNs in `.env`.
+**Note:** PowerShell's `$env:ENGRAM_GATEWAY_AUTH_TOKEN` only applies to that terminal and its child processes. When running `engram` on the host, it must receive the exact same token used by the Gateway. If you use another terminal, put `ENGRAM_GATEWAY_AUTH_TOKEN=...` in the project-root `.env` and keep the same value there. After changing the token, run `docker compose up -d --force-recreate gateway`, then connect with `engram --gateway-url http://127.0.0.1:8000`.
+
+Containers disable host sandbox by default (`ENGRAM_SANDBOX_USE=${ENGRAM_GATEWAY_SANDBOX_USE:-}`) so host `.env` Docker/Local sandbox paths are not clobbered; set `ENGRAM_GATEWAY_SANDBOX_USE` when you intentionally want to enable a sandbox inside the container. After changing other `.env` settings, `docker compose up -d` is usually enough for Compose to update the containers; use `docker compose up -d --build` when image contents have changed. Compose injects the internal Redis and Postgres DSNs automatically, so you do not need database DSNs in `.env`.
 
 ---
 

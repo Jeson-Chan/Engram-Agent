@@ -149,7 +149,7 @@ Server 声明在 `.engram/mcp_servers.yaml`（见 [MCP 工具配置](#mcp-工具
 核心网关端点：
 - 执行与 SSE 流：`POST /sessions/{id}/chat`、`/research`、`/cancel`、`/steer`、`/report`、`GET /sessions/{id}/messages`、`GET /runs/{run_id}/report`、`GET /runs/{run_id}/stream`（支持 `Last-Event-ID` 断线续传）
 - 会话与状态：`/sessions`、`/sessions/{id}/runs`、`/runs/{run_id}/events`、`/status`、`/capabilities`、`/health`
-- MCP、Skill 与记忆：`/mcp/servers`（`GET`/`POST`）、`DELETE /mcp/servers/{name}`、`POST /mcp/reload`、`/skills`、`/skills/info`、`/skills/{name}/info`、`/skills/evolve`、`/memory/stats`、`/memory/traces`（`GET`/`DELETE`）
+- MCP、Skill 与记忆：`/mcp/servers`（`GET`/`POST`）、`DELETE /mcp/servers/{name}`、`POST /mcp/reload`、`/skills`、`/skills/info`、`/skills/{name}/info`、`/skills/evolve`、`/memory/stats`、`/memory/traces`（`GET`/`POST`/`DELETE`）、`POST /memory/save-turns`、`POST /memory/consolidate`
 
 ### 1. TUI 全屏应用（默认）
 
@@ -159,11 +159,18 @@ engram
 
 | 快捷键 | 功能 |
 |--------|------|
+| `Ctrl+K` | 会话切换器（查看/恢复/重命名/删除/新建会话） |
+| `Ctrl+O` | 运行时间线与持久化事件日志 |
+| `Ctrl+G` | Memory 记忆面板（`a` 添加 / `s` 巩固 / `d` 删除 / `c` 清空） |
+| `Ctrl+U` | Inspector（模型、模式、工具、能力与上下文预算） |
 | `Ctrl+N` | MCP 管理面板 |
-| `Ctrl+L` | 清屏 |
+| `Ctrl+B` | 编辑本机 `.env` 设置面板（与 `/guide` 对齐） |
+| `Ctrl+L` | 清空当前对话显示 |
+| `Esc` | 关闭当前弹层或中断运行（3 秒内双击 Esc 回滚） |
 | `Ctrl+C` | 退出 |
-| `Enter` | 发送 |
-| `Shift+拖动` | 选取复制 |
+| `Enter` | 发送消息或命令 |
+| `Ctrl+Enter` / `Alt+Enter` | 在多行输入框中插入换行 |
+| `Shift+拖动` | 选取复制（绕过 Textual 鼠标捕获） |
 
 ### 2. 传统滚动 CLI
 
@@ -185,55 +192,73 @@ engram run "问题" --gateway-url http://127.0.0.1:8000
 
 ## 命令参考
 
+在 TUI 或 CLI 输入 `/` 可触发逐命令联机补全与非插入式 Usage 提示（如 `<n>`、`[topic]` 参数引导或无参命令用法提示，仅展示不自动写入输入框）。
+
 ### 基础命令
 
 | 命令 | 说明 |
 |------|------|
-| `/help` | 显示所有命令 |
-| `/guide` | 分步配置向导（按需开启功能） |
-| `/expand` | 展开上一轮 Thought + 工具结果 |
+| `/help` | 显示所有命令与 TUI 快捷键 |
+| `/guide` | 分步本机 `.env` 配置向导（按需开启功能） |
+| `/lang [zh\|en]` | 实时热切换界面语言（中文 `zh` / 英文 `en`） |
+| `/expand` | 展开上一轮 Thought + 工具结果（或展开最近一次 `/report` 摘要全文） |
 | `/thinking on\|off` | 切换 Thought 折叠显示 |
+| `/clear` | 清空 TUI 对话区显示 |
+| `/exit` / `/quit` | 退出 Engram |
 
-### 模式切换
+### 模式与预算
 
 | 命令 | 说明 |
 |------|------|
-| `/expert` | 切换到 expert 模式（深度研究） |
-| `/default` | 切换到 default 模式（轻量对话） |
-| `/report [topic]` | 从当前 thread 生成报告 |
+| `/expert` | 切换到 expert 模式（深度研究），下轮生效 |
+| `/default` | 切换到 default 模式（轻量对话），下轮生效 |
+| `/rounds <n> \| off` | 覆写单轮最大研究/工具循环次数（`n >= 1`，`off` 恢复配置默认） |
+| `/effort off\|low\|medium\|high` | 设置归一化思考强度（`off` 恢复 Provider 默认） |
+| `/window <n> \| off` | 覆写上下文压缩阈值窗口 token 数（`n >= 1000`，`off` 恢复自动识别） |
+| `/report [topic] [--full]` | 生成当前会话报告摘要卡片（`--full` 直接输出全文 Markdown） |
+
+### 记忆命令
+
+| 命令 | 说明 |
+|------|------|
+| `/memory` | 查看 `/memory` 子命令用法 |
+| `/memory save [n]` | 抽取并持久化最近 `n` 轮对话记忆（默认 `1` 轮） |
+| `/memory consolidate` | 通过 Gateway 立即触发一次记忆编码与巩固 |
+| `/memory stats` | 查看记忆统计（总量、hot/cold 分层、已遗忘、巩固数） |
 
 ### 模型与工具
 
 | 命令 | 说明 |
 |------|------|
-| `/model` | 显示当前模型 |
-| `/model <provider>` | 切换 provider |
+| `/model` | 显示当前模型与已配置 Provider |
+| `/model <provider>` | 切换 provider，下轮生效 |
 | `/model <provider> <model>` | 切换 provider 并指定模型 |
 | `/tools` | 列出可用工具 |
-| `/thread` | 显示 thread 信息 |
+| `/thread` | 显示当前 session/thread 信息及近期 runs |
+| `/prompt list` | 列出提示词模板 |
+| `/prompt show <cat/name>` | 查看指定提示词模板 |
+| `/prompt reload` | 清空提示词缓存并从本机 `.md` 重新加载 |
 
 ### Skill 命令
 
 | 命令 | 说明 |
 |------|------|
-| `/skill` `/skill list` | 列出 active skills |
-| `/skill search <query>` | 搜索 builtin skills |
-| `/skill <name>` | 强制使用 skill（override） |
-| `/skill off` | 清除 override |
-| `/skill enable/disable <name>` | 启用/禁用 skill |
-| `/skill install <path> [name]` | 安装外部 skill |
-| `/skill evolve <name>` | 手动触发进化 |
-| `/skill capture <pattern> <name>` | 沉淀新 skill |
-| `/skill history <name>` | skill 版本历史 |
-| `/skill health [name]` | skill 健康报告（Layer 3） |
-| `/skill eval-history <name>` | SkillJudgment 历史（Layer 3） |
+| `/skill` | 查看 `/skill` 用法与当前 override |
+| `/skill list [query]` | 列出当前已注册激活的 skills 或按关键词过滤 |
+| `/skill info [name]` | 查看全部 skill 概览表或指定 skill 的健康度与演化卡片 |
+| `/skill <name>` | 强制使用指定 skill（override） |
+| `/skill off` | 清除 skill override |
+| `/skill evolve [<name> \| new [name] <pattern>]` | 执行一轮进化循环、进化指定 skill 或沉淀新 skill 模式 |
+
+> 提示：发现未预加载的内置非核心 skill 请通过 Agent 的 `skill_search` 工具检索；`/skill list [query]` 用于列出/筛选当前已注册的 active skills。
 
 ### MCP 命令
 
 | 命令 | 说明 |
 |------|------|
-| `/mcp` `/mcp list` | 列出 MCP server 和工具 |
-| `/mcp reload` | 重新加载 MCP 配置 |
+| `/mcp` | 查看 `/mcp` 用法 |
+| `/mcp list` | 列出 MCP server、传输类型、工具数与健康状态 |
+| `/mcp reload` | 经由 Gateway 重新加载 MCP 配置并重连 |
 
 ---
 
@@ -263,13 +288,20 @@ Skill 是**研究过程知识 bundle**——prompt-level 注入，不是可执�
 - `ResponseContractChecker` — contract-aware 规则检查
 - `RuntimeTracker` — applied_rate 趋势 + `degraded_skills()` 回滚信号
 
-### 启用 Skill
+### 启用与克制式激活机制
 
 ```env
 ENGRAM_SKILL_ENABLED=true
 ```
 
 Builtin 核心 skill 自动加载。用户 skill 放在 `skills/` 目录。
+
+Engram 采用**克制式 Skill 激活**策略，避免普通闲聊被不必要的技能提示词干扰：
+1. **轻量模式（`/default` / `expert_mode=False`）**：禁用自动选技能与关键词触发建议；仅在用户显式执行 `/skill <name>` 或 Agent 主动调用 `skill_search` 工具时激活对应技能。
+2. **Expert 模式（`/expert` / `expert_mode=True`）**：`SkillInjectionMiddleware` 按 `run_id` 去重（`_skill_selected_run_id`），每个 Run 仅执行一次选择，不在多轮工具循环中重复选技能。
+3. **LLM 精选且无盲目兜底**：`SkillSelector` 先保留 `/skill <name>` 强制定向并做质量过滤，再交由 LLM 从目录中精选强相关技能（普通闲聊返回空列表）；若无可用 LLM 或 LLM 失败/未选中，仅返回显式 override，不做 `effective_rate` top-3 盲目兜底。
+4. **词边界触发匹配**：`SkillActivationMiddleware` 在 Expert 模式下使用词边界正则（`(?<![a-z0-9_])keyword(?![a-z0-9_])`）生成旁路 `skill_suggestion`，不修改 system prompt。
+5. **可视化卡片**：使用 `/skill info` 查看全部技能概览表，或 `/skill info <name>` 查看双语核心技能说明、健康度指标、建议动作与近期进化/评估记录。
 
 ### Skill 文件格式
 
@@ -305,7 +337,7 @@ Engram 内置 36 个 skill，分 5 类：
 | creative | 3 | architecture-diagram, chart-visualization, frontend-design |
 | productivity | 2 | code-documentation, ppt-generation |
 
-> Core 类自动加载，其余通过 `/skill search <query>` 发现。
+> Core 类自动加载，其余类别可通过 Agent 的 `skill_search` 工具按需发现（`/skill list [query]` 可列出/筛选当前已注册的 active skills）。
 
 ---
 
@@ -326,18 +358,20 @@ ENGRAM_MEMORY_USE=default
 | `ENGRAM_MEMORY_USE` | 记忆 provider（空=禁用，`default`=启用） | 空 |
 | `ENGRAM_MEMORY_STORAGE_PATH` | Markdown truth source 目录 | `.engram/memory` |
 | `ENGRAM_MEMORY_ENABLE_RECALL` | before_model 召回注入 | `true` |
+| `ENGRAM_MEMORY_ENABLE_EXTRACT` | after_model 实时抽取 | `false` |
 | `ENGRAM_MEMORY_TOKEN_BUDGET` | 召回注入 token 预算 | `2000` |
 | `ENGRAM_MEMORY_PHASE2_ENABLED` | L5 自动沉淀 worker | `false` |
-| `ENGRAM_MEMORY_PHASE2_TURNS` | 每 N 轮触发沉淀 | `10` |
+| `ENGRAM_MEMORY_PHASE2_TURNS` | 每 N 轮触发沉淀 | `3` |
 
 ### 工作原理
 
 1. **召回（L4）** — 每次 `before_model`，MemoryMiddleware 通过 BM25 检索相关记忆，注入为 per-call HumanMessage（保护 prompt caching）。
-2. **沉淀（L5）** — 每 N 轮，MemoryConsolidationMiddleware 非阻塞提交任务至巩固队列：
+2. **主动写入与管理（`save_memory` + `/memory` + `Ctrl+G`）** — 除后台自动沉淀外，Agent 可直接调用内置 `save_memory(content, memory_type, importance)` 工具记住用户偏好/事实/流程；用户也可随时执行 `/memory save [n]`、`/memory consolidate`、`/memory stats`，或在 TUI 按 `Ctrl+G` 打开记忆面板（`a` 添加 / `s` 立即巩固 / `d` 删除选中 / `c` 清空当前用户分区）。以上均通过 Gateway 端点（`POST /memory/traces`、`POST /memory/save-turns`、`POST /memory/consolidate`、`GET /memory/stats`、`GET`/`DELETE /memory/traces`）执行。
+3. **沉淀（L5）** — 每 N 轮（默认 `3`），MemoryConsolidationMiddleware 非阻塞提交任务至巩固队列：
    - **配置 Redis（`ENGRAM_REDIS_URL`）时**：任务写入 Redis Stream 消费组（`consolidators`，由 `consolidation_worker` 消费），消费者异常崩溃重启后自动认领未 ACK 任务（`reclaim_pending`），超最大重试上限后写入死信审计流并 ACK。
    - **未配置 Redis（进程内 `MemoryWorker` 内存队列）时**：正常退出时通过 `shutdown(timeout=...)` 排空队列中既有任务；**若进程发生非正常崩溃，内存队列中尚未消费的巩固任务会丢失**（明确数据丢失窗口承诺）。需要崩溃恢复保证时请配置 `ENGRAM_REDIS_URL`。
-3. **持久化** — 所有 trace 存储在 `.engram/memory/traces.md`（YAML frontmatter + 正文）。
-4. **衰减与一致删除** — 艾宾浩斯公式在检索时懒计算（无后台任务）；遗忘的 trace 标记 `metadata.forgotten=True` 并由 retriever 过滤。通过 `DELETE /memory/traces`（按 `trace_id`、`user_id`+`thread_id` 或 `user_id`，支持 `preview=true` 预检）可对热层（Redis）、冷层（Postgres）与 Markdown 真值源执行一致硬删除。
+4. **持久化** — 所有 trace 存储在 `.engram/memory/traces.md`（YAML frontmatter + 正文）。
+5. **衰减与一致删除** — 艾宾浩斯公式在检索时懒计算（无后台任务）；遗忘的 trace 标记 `metadata.forgotten=True` 并由 retriever 过滤。通过 `DELETE /memory/traces`（按 `trace_id`、`user_id`+`thread_id` 或 `user_id`，支持 `preview=true` 预检）可对热层（Redis）、冷层（Postgres）与 Markdown 真值源执行一致硬删除。
 
 ---
 
@@ -503,20 +537,20 @@ docker compose run --rm agent
 docker compose run --rm agent run "分析 2026 年 AI agent 趋势"
 ```
 
-> 注意：`gateway` 服务在容器内绑定 `0.0.0.0:8000` 并遵循 Fail-closed 鉴权；若未设置 `ENGRAM_GATEWAY_AUTH_TOKEN`，除 `GET /health` 外所有请求均返回 `401`。
+> **Token 一致性说明：** `gateway` 服务在容器内绑定 `0.0.0.0:8000` 并遵循 Fail-closed 鉴权；若未设置 `ENGRAM_GATEWAY_AUTH_TOKEN`，除 `GET /health` 外所有请求均返回 `401`。在 PowerShell 中，`$env:ENGRAM_GATEWAY_AUTH_TOKEN` 仅对当前终端及子进程生效；若需从其他宿主机终端连接，请将相同的 `ENGRAM_GATEWAY_AUTH_TOKEN=...` 写入项目根目录 `.env`。变更 Token 后请执行 `docker compose up -d --force-recreate gateway`。
 
 ### 镜像内容
 
 - Python 3.12 + 全部依赖（pyyaml、langchain 等）
 - Node.js 20（MCP stdio server + pi coding agent）
 - 默认开启：`ENGRAM_MEMORY_USE=default`、`ENGRAM_MULTIAGENT_ENABLED=true`
-- 默认 Local sandbox（无需 DinD）
+- 默认通过 `ENGRAM_SANDBOX_USE=${ENGRAM_GATEWAY_SANDBOX_USE:-}` 禁用容器沙箱，避免宿主机 `.env` 沙箱配置在 slim 容器内冲突；如需开启请设置 `ENGRAM_GATEWAY_SANDBOX_USE`
 
 ### 容器内 Sandbox
 
-**默认（Local sandbox）** — agent 在 Engram 容器内执行命令，无需 DinD。
+**默认（宿主机 `.env` 隔离）** — `docker-compose.yml` 使用 `ENGRAM_SANDBOX_USE=${ENGRAM_GATEWAY_SANDBOX_USE:-}`，防止宿主机 `.env` 中的 `DockerSandboxProvider` 或路径覆写导致容器启动失败。如需在容器内启用 Local 沙箱，可显式设置 `ENGRAM_GATEWAY_SANDBOX_USE=engram.backend.agents.sandbox.local.local_sandbox_provider:LocalSandboxProvider`。
 
-**Docker 隔离 sandbox** — agent 在独立沙箱容器中执行，需挂载 docker.sock：
+**Docker 隔离 sandbox** — agent 在独立沙箱容器中执行，需挂载 `docker.sock` 并设置 `ENGRAM_GATEWAY_SANDBOX_USE`：
 
 ```yaml
 # docker-compose.yml — 取消注释：
@@ -525,8 +559,8 @@ volumes:
 ```
 
 ```env
-# .env：
-ENGRAM_SANDBOX_USE=engram.backend.agents.sandbox.docker.docker_sandbox_provider:DockerSandboxProvider
+# .env（或当前 shell 环境变量）：
+ENGRAM_GATEWAY_SANDBOX_USE=engram.backend.agents.sandbox.docker.docker_sandbox_provider:DockerSandboxProvider
 ENGRAM_SANDBOX_EXECUTOR=local
 ```
 
@@ -563,7 +597,7 @@ DEEPSEEK_API_KEY=sk-xxx
 # 记忆（L4 召回 + L5 自动沉淀）
 ENGRAM_MEMORY_USE=default
 ENGRAM_MEMORY_PHASE2_ENABLED=true
-ENGRAM_MEMORY_PHASE2_TURNS=10
+ENGRAM_MEMORY_PHASE2_TURNS=3
 
 # Skill（L1 基础 + L2 演化 + L3 评估）
 ENGRAM_SKILL_ENABLED=true
@@ -663,8 +697,8 @@ ENGRAM_MEMORY_PHASE2_TURNS=20
 
 **只加载了 core skill？**
 - 设计如此：启动时只加载 `builtin_skills/core/`（12 个）
-- 其他类别通过 `/skill search <关键词>` 或 `skill_search` 工具搜索
-- 安装外部 skill：`/skill install github:owner/repo`
+- 其他类别通过 Agent 的 `skill_search` 工具按需搜索（`/skill list [query]` 可列出/筛选当前已注册的 active skills）
+- 自定义 skill 放在 `skills/<name>/SKILL.md`，重启或运行 `/skill list` / `/skill info <name>` 查看
 
 **skill_search 返回空？**
 - Skill name/description 是英文 — 用英文关键词搜索
@@ -689,11 +723,15 @@ ENGRAM_SANDBOX_WSL_DISTRO=Ubuntu
 
 ## TUI 操作指南
 
-- **欢迎页**：居中 Logo + 输入框，首次输入后切换到对话页
-- **对话页**：左侧对话区 + 底部输入框 + 状态行，宽屏显示右侧信息面板
-- **Gateway-First 交互**：对话流、运行中 steer 注入（`/sessions/{id}/steer`）、`Esc` 中断取消（`/sessions/{id}/cancel`）、MCP 面板与驾驶舱面板（`Ctrl+K` / `Ctrl+O` / `Ctrl+G` / `Ctrl+U` / `Ctrl+N`）全部经由网关执行；`Ctrl+B` 设置面板与 `/guide` 明确限定为宿主机本地 `.env` 工具，不向远端网关写入配置
-- **Thought 折叠**：`+ Thought: 120ms`，`/expand` 展开全文，`/thinking off` 关闭
-- **复制**：按住 `Shift` 拖动选取
+Engram TUI 采用 **Industrial Brutalism（工业野兽派）** 视觉语言：`#0E0F10` 碳黑底色、`#17191C` 混凝土卡片表面、`#EA580C` / `#F97316` 安全橙强调色、锐角 90° 边框、零动画过渡，以及纯字符 Industrial Stencil `ENGRAM` 标志。
+
+- **始终进入欢迎页 + `[ ^K ]` 恢复触发**：启动固定停留在欢迎页并聚焦 `#welcome-input`，直接输入回车即可开启全新对话；当检测到网关存在历史会话时，输入框下方显示可点击的 `[ ^K ] 恢复已有对话 (N)`（英文为 `[ ^K ] RESUME SESSION (N)`）按钮，点击或按 `Ctrl+K` 打开 `SessionSwitcher`。
+- **对话页与 `SpecHeader`**：顶部 2 行 `SpecHeader` 左侧仅展示当前会话标题，右侧展示 `[ONLINE]`/`[RECONNECTING]`/`[OFFLINE]`、模式（`[DEFAULT]`/`[EXPERT]`）、语言（`[ZH]`/`[EN]`）与快捷键徽章。
+- **实时 `#exec-panel` 与 `SidePanel`**：运行中 `#exec-panel` 实时显示 `Round X/Y · thinking…` 轮次与当前工具进度及 `Esc cancel` 提示；终端宽度 ≥160 列时右侧展开硬件规格表风格 `SidePanel`（`01 // GATEWAY`、`02 // CONTEXT`、`03 // SANDBOX`、`04 // MCP`）。
+- **中英文热切换与统一设置面板**：执行 `/lang [zh|en]` 可在不重启的情况下热刷新欢迎页、`SpecHeader`、状态栏、`SidePanel`、恢复按钮与命令描述并写回 `.env`；`Ctrl+B` 打开与 `/guide` 字段对齐的本机 `.env` 统一编辑面板（支持 LLM Provider、Tavily、Skill、MCP、Sandbox 与长期记忆/Redis/Postgres 配置）。
+- **Gateway-First 交互**：对话流、运行中 steer 注入（`/sessions/{id}/steer`）、`Esc` 中断取消（`/sessions/{id}/cancel`）、MCP 面板与驾驶舱面板（`Ctrl+K` / `Ctrl+O` / `Ctrl+G` / `Ctrl+U` / `Ctrl+N`）全部经由网关执行；`Ctrl+B` 设置面板与 `/guide` 明确限定为宿主机本地 `.env` 工具，不向远端网关写入配置。
+- **Thought 折叠**：`+ Thought: 120ms`，`/expand` 展开全文（或展开 `/report` 摘要全文），`/thinking off` 关闭。
+- **复制**：按住 `Shift` 拖动选取。
 
 ---
 
@@ -736,7 +774,7 @@ A: Skill 是"研究过程知识"（know how），prompt 注入，不可执行。
 
 **Q: Skill 自进化会修改我的 skill 文件吗？**
 
-A: 会。Layer 2 启用后 `LLMMutator` 变异 skill 文本并创建新版本。`GitRatchet` 确保退化时回滚。`/skill history <name>` 查看历史。
+A: 会。Layer 2 启用后 `LLMMutator` 变异 skill 文本并创建新版本。`GitRatchet` 确保退化时回滚。运行 `/skill info <name>` 可查看近期进化与健康度指标。
 
 **Q: 如何禁用高级功能做简单对话？**
 

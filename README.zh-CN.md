@@ -22,9 +22,10 @@
 
 ## 能做什么
 
-- **边查边看**：搜索过程、工具调用和回答内容实时流式输出在终端里。
-- **深度研究报告**：把复杂问题拆解检索，整理成可随时回看的 Markdown 报告。
-- **跨会话记忆**：默认把记忆存在本地 Markdown 文件里，零外部数据库也能跑，需要多端持久化时再接 Redis 和 Postgres。
+- **Industrial Brutalism 全屏 TUI**：始终进入欢迎页并提供 `[ ^K ] 恢复已有对话 (N)` 触发按钮，支持 `/lang` 中英文实时热切换、实时 `Round X/Y` 轮次进度、逐命令补全浮层与用法提示。
+- **深度研究报告**：拆解复杂问题、检索信源，生成结构化 Markdown 报告，并支持 `/report [--full]` 紧凑摘要卡片展示。
+- **主动 + 自动分层长时记忆**：内置 Agent `save_memory` 工具、`/memory save [n]` 与 `Ctrl+G` 交互式记忆面板；零外部数据库即可用本地 Markdown 持久化，也支持接入 Redis + Postgres 冷热分层与 Phase 2 自动沉淀（默认每 `3` 轮触发）。
+- **克制式 Skill 激活与可视化卡片**：轻量模式关闭自动选技能，Expert 模式按 `run_id` 去重由 LLM 精选且不做盲目兜底；`/skill info` 提供双语可视化状态卡片。
 - **三种使用方式**：全屏交互界面 `engram`、传统滚动命令行 `engram cli`，以及单次命令 `engram run "问题"`。
 
 ## 3 分钟快速上手
@@ -67,16 +68,34 @@ engram run "帮我对比 Python 主流异步 Web 框架"
 | --- | --- |
 | `Ctrl+K` | 切换或新建会话 |
 | `Ctrl+O` | 查看历史运行记录与事件 |
-| `Ctrl+G` | 打开 Memory 记忆面板 |
+| `Ctrl+G` | 打开 Memory 记忆面板（`a` 添加 / `s` 巩固 / `d` 删除 / `c` 清空） |
 | `Ctrl+U` | 查看当前模型、工具与运行状态 |
-| `Ctrl+B` | 编辑本机 `.env` 基础配置 |
-| `Esc` | 关闭当前弹窗 |
+| `Ctrl+N` | 打开 MCP 服务面板 |
+| `Ctrl+B` | 编辑本机 `.env` 配置（与 `/guide` 对齐） |
+| `Ctrl+L` | 清空当前对话区显示 |
+| `Esc` | 关闭当前弹窗或中断运行 |
+| `Ctrl+C` | 退出 Engram |
+
+### 常用斜杠命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `/help` | 查看全部可用命令与快捷键 |
+| `/lang [zh\|en]` | 实时热切换界面语言（中文 / 英文） |
+| `/memory save [n] \| consolidate \| stats` | 沉淀近期对话、触发记忆巩固或查看记忆统计 |
+| `/rounds [n]` | 覆写单轮最大研究/工具循环次数（`off` 恢复默认） |
+| `/report [topic] [--full]` | 生成报告摘要卡片（`--full` 直接输出全文 Markdown） |
+| `/skill list \| info [name] \| <name> \| off \| evolve` | 列出、查看卡片、激活/清除或进化 Skill |
+| `/expert` / `/default` | 切换深度研究（Expert）与轻量对话（Default）模式 |
+| `/model [provider] [model]` | 查看或切换 LLM Provider 与模型 |
+| `/guide` | 本机 `.env` 分步配置向导 |
+| `/mcp [list \| reload]` | 查看 MCP 服务状态或重载配置 |
 
 ---
 
-## Docker 一键启动
+## Docker 一键启动完整版
 
-如果你想直接带 Redis 和 Postgres 跑完整版，可以先通过 `engram init` 配好 `.env`，再设置一个访问令牌并启动容器：
+完整版拥有多端持久化以及冷热层记忆等功能，可以先通过 `engram init` 配好 `.env`，再设置一个访问令牌并启动容器：
 
 **Linux / macOS (Bash)**：
 
@@ -102,7 +121,9 @@ engram --gateway-url http://127.0.0.1:8000
 docker compose run --rm agent
 ```
 
-改了 `.env` 里的配置后执行 `docker compose up -d --build` 重新构建即可生效。Compose 会自动注入容器内的 Redis 和 Postgres 连接地址，不需要你在 `.env` 里手写数据库连接串。
+**注意：** PowerShell 的 `$env:ENGRAM_GATEWAY_AUTH_TOKEN` 仅对当前终端及其子进程生效。在宿主机运行 `engram` 时，必须保证客户端拿到的 Token 与 Gateway 一致。如果你在其他终端窗口连接，请把 `ENGRAM_GATEWAY_AUTH_TOKEN=...` 写入项目根目录 `.env` 并保持一致；修改 Token 后执行 `docker compose up -d --force-recreate gateway`，再运行 `engram --gateway-url http://127.0.0.1:8000` 连接。
+
+容器编排默认通过 `ENGRAM_SANDBOX_USE=${ENGRAM_GATEWAY_SANDBOX_USE:-}` 禁用容器内沙箱，避免宿主机 `.env` 里的沙箱路径在容器内冲突；如需在容器内启用沙箱，请显式设置 `ENGRAM_GATEWAY_SANDBOX_USE`。修改其他 `.env` 配置后一般执行 `docker compose up -d` 即可更新，镜像代码变动时再使用 `docker compose up -d --build`。Compose 会自动注入容器内的 Redis 和 Postgres 连接地址，不需要在 `.env` 里手写数据库连接串。
 
 ---
 

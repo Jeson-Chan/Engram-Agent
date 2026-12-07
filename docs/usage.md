@@ -152,7 +152,7 @@ All launch modes (`engram`, `engram cli`, `engram run`) use the **Gateway-First*
 Core gateway endpoints:
 - Execution & SSE: `POST /sessions/{id}/chat`, `/research`, `/cancel`, `/steer`, `/report`, `GET /sessions/{id}/messages`, `GET /runs/{run_id}/report`, `GET /runs/{run_id}/stream` (SSE with `Last-Event-ID` resume)
 - Sessions & Status: `/sessions`, `/sessions/{id}/runs`, `/runs/{run_id}/events`, `/status`, `/capabilities`, `/health`
-- MCP, Skills & Memory: `/mcp/servers` (`GET`/`POST`), `DELETE /mcp/servers/{name}`, `POST /mcp/reload`, `/skills`, `/skills/info`, `/skills/{name}/info`, `/skills/evolve`, `/memory/stats`, `/memory/traces` (`GET`/`DELETE`)
+- MCP, Skills & Memory: `/mcp/servers` (`GET`/`POST`), `DELETE /mcp/servers/{name}`, `POST /mcp/reload`, `/skills`, `/skills/info`, `/skills/{name}/info`, `/skills/evolve`, `/memory/stats`, `/memory/traces` (`GET`/`POST`/`DELETE`), `POST /memory/save-turns`, `POST /memory/consolidate`
 
 ### 1. TUI Full-Screen (default)
 
@@ -160,15 +160,22 @@ Core gateway endpoints:
 engram
 ```
 
-Textual full-screen dual-state layout — welcome view → conversation view.
+Textual full-screen dual-state layout — always-welcome view (with `[ ^K ] RESUME SESSION (N)` when sessions exist) → conversation view.
 
 | Key | Action |
 |-----|--------|
-| `Ctrl+N` | MCP panel |
-| `Ctrl+L` | Clear screen |
+| `Ctrl+K` | Session switcher (list / resume / rename / delete / new session) |
+| `Ctrl+O` | Run timeline and persisted event log |
+| `Ctrl+G` | Memory panel (`a` add / `s` consolidate / `d` delete / `c` clear) |
+| `Ctrl+U` | Inspector (model, mode, tools, capabilities, context budget) |
+| `Ctrl+N` | MCP server management panel |
+| `Ctrl+B` | Edit local `.env` settings panel (aligned with `/guide`) |
+| `Ctrl+L` | Clear conversation screen |
+| `Esc` | Close active overlay or interrupt running task (double-Esc within 3s rolls back) |
 | `Ctrl+C` | Quit |
-| `Enter` | Send |
-| `Shift+Drag` | Select to copy |
+| `Enter` | Send message / command |
+| `Ctrl+Enter` / `Alt+Enter` | Insert newline in multi-line input |
+| `Shift+Drag` | Select to copy (bypasses Textual mouse capture) |
 
 ### 2. CLI Scrolling
 
@@ -212,61 +219,73 @@ engram run "question" --no-artifact
 
 ## Commands
 
-Type `/` in TUI or CLI for command completion.
+Type `/` in TUI or CLI for per-command inline completion and non-insertable Usage hints (such as `<n>` or `[topic]` parameter guides that display without inserting placeholder text).
 
 ### Basic
 
 | Command | Description |
 |---------|-------------|
-| `/help` | Show all commands |
-| `/guide` | Guided setup: enable features step by step |
-| `/expand` | Expand last round's Thought + tool results |
+| `/help` | Show all commands and TUI shortcuts |
+| `/guide` | Guided local `.env` setup wizard: enable features step by step |
+| `/lang [zh\|en]` | Hot-switch UI language between Chinese (`zh`) and English (`en`) |
+| `/expand` | Expand last round's Thought + tool results (or expand latest `/report` summary) |
 | `/thinking on\|off` | Toggle Thought fold display |
+| `/clear` | Clear conversation log in TUI |
+| `/exit` / `/quit` | Exit Engram |
 
-### Mode
+### Mode & Budget
 
 | Command | Description |
 |---------|-------------|
 | `/expert` | Switch to expert mode (deep research), next round |
 | `/default` | Switch to default mode (lightweight chat), next round |
-| `/report [topic]` | Generate report from current thread |
+| `/rounds <n> \| off` | Override max loop steps (`n >= 1`, `off` restores config default) |
+| `/effort off\|low\|medium\|high` | Set normalized reasoning effort (`off` restores provider default) |
+| `/window <n> \| off` | Override compaction context window in tokens (`n >= 1000`, `off` restores auto) |
+| `/report [topic] [--full]` | Generate report summary card (`--full` outputs full Markdown) |
+
+### Memory
+
+| Command | Description |
+|---------|-------------|
+| `/memory` | Show `/memory` subcommand usage |
+| `/memory save [n]` | Extract and persist memories from the last `n` turns (default `1`) |
+| `/memory consolidate` | Trigger immediate memory encoding & consolidation via Gateway |
+| `/memory stats` | Show memory trace counts (total, hot/cold tiers, forgotten, consolidation) |
 
 ### Model & Tools
 
 | Command | Description |
 |---------|-------------|
-| `/model` | Show current model |
+| `/model` | Show current model and configured providers |
 | `/model <provider>` | Switch provider, next round |
 | `/model <provider> <model>` | Switch provider and model |
 | `/tools` | List available tools |
-| `/thread` | Show thread info |
+| `/thread` | Show current session/thread ID and recent runs |
 | `/prompt list` | List prompt templates |
 | `/prompt show <cat/name>` | Show prompt template |
-| `/prompt reload` | Reload prompt templates |
+| `/prompt reload` | Clear prompt cache and reload local `.md` templates |
 
 ### Skill
 
 | Command | Description |
 |---------|-------------|
-| `/skill` `/skill list` | List active skills |
-| `/skill search <query>` | Search builtin skills |
-| `/skill <name>` | Force-use skill (override) |
-| `/skill off` | Clear override |
-| `/skill enable <name>` | Enable skill |
-| `/skill disable <name>` | Disable skill |
-| `/skill install <path> [name]` | Install external skill |
-| `/skill evolve <name>` | Manually trigger evolution |
-| `/skill capture <pattern> <name>` | Capture new skill |
-| `/skill history <name>` | Skill version history |
-| `/skill health [name]` | Skill health report (Layer 3) |
-| `/skill eval-history <name>` | SkillJudgment history (Layer 3) |
+| `/skill` | Show `/skill` usage and current override |
+| `/skill list [query]` | List active skills or filter by query |
+| `/skill info [name]` | Show overview table (all skills) or detailed health & evolution card (single skill) |
+| `/skill <name>` | Force-activate skill override |
+| `/skill off` | Clear skill override |
+| `/skill evolve [<name> \| new [name] <pattern>]` | Run evolution cycle, evolve a specific skill, or capture a new skill pattern |
+
+> Note: Discovering non-core builtin skills uses the agent's `skill_search` tool; `/skill list [query]` filters currently registered active skills.
 
 ### MCP
 
 | Command | Description |
 |---------|-------------|
-| `/mcp` `/mcp list` | List loaded MCP servers and tools |
-| `/mcp reload` | Reload MCP config and reconnect |
+| `/mcp` | Show `/mcp` usage |
+| `/mcp list` | List loaded MCP servers, transport, tool count, and health state |
+| `/mcp reload` | Reload MCP config and reconnect via Gateway |
 
 ---
 
@@ -327,13 +346,14 @@ When you need to verify source credibility...
 3. ...
 ```
 
-### Selection Mechanism
+### Selection & Conservative Activation
 
-Each `before_model` turn:
-1. **Override** — user-specified skills (`/skill <name>`) are force-included
-2. **Quality filter** — skills with `effective_rate < threshold` AND `selections >= min` are pruned
-3. **LLM select** — if candidates > `max_inject`, LLM selects the most relevant ≤ max
-4. **Fallback** — no LLM: rank by `effective_rate` descending
+Engram activates skills conservatively to avoid unnecessary prompt bloat in everyday chat:
+1. **Lightweight mode (`/default` / `expert_mode=False`)** — Automatic skill selection and keyword activation suggestions are disabled; skills activate only when explicitly overridden via `/skill <name>` or when the agent calls `skill_search`.
+2. **Expert mode (`/expert` / `expert_mode=True`)** — `SkillInjectionMiddleware` deduplicates selection per `run_id` (`_skill_selected_run_id`) so LLM selection runs once per run rather than on every tool-loop turn.
+3. **Override + quality filter** — User overrides (`/skill <name>`) are force-included; remaining active skills with `effective_rate < threshold` AND `selections >= min` are pruned.
+4. **LLM select (no blind top-3 fallback)** — `SkillSelector` asks the LLM to pick only directly relevant skills (up to `max_inject`, returning `[]` on casual chat). If no LLM is configured or selection fails, only forced overrides are returned—no blind `effective_rate` top-3 fallback.
+5. **Word-boundary trigger matching** — `SkillActivationMiddleware` uses word-boundary matching (`(?<![a-z0-9_])keyword(?![a-z0-9_])`) in Expert mode to write non-intrusive `skill_suggestion` hints without mutating the system prompt.
 
 ### Evolution
 
@@ -343,9 +363,9 @@ When enabled, skills with persistently low `effective_rate` auto-trigger:
 3. `ScoreDeltaGate` ensures mutation scores higher than original
 4. `GitRatchet` auto-rollbacks on degradation
 
-Manual trigger: `/skill evolve <name>`
+Manual trigger: `/skill evolve` (cycle), `/skill evolve <name>`, or `/skill evolve new [name] <pattern>`.
 
-### Evaluation
+### Evaluation & Visual Cards
 
 When enabled, runs asynchronously after each task:
 - `SkillJudgmentAnalyzer` — LLM judges if each skill was applied + records deviation
@@ -353,7 +373,7 @@ When enabled, runs asynchronously after each task:
 - `ResponseContractChecker` — scans skill text keywords to compile applicable rules, checks response compliance
 - `RuntimeTracker` — tracks applied-rate trend, provides degradation signal
 
-View results: `/skill health <name>`, `/skill eval-history <name>`
+View Rich visual overview tables and detailed health cards (with bilingual core skill descriptions and localized health advice): `/skill info` or `/skill info <name>`.
 
 ### Builtin Skills
 
@@ -367,7 +387,7 @@ Engram ships with 36 builtin skills across 5 categories:
 | creative | 3 | architecture-diagram, chart-visualization, frontend-design |
 | productivity | 2 | code-documentation, ppt-generation |
 
-> Core skills auto-load on startup. Others are discoverable via `/skill search <query>`.
+> Core skills auto-load on startup. Other categories are discoverable on demand via the agent's `skill_search` tool (and active skills can be listed/filtered with `/skill list [query]`).
 
 ---
 
@@ -391,16 +411,17 @@ ENGRAM_MEMORY_USE=default
 | `ENGRAM_MEMORY_ENABLE_EXTRACT` | after_model real-time extraction | `false` |
 | `ENGRAM_MEMORY_TOKEN_BUDGET` | Recall injection token budget | `2000` |
 | `ENGRAM_MEMORY_PHASE2_ENABLED` | L5 auto-consolidation worker | `false` |
-| `ENGRAM_MEMORY_PHASE2_TURNS` | Consolidation trigger every N turns | `10` |
+| `ENGRAM_MEMORY_PHASE2_TURNS` | Consolidation trigger every N turns | `3` |
 
 ### How It Works
 
 1. **Recall (L4)** — Every `before_model`, `MemoryMiddleware` retrieves relevant memories via BM25, injects them as a per-call `HumanMessage` (protects prompt caching), and writes `recalled_memories` index to state.
-2. **Consolidation (L5)** — Every N turns, `MemoryConsolidationMiddleware` non-blocking submits a task to the consolidation queue:
+2. **Active Persistence (`save_memory` + `/memory` + `Ctrl+G`)** — Beyond background extraction, the agent can explicitly call the builtin `save_memory(content, memory_type, importance)` tool when you ask it to remember preferences/facts/workflows; users can run `/memory save [n]` or `/memory consolidate` at any time, or manage traces interactively in the TUI `Ctrl+G` Memory panel (`a` add trace, `s` consolidate now, `d` delete selected, `c` clear user partition). All operations run via Gateway endpoints (`POST /memory/traces`, `POST /memory/save-turns`, `POST /memory/consolidate`, `GET /memory/stats`, `GET`/`DELETE /memory/traces`).
+3. **Consolidation (L5)** — Every N turns (default `3`), `MemoryConsolidationMiddleware` non-blocking submits a task to the consolidation queue:
    - **With Redis (`ENGRAM_REDIS_URL` configured)**: tasks are published to a Redis Stream consumer group (`consolidators`, consumed by `consolidation_worker`) with `XPENDING`/`XCLAIM` crash recovery (`reclaim_pending`) and dead-letter auditing (`{stream_key}:dlq`) after retry exhaustion.
    - **Without Redis (in-process `MemoryWorker`)**: tasks run in an in-memory daemon thread queue. Graceful process exit drains queued tasks via `shutdown(timeout=...)`, **but an abnormal process crash loses unconsumed in-memory consolidation tasks**. Configure `ENGRAM_REDIS_URL` when crash-resilient consolidation is required.
-3. **Persistence** — All traces stored in `.engram/memory/traces.md` (YAML frontmatter + content, `<!-- trace: {id} -->` separators).
-4. **Decay & Deletion** — Ebbinghaus formula computed lazily at retrieve time (no background tasks). Forgotten traces are marked `metadata.forgotten=True` and filtered by retriever; explicit hard deletion via `DELETE /memory/traces` (`trace_id`, `user_id`+`thread_id`, or `user_id`, with `preview=true` dry-run) removes matching records consistently across hot (Redis), cold (Postgres), and Markdown layers.
+4. **Persistence** — All traces stored in `.engram/memory/traces.md` (YAML frontmatter + content, `<!-- trace: {id} -->` separators).
+5. **Decay & Deletion** — Ebbinghaus formula computed lazily at retrieve time (no background tasks). Forgotten traces are marked `metadata.forgotten=True` and filtered by retriever; explicit hard deletion via `DELETE /memory/traces` (`trace_id`, `user_id`+`thread_id`, or `user_id`, with `preview=true` dry-run) removes matching records consistently across hot (Redis), cold (Postgres), and Markdown layers.
 
 ### Observability
 
@@ -618,20 +639,20 @@ docker compose run --rm agent
 docker compose run --rm agent run "Analyze AI agent trends 2026"
 ```
 
-> Note: `gateway` binds `0.0.0.0:8000` inside the container under fail-closed auth; if `ENGRAM_GATEWAY_AUTH_TOKEN` is empty, every endpoint except `GET /health` returns `401`.
+> **Token consistency note:** `gateway` binds `0.0.0.0:8000` inside the container under fail-closed auth; if `ENGRAM_GATEWAY_AUTH_TOKEN` is empty, every endpoint except `GET /health` returns `401`. In PowerShell, `$env:ENGRAM_GATEWAY_AUTH_TOKEN` only applies to that terminal and its child processes. To connect from another terminal on the host, put the exact same `ENGRAM_GATEWAY_AUTH_TOKEN=...` in the project-root `.env`. After changing the token, run `docker compose up -d --force-recreate gateway`.
 
 ### What's Inside the Image
 
 - Python 3.12 + all dependencies (pyyaml, langchain, etc.)
 - Node.js 20 (for MCP stdio servers + pi coding agent)
 - Default env: `ENGRAM_MEMORY_USE=default`, `ENGRAM_MULTIAGENT_ENABLED=true`
-- Local sandbox mode (no DinD required)
+- Container sandbox disabled by default (`ENGRAM_SANDBOX_USE=${ENGRAM_GATEWAY_SANDBOX_USE:-}`) so host `.env` sandbox paths do not conflict inside slim containers; set `ENGRAM_GATEWAY_SANDBOX_USE` when you intentionally want sandbox enabled in the container
 
 ### Sandbox in Docker
 
-**Default (Local sandbox)** — agent runs commands inside the Engram container. No Docker-in-Docker needed. Simple but no isolation.
+**Default (Host `.env` isolation)** — `docker-compose.yml` maps `ENGRAM_SANDBOX_USE=${ENGRAM_GATEWAY_SANDBOX_USE:-}` so a host `.env` `DockerSandboxProvider` or host path setting will not break container startup. To enable a local sandbox inside the container, set `ENGRAM_GATEWAY_SANDBOX_USE=engram.backend.agents.sandbox.local.local_sandbox_provider:LocalSandboxProvider`.
 
-**Docker sandbox (isolated)** — agent runs commands in a separate sandbox container. Requires Docker socket mount:
+**Docker sandbox (isolated)** — agent runs commands in a separate sandbox container. Requires Docker socket mount and setting `ENGRAM_GATEWAY_SANDBOX_USE`:
 
 ```yaml
 # docker-compose.yml — uncomment:
@@ -640,8 +661,8 @@ volumes:
 ```
 
 ```env
-# .env:
-ENGRAM_SANDBOX_USE=engram.backend.agents.sandbox.docker.docker_sandbox_provider:DockerSandboxProvider
+# .env (or shell env):
+ENGRAM_GATEWAY_SANDBOX_USE=engram.backend.agents.sandbox.docker.docker_sandbox_provider:DockerSandboxProvider
 ENGRAM_SANDBOX_EXECUTOR=local
 ```
 
@@ -700,7 +721,7 @@ DEEPSEEK_API_KEY=sk-xxx
 # Memory (L4 recall + L5 auto-consolidation)
 ENGRAM_MEMORY_USE=default
 ENGRAM_MEMORY_PHASE2_ENABLED=true
-ENGRAM_MEMORY_PHASE2_TURNS=10
+ENGRAM_MEMORY_PHASE2_TURNS=3
 
 # Skill (L1 base + L2 evolution + L3 eval)
 ENGRAM_SKILL_ENABLED=true
@@ -800,8 +821,8 @@ ENGRAM_MEMORY_PHASE2_TURNS=20
 
 **Only core skills loaded?**
 - By design: only `builtin_skills/core/` auto-loads at startup (12 skills)
-- Other categories (research/creative/software-development/productivity) are searchable via `/skill search <query>` or `skill_search` tool
-- Install externalskill install github:owner/repo`
+- Other categories (research/creative/software-development/productivity) are discoverable on demand via the agent's `skill_search` tool (and `/skill list [query]` lists/filters registered active skills)
+- Place custom skills as `skills/<name>/SKILL.md` and run `/skill list` or `/skill info <name>`
 
 **Skill search returns empty?**
 - Skill names/descriptions are in English — search with English keywords
@@ -837,16 +858,25 @@ ENGRAM_SANDBOX_IDLE_TIMEOUT=0     # never auto-destroy
 
 ## TUI Guide
 
-### Welcome View
+Engram's TUI uses an **Industrial Brutalism** visual language (`#0E0F10` carbon background, `#17191C` concrete surfaces, `#EA580C` / `#F97316` safety orange accents, sharp 90° borders, zero CSS transitions, and a pure-character Industrial Stencil `ENGRAM` logo).
 
-Centered logo + subtitle (version / mode / model) + centered input box + tip line. Switches to conversation view on first input.
+### Welcome View (Always-Welcome Startup)
+
+Every launch opens in Welcome View with the centered stencil logo, subtitle (`version · mode · model`), centered `#welcome-input` (automatically focused so typing + `Enter` immediately starts a new conversation), and tip bar. When existing Gateway sessions are detected, a clickable `[ ^K ] RESUME SESSION (N)` (or `[ ^K ] 恢复已有对话 (N)` in Chinese) button appears below the input box to open the `SessionSwitcher` without auto-jumping past the welcome screen.
 
 ### Conversation View
 
-- **Left log:** User messages (accent left-bar cards) + assistant answers (Markdown) + tool call lines + Thought fold rows
-- **Bottom input box:** Dark surface + accent left bar, with Build·model info line
-- **Status bar:** Left: running spinner. Right: token usage.
-- **Right panel** (wide screens ≥160 cols): Context / Compact / MCP / version info
+- **SpecHeader**: 2-row telemetry header — left displays the current session title only; right shows `[ONLINE]`/`[RECONNECTING]`/`[OFFLINE]` status, mode (`[DEFAULT]`/`[EXPERT]`), locale (`[ZH]`/`[EN]`), and cockpit shortcut badges.
+- **Left log**: User messages (safety-orange left-bar cards) + assistant answers (Markdown) + tool call lines + Thought fold rows + compact `/report` summary cards.
+- **Live execution panel (`#exec-panel`)**: Displays live `Round X/Y · thinking…` progress, active tool name, elapsed timer, and `Esc cancel` hint while a run is active.
+- **Bottom input box**: Concrete surface + heavy safety-orange left bar, per-command inline completion & non-insertable Usage hints, and `Build · model` info line.
+- **Status bar**: Left: running spinner / `Round X/Y · running`. Right: token usage & `[/help]`.
+- **Right SidePanel** (wide screens ≥160 cols): Hardware spec sheet showing `01 // GATEWAY`, `02 // CONTEXT`, `03 // SANDBOX`, and `04 // MCP`.
+
+### Bilingual Hot-Switch & Unified Settings
+
+- Run `/lang` (or `/lang zh` / `/lang en`) at any time to hot-switch the welcome view, `SpecHeader`, `StatusBar`, `SidePanel`, resume button, and command descriptions without restarting, while persisting `ENGRAM_LOCALE` to `.env`.
+- Press `Ctrl+B` to open the unified `.env` Settings panel (aligned with `/guide` fields for LLM providers, Tavily, Skill, MCP, Sandbox, and Long-Term Memory + Redis/Postgres tiers).
 
 ### Thought Folding
 
@@ -865,10 +895,10 @@ Hold `Shift` and drag to bypass Textual's mouse capture and use terminal-native 
 |---|---|
 | `Ctrl+K` | Session switcher — gateway session list + new session (fresh thread) |
 | `Ctrl+O` | Run timeline — run history + persisted event log |
-| `Ctrl+G` | Memory panel — stats + traces with hot/cold/forgotten tags |
+| `Ctrl+G` | Memory panel — stats + traces (`a` add / `s` consolidate / `d` delete / `c` clear) |
 | `Ctrl+U` | Inspector — model/mode/capabilities + context budget |
 | `Ctrl+N` | MCP panel |
-| `Ctrl+B` | Settings panel (API keys) |
+| `Ctrl+B` | Settings panel (local `.env`, aligned with `/guide`) |
 | `Ctrl+L` | Clear screen |
 | `Esc` | Close any overlay (works even while an input has focus) / interrupt a run |
 | `Ctrl+C` | Quit |
@@ -928,7 +958,7 @@ A: Skills are "research process knowledge" (know how) — prompt-level injection
 
 **Q: Will skill evolution modify my skill files?**
 
-A: Yes. When Layer 2 is enabled, `LLMMutator` varies skill text and creates new versions (version DAG). `GitRatchet` ensures auto-rollback on degradation. All changes are recorded in SQLite — `/skill history <name>` to view.
+A: Yes. When Layer 2 is enabled, `LLMMutator` varies skill text and creates new versions (version DAG). `GitRatchet` ensures auto-rollback on degradation. All changes are recorded in SQLite — run `/skill info <name>` to view recent evolutions and health metrics.
 
 **Q: How to disable all advanced features for simple chat?**
 
