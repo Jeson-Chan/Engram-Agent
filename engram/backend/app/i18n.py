@@ -83,9 +83,9 @@ _ZH_MESSAGES: dict[str, str] = {
     # ---- App runtime messages ----
     "app.command_busy": "⚠ 当前有命令执行中，请等待完成或按 Esc 取消",
     "app.research_busy": "⚠ 当前有研究任务运行中，请等待完成或按 Esc 取消后再执行命令",
-    "app.cmd_cancelled": "⏹ 命令已被用户取消。",
-    "app.run_interrupted": "⏹ 运行已被用户中断。",
-    "app.run_abandoned": "⏹ 运行已被用户放弃。",
+    "app.cmd_cancelled": "■ 命令已被用户取消。",
+    "app.run_interrupted": "■ 运行已被用户中断。",
+    "app.run_abandoned": "■ 运行已被用户放弃。",
     "app.session_created": "◈ 新会话已创建（thread {tid}）——从空对话开始",
     "app.session_header": "◈ 会话「{title}」（thread {tid}）",
     "app.empty_session": "（空会话）",
@@ -102,7 +102,7 @@ _ZH_MESSAGES: dict[str, str] = {
     "app.remote_guide_warn": "当前连接远端 Gateway：/guide 仅修改本机 .env，不会修改远端服务端配置。",
     "app.cmd_failed": "✗ 命令执行失败：{err}",
     "app.stream_incomplete": "⚠ 流式连接提前中断（{err}）——请查看 Run 面板或切换会话刷新快照。",
-    "app.gateway_cancelled": "⏹ 网关已取消当前运行。",
+    "app.gateway_cancelled": "■ 网关已取消当前运行。",
     "app.buffer_truncated": "⚠ 事件流缓冲已裁剪，正在从网关消息与 Run 快照刷新最新状态…",
     "app.latest_run": "最新 Run：{run_id} ({status})",
 
@@ -510,9 +510,9 @@ _EN_MESSAGES: dict[str, str] = {
     # ---- App runtime messages ----
     "app.command_busy": "⚠ A command is running; wait for completion or press Esc to cancel",
     "app.research_busy": "⚠ A research run is active; wait or press Esc before running commands",
-    "app.cmd_cancelled": "⏹ Command cancelled by user.",
-    "app.run_interrupted": "⏹ Run interrupted by user.",
-    "app.run_abandoned": "⏹ Run abandoned by user.",
+    "app.cmd_cancelled": "■ Command cancelled by user.",
+    "app.run_interrupted": "■ Run interrupted by user.",
+    "app.run_abandoned": "■ Run abandoned by user.",
     "app.session_created": "◈ New session created (thread {tid}) — starting fresh",
     "app.session_header": "◈ Session '{title}' (thread {tid})",
     "app.empty_session": "(empty session)",
@@ -529,7 +529,7 @@ _EN_MESSAGES: dict[str, str] = {
     "app.remote_guide_warn": "Connected to remote Gateway: /guide edits local .env only, not remote server config.",
     "app.cmd_failed": "✗ Command failed: {err}",
     "app.stream_incomplete": "⚠ Stream closed early ({err}) — check Run panel or switch sessions to refresh.",
-    "app.gateway_cancelled": "⏹ Run cancelled by gateway.",
+    "app.gateway_cancelled": "■ Run cancelled by gateway.",
     "app.buffer_truncated": "⚠ Event buffer truncated; refreshing snapshot from gateway messages & runs…",
     "app.latest_run": "Latest Run: {run_id} ({status})",
 

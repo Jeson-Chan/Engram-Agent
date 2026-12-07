@@ -894,7 +894,7 @@ class EngramTUI(CompletionHost, App):
             self._stop_activity_telemetry()
             try:
                 self.query_one(ConversationLog).write(
-                    Text("⏹ Command cancelled by user.", style=theme.ACCENT_WARN)
+                    Text("■ Command cancelled by user.", style=theme.ACCENT_WARN)
                 )
             except Exception:
                 pass
@@ -916,7 +916,7 @@ class EngramTUI(CompletionHost, App):
         """Cancel current run: notify Gateway POST /sessions/{id}/cancel + stop local SSE stream."""
         conv = self.query_one(ConversationLog)
         label = "interrupted" if action == "interrupt" else "abandoned"
-        conv.write(Text(f"⏹ Run {label} by user.", style=theme.ACCENT_WARN))
+        conv.write(Text(f"■ Run {label} by user.", style=theme.ACCENT_WARN))
         if self._gateway_session_id:
             self._send_gateway_cancel(self._gateway_session_id)
         worker = getattr(self, "_research_worker", None)
@@ -2022,7 +2022,7 @@ class EngramTUI(CompletionHost, App):
                         pass
                     break
                 if frame.event == "cancelled":
-                    conv.write(Text("⏹ Run cancelled by gateway.", style=theme.ACCENT_WARN))
+                    conv.write(Text("■ Run cancelled by gateway.", style=theme.ACCENT_WARN))
                     break
 
                 event = sse_frame_to_stream_event(frame)
