@@ -16,7 +16,11 @@ from typing import Any
 from rich.box import Box
 from rich.markdown import Markdown
 from rich.panel import Panel
+from rich.segment import Segment
+from rich.style import Style
 from rich.text import Text
+from textual.selection import Selection
+from textual.strip import Strip
 from textual.widgets import RichLog
 
 from engram.backend.app.cli.stream_handler import (
@@ -305,3 +309,55 @@ class ConversationLog(RichLog):
                 title=Text(str(r["tool"]), style=theme.TOOL_BLUE),
                 border_style=theme.BORDER,
             ))
+
+    def get_selection(self, selection: Selection) -> tuple[str, str] | None:
+        """Extract selected text from rendered Strip lines (CJK cell-width safe)."""
+        extracted: list[str] = []
+        for y in range(len(self.lines)):
+            span = selection.get_span(y)
+            if span is None:
+                continue
+            start_x, end_x = span
+            strip = self.lines[y]
+            cell_len = strip.cell_length
+            seg_start = max(0, min(cell_len, start_x))
+            seg_end = cell_len if end_x == -1 else max(0, min(cell_len, end_x))
+            if seg_end <= seg_start:
+                piece = ""
+            else:
+                piece = strip.crop(seg_start, seg_end).text
+                if end_x == -1:
+                    piece = piece.rstrip()
+            extracted.append(piece)
+
+        text = "\n".join(extracted).rstrip("\n")
+        return (text, "\n") if text else None
+
+    def render_line(self, y: int) -> Strip:
+        """Render a line with safety-orange selection highlight when selected."""
+        strip = super().render_line(y)
+        selection = self.text_selection
+        if selection is not None:
+            scroll_x, scroll_y = self.scroll_offset
+            span = selection.get_span(scroll_y + y)
+            if span is not None:
+                start_x, end_x = span
+                width = strip.cell_length
+                rel_start = max(0, min(width, start_x - scroll_x))
+                rel_end = width if end_x == -1 else max(0, min(width, end_x - scroll_x))
+                if rel_end > rel_start:
+                    parts: list[Strip] = []
+                    if rel_start > 0:
+                        parts.append(strip.crop(0, rel_start))
+                    mid = strip.crop(rel_start, rel_end)
+                    highlight = Style(bgcolor=theme.ACCENT_BRAND, color=theme.BG, bold=True)
+                    parts.append(
+                        Strip(
+                            Segment.apply_style(mid, post_style=highlight),
+                            mid.cell_length,
+                        )
+                    )
+                    if rel_end < width:
+                        parts.append(strip.crop(rel_end, width))
+                    return Strip.join(parts)
+        return strip

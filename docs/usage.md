@@ -160,7 +160,7 @@ Core gateway endpoints:
 engram
 ```
 
-Textual full-screen dual-state layout — always-welcome view (with `[ ^K ] RESUME SESSION (N)` when sessions exist) → conversation view.
+Textual full-screen dual-state layout — always-welcome view (press `Ctrl+K` anytime to resume existing sessions via `SessionSwitcher`) → conversation view.
 
 | Key | Action |
 |-----|--------|
@@ -175,7 +175,7 @@ Textual full-screen dual-state layout — always-welcome view (with `[ ^K ] RESU
 | `Ctrl+C` | Quit |
 | `Enter` | Send message / command |
 | `Ctrl+Enter` / `Alt+Enter` | Insert newline in multi-line input |
-| `Shift+Drag` | Select to copy (bypasses Textual mouse capture) |
+| `Drag` / `Shift+Drag` | Select text across welcome view & conversation log (safety-orange highlight) and auto-copy to system clipboard |
 
 ### 2. CLI Scrolling
 
@@ -862,7 +862,7 @@ Engram's TUI uses an **Industrial Brutalism** visual language (`#0E0F10` carbon 
 
 ### Welcome View (Always-Welcome Startup)
 
-Every launch opens in Welcome View with the centered stencil logo, subtitle (`version · mode · model`), centered `#welcome-input` (automatically focused so typing + `Enter` immediately starts a new conversation), and tip bar. When existing Gateway sessions are detected, a clickable `[ ^K ] RESUME SESSION (N)` (or `[ ^K ] 恢复已有对话 (N)` in Chinese) button appears below the input box to open the `SessionSwitcher` without auto-jumping past the welcome screen.
+Every launch opens in Welcome View with the centered stencil logo, subtitle (`version · mode · model`), centered `#welcome-input` (automatically focused so typing + `Enter` immediately starts a new conversation), and tip bar. Press `Ctrl+K` at any time to open `SessionSwitcher` and resume existing Gateway sessions without auto-jumping past the welcome screen.
 
 ### Conversation View
 
@@ -875,7 +875,7 @@ Every launch opens in Welcome View with the centered stencil logo, subtitle (`ve
 
 ### Bilingual Hot-Switch & Unified Settings
 
-- Run `/lang` (or `/lang zh` / `/lang en`) at any time to hot-switch the welcome view, `SpecHeader`, `StatusBar`, `SidePanel`, resume button, and command descriptions without restarting, while persisting `ENGRAM_LOCALE` to `.env`.
+- Run `/lang` (or `/lang zh` / `/lang en`) at any time to hot-switch the welcome view, `SpecHeader`, `StatusBar`, `SidePanel`, and command descriptions without restarting, while persisting `ENGRAM_LOCALE` to `.env`.
 - Press `Ctrl+B` to open the unified `.env` Settings panel (aligned with `/guide` fields for LLM providers, Tavily, Skill, MCP, Sandbox, and Long-Term Memory + Redis/Postgres tiers).
 
 ### Thought Folding
@@ -887,7 +887,7 @@ Reasoning tokens fold into a summary line: `+ Thought: 120ms`
 
 ### Copy
 
-Hold `Shift` and drag to bypass Textual's mouse capture and use terminal-native selection.
+Both direct drag and `Shift+drag` select text across the welcome view & conversation log (highlighted in safety orange) and automatically copy to the system clipboard (native OS clipboard + OSC 52, alongside terminal-native selection). Press `Esc` to clear the active selection.
 
 ### Research Cockpit Shortcuts
 

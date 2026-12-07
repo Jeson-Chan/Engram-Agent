@@ -170,7 +170,7 @@ engram
 | `Ctrl+C` | 退出 |
 | `Enter` | 发送消息或命令 |
 | `Ctrl+Enter` / `Alt+Enter` | 在多行输入框中插入换行 |
-| `Shift+拖动` | 选取复制（绕过 Textual 鼠标捕获） |
+| `拖动` / `Shift+拖动` | 跨欢迎页与对话区选取文本（安全橙高亮）并自动复制到系统剪贴板 |
 
 ### 2. 传统滚动 CLI
 
@@ -725,13 +725,13 @@ ENGRAM_SANDBOX_WSL_DISTRO=Ubuntu
 
 Engram TUI 采用 **Industrial Brutalism（工业野兽派）** 视觉语言：`#0E0F10` 碳黑底色、`#17191C` 混凝土卡片表面、`#EA580C` / `#F97316` 安全橙强调色、锐角 90° 边框、零动画过渡，以及纯字符 Industrial Stencil `ENGRAM` 标志。
 
-- **始终进入欢迎页 + `[ ^K ]` 恢复触发**：启动固定停留在欢迎页并聚焦 `#welcome-input`，直接输入回车即可开启全新对话；当检测到网关存在历史会话时，输入框下方显示可点击的 `[ ^K ] 恢复已有对话 (N)`（英文为 `[ ^K ] RESUME SESSION (N)`）按钮，点击或按 `Ctrl+K` 打开 `SessionSwitcher`。
+- **始终进入欢迎页 + `Ctrl+K` 恢复会话**：启动固定停留在欢迎页并聚焦 `#welcome-input`，直接输入回车即可开启全新对话；随时按 `Ctrl+K` 可打开 `SessionSwitcher` 查看并恢复已有网关会话。
 - **对话页与 `SpecHeader`**：顶部 2 行 `SpecHeader` 左侧仅展示当前会话标题，右侧展示 `[ONLINE]`/`[RECONNECTING]`/`[OFFLINE]`、模式（`[DEFAULT]`/`[EXPERT]`）、语言（`[ZH]`/`[EN]`）与快捷键徽章。
 - **实时 `#exec-panel` 与 `SidePanel`**：运行中 `#exec-panel` 实时显示 `Round X/Y · thinking…` 轮次与当前工具进度及 `Esc cancel` 提示；终端宽度 ≥160 列时右侧展开硬件规格表风格 `SidePanel`（`01 // GATEWAY`、`02 // CONTEXT`、`03 // SANDBOX`、`04 // MCP`）。
-- **中英文热切换与统一设置面板**：执行 `/lang [zh|en]` 可在不重启的情况下热刷新欢迎页、`SpecHeader`、状态栏、`SidePanel`、恢复按钮与命令描述并写回 `.env`；`Ctrl+B` 打开与 `/guide` 字段对齐的本机 `.env` 统一编辑面板（支持 LLM Provider、Tavily、Skill、MCP、Sandbox 与长期记忆/Redis/Postgres 配置）。
+- **中英文热切换与统一设置面板**：执行 `/lang [zh|en]` 可在不重启的情况下热刷新欢迎页、`SpecHeader`、状态栏、`SidePanel` 与命令描述并写回 `.env`；`Ctrl+B` 打开与 `/guide` 字段对齐的本机 `.env` 统一编辑面板（支持 LLM Provider、Tavily、Skill、MCP、Sandbox 与长期记忆/Redis/Postgres 配置）。
 - **Gateway-First 交互**：对话流、运行中 steer 注入（`/sessions/{id}/steer`）、`Esc` 中断取消（`/sessions/{id}/cancel`）、MCP 面板与驾驶舱面板（`Ctrl+K` / `Ctrl+O` / `Ctrl+G` / `Ctrl+U` / `Ctrl+N`）全部经由网关执行；`Ctrl+B` 设置面板与 `/guide` 明确限定为宿主机本地 `.env` 工具，不向远端网关写入配置。
 - **Thought 折叠**：`+ Thought: 120ms`，`/expand` 展开全文（或展开 `/report` 摘要全文），`/thinking off` 关闭。
-- **复制**：按住 `Shift` 拖动选取。
+- **复制**：支持直接拖动或 `Shift+拖动` 跨欢迎页与对话区选取文本（安全橙高亮），松开鼠标即自动写入系统剪贴板（原生 OS 剪贴板 + OSC 52，同时兼容终端原生选区）；按 `Esc` 清除当前选区。
 
 ---
 

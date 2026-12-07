@@ -42,6 +42,7 @@ from engram.backend.app.client.gateway_client import (
     sse_frame_to_stream_event,
 )
 from engram.backend.app.i18n import get_locale, t
+from engram.backend.app.tui.clipboard import copy_text_to_clipboard
 from engram.backend.app.tui.completion_host import CompletionHost
 from engram.backend.app.tui.spec_header import SpecHeader
 from engram.backend.app.tui.suggestion_popup import SuggestionPopup
@@ -170,32 +171,6 @@ class WelcomeView(Container):
     WelcomeView > InputRow > #welcome-input:focus {{
         border: heavy {theme.BORDER_FOCUS};
     }}
-    WelcomeView > ResumeRow {{
-        width: 100%;
-        height: auto;
-        align: center middle;
-        margin: 1 0 0 0;
-        display: none;
-    }}
-    WelcomeView > ResumeRow.has-sessions {{
-        display: block;
-    }}
-    WelcomeView > ResumeRow > #welcome-resume-btn {{
-        width: auto;
-        min-width: 28;
-        height: 3;
-        border: solid {theme.ACCENT_BRAND};
-        background: {theme.SURFACE};
-        color: {theme.ACCENT_BRAND};
-        padding: 0 2;
-        text-style: bold;
-    }}
-    WelcomeView > ResumeRow > #welcome-resume-btn:hover,
-    WelcomeView > ResumeRow > #welcome-resume-btn:focus {{
-        border: heavy {theme.BORDER_FOCUS};
-        background: {theme.ACCENT_BRAND};
-        color: {theme.BG};
-    }}
     WelcomeView > #tip {{
         width: 100%;
         text-align: center;
@@ -207,10 +182,6 @@ class WelcomeView(Container):
 
 class InputRow(Container):
     """欢迎页输入框的单独居中层——见 ``WelcomeView`` docstring 的对齐说明。"""
-
-
-class ResumeRow(Container):
-    """欢迎页会话恢复按钮的单子控件水平居中层——见 ``WelcomeView`` docstring 的对齐说明。"""
 
 
 class ConversationInput(TextArea):
@@ -551,7 +522,7 @@ class EngramTUI(CompletionHost, App):
         self._research_worker: Any = None
         self._reconnect_attempt: int = 0
         self._reconnect_timer: Any = None
-        self._available_sessions_count: int = 0
+        self._last_copied_selection: str = ""
         self.cli_state: dict[str, Any] = {
             "pending_expert_mode": None,
             "pending_report": None,
@@ -570,7 +541,6 @@ class EngramTUI(CompletionHost, App):
             "current_window": 128000,
             "mcp_count": 0,
             "msg_count": 0,
-            "session_count": 0,
             "sandbox_id": "",
             "sandbox_configured": False,
             "gateway_state": "connecting",
@@ -671,10 +641,6 @@ class EngramTUI(CompletionHost, App):
                 SuggestionPopup(id="welcome-completion"),
                 ConversationInput(placeholder=t("welcome.placeholder"), id="welcome-input"),
                 DraftSummary(self.draft, id="welcome-summary"),
-            ),
-            ResumeRow(
-                Button(t("welcome.resume_btn", count=0), id="welcome-resume-btn"),
-                id="welcome-resume-row",
             ),
             Static("", id="tip"),
         )
@@ -793,13 +759,6 @@ class EngramTUI(CompletionHost, App):
         except Exception:
             pass
         try:
-            self.query_one("#welcome-resume-btn", Button).label = t(
-                "welcome.resume_btn",
-                count=self._available_sessions_count,
-            )
-        except Exception:
-            pass
-        try:
             self.query_one("#input-info", Static).update(self._input_info())
         except Exception:
             pass
@@ -831,6 +790,9 @@ class EngramTUI(CompletionHost, App):
             if popup.visible:
                 popup.hide()
                 return
+        if getattr(self.screen, "selections", None):
+            self.screen.clear_selection()
+            return
         cmd_worker = getattr(self, "_active_command_worker", None)
         if self._active_task_kind == "command" or (cmd_worker is not None and cmd_worker.is_running):
             if cmd_worker is not None and cmd_worker.is_running:
@@ -945,36 +907,19 @@ class EngramTUI(CompletionHost, App):
         if not self.is_running:
             return
         try:
-            # 先立即应用 /status（确保警告、模型、在线状态不等 /sessions）
+            # 仅拉取 /status，保持启动停留在 welcome-mode
             self.call_from_thread(
                 self._apply_gateway_status,
                 data,
-                None,
                 error_kind,
                 error_hint,
             )
         except Exception:
             return
-        if (
-            isinstance(data, dict)
-            and self._first_input
-            and hasattr(self._gateway, "sessions")
-            and self.is_running
-        ):
-            try:
-                sessions = self._gateway.sessions(self._user_id)
-            except Exception:
-                sessions = None
-            if self.is_running:
-                try:
-                    self.call_from_thread(self._apply_welcome_sessions, sessions)
-                except Exception:
-                    pass
 
     def _apply_gateway_status(
         self,
         data: dict[str, Any] | None,
-        sessions: list[dict[str, Any]] | None = None,
         error_kind: str | None = None,
         error_hint: str = "",
     ) -> None:
@@ -1046,46 +991,24 @@ class EngramTUI(CompletionHost, App):
         self._refresh_spec_header()
         self._apply_mcp_count(int(self.cli_state.get("mcp_count", 0) or 0))
 
-        if isinstance(data, dict) and sessions is not None:
-            self._apply_welcome_sessions(sessions)
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        self._last_copied_selection = ""
 
-    def _apply_welcome_sessions(self, sessions: list[dict[str, Any]] | None) -> None:
-        count = len(sessions) if isinstance(sessions, list) else 0
-        self._available_sessions_count = count
-        self.cli_state["session_count"] = count
-        try:
-            btn = self.query_one("#welcome-resume-btn", Button)
-            btn.label = t("welcome.resume_btn", count=count)
-        except Exception:
-            pass
-        try:
-            row = self.query_one("#welcome-resume-row", ResumeRow)
-            if count > 0:
-                row.add_class("has-sessions")
-            else:
-                row.remove_class("has-sessions")
-        except Exception:
-            pass
+    def on_mouse_up(self, event: events.MouseUp) -> None:
+        self.call_after_refresh(self._copy_active_selection)
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Handle clickable welcome-page resume button."""
-        if event.button.id == "welcome-resume-btn":
-            self.action_session_switcher()
-
-    @work(thread=True, exclusive=True, group="welcome_sessions")
-    def _refresh_welcome_sessions(self) -> None:
-        """Refresh welcome-page session count after SessionSwitcher closes."""
-        if not self._gateway or not hasattr(self._gateway, "sessions") or not self.is_running:
+    def _copy_active_selection(self) -> None:
+        text = self.screen.get_selected_text() or ""
+        if not text and isinstance(self.focused, ConversationInput):
+            text = self.focused.selected_text or ""
+        if not text:
+            self._last_copied_selection = ""
             return
-        try:
-            sessions = self._gateway.sessions(self._user_id)
-        except Exception:
-            sessions = None
-        if self.is_running and sessions is not None:
-            try:
-                self.call_from_thread(self._apply_welcome_sessions, sessions)
-            except Exception:
-                pass
+        if text == self._last_copied_selection:
+            return
+        if copy_text_to_clipboard(text, app=self):
+            self._last_copied_selection = text
+            self.notify(t("clipboard.copied", count=len(text)), timeout=2)
 
     def _apply_mcp_count(self, count: int) -> None:
         tip = self.query_one("#tip", Static)
@@ -1233,8 +1156,6 @@ class EngramTUI(CompletionHost, App):
 
     def _on_session_picked(self, result: Any) -> None:
         if result is None:
-            if self.has_class("welcome-mode"):
-                self._refresh_welcome_sessions()
             return
         self._enter_conversation_mode()
         if result == "__new__":

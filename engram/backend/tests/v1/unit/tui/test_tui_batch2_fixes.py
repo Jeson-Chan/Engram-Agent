@@ -9,10 +9,14 @@ from io import StringIO
 from pathlib import Path
 from typing import Any
 
+from rich.color import Color
 from rich.console import Console
+from textual import events
 from textual.app import App
 from textual.containers import Container, Horizontal, VerticalScroll
-from textual.widgets import Button, Input, ListView, Static
+from textual.geometry import Offset
+from textual.selection import Selection
+from textual.widgets import Input, ListView, Static
 
 from engram.backend.app.cli.commands import handle_command
 from engram.backend.app.cli.main import _run_chat_async
@@ -26,7 +30,9 @@ from engram.backend.app.client.gateway_client import (
 )
 from engram.backend.app.i18n import get_locale, set_locale
 from engram.backend.app.tui import app as tui_app_mod
-from engram.backend.app.tui.app import ConversationInput, EngramTUI, ResumeRow
+from engram.backend.app.tui import clipboard as clipboard_mod
+from engram.backend.app.tui import theme as tui_theme
+from engram.backend.app.tui.app import ConversationInput, EngramTUI
 from engram.backend.app.tui.cockpit import (
     GatewayClient,
     InspectorPanel,
@@ -277,12 +283,12 @@ def test_tui_async_command_mutex_steer_and_esc_cancel() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. Always-welcome startup + [ ^K ] session resume trigger
+# 3. Always-welcome startup + Ctrl+K session resume
 # ---------------------------------------------------------------------------
 
 
-def test_tui_startup_always_welcome_and_session_resume_trigger() -> None:
-    """Startup stays in welcome mode even with existing sessions; [ ^K ] resumes on demand."""
+def test_tui_startup_always_welcome_and_ctrl_k_resume() -> None:
+    """Startup stays in welcome mode without resume button; Ctrl+K opens SessionSwitcher."""
 
     class _StatusGw:
         def __init__(self, session_list: list[dict[str, Any]]) -> None:
@@ -335,26 +341,26 @@ def test_tui_startup_always_welcome_and_session_resume_trigger() -> None:
         app = EngramTUI(gateway_client=gw, async_gateway_client=_HistoryAsyncGw())
         try:
             async with app.run_test(size=(100, 30)) as pilot:
-                row = app.query_one("#welcome-resume-row", ResumeRow)
-                btn = app.query_one("#welcome-resume-btn", Button)
-                assert await _wait_until(
-                    lambda: app.cli_state["gateway_state"] == "online"
-                    and app.cli_state["session_count"] == 2
-                    and row.has_class("has-sessions")
-                )
+                assert await _wait_until(lambda: app.cli_state["gateway_state"] == "online")
                 assert app.has_class("welcome-mode")
                 assert not app.has_class("conversation-mode")
                 assert app._gateway_session_id is None
                 assert app.focused is app.query_one("#welcome-input", ConversationInput)
-                assert "^K" in str(btn.label)
-                assert "(2)" in str(btn.label)
+                assert list(app.query("#welcome-resume-row")) == []
+                assert list(app.query("#welcome-resume-btn")) == []
+
+                tip_zh = str(app.query_one("#tip", Static).render())
+                assert "/help 帮助" in tip_zh
+                assert "Shift+拖动选取复制" in tip_zh
 
                 set_locale("en")
                 app.refresh_locale_ui()
-                assert "RESUME SESSION (2)" in str(btn.label)
                 await pilot.pause(0.05)
+                tip_en = str(app.query_one("#tip", Static).render())
+                assert "/help help" in tip_en
+                assert "Shift+drag to copy" in tip_en
 
-                await pilot.click("#welcome-resume-btn")
+                await pilot.press("ctrl+k")
                 assert await _wait_until(lambda: isinstance(app.screen, SessionSwitcher))
                 assert await _wait_until(
                     lambda: len(app.screen.query_one("#switcher-list", ListView).children) >= 2
@@ -375,13 +381,12 @@ def test_tui_startup_always_welcome_and_session_resume_trigger() -> None:
         app = EngramTUI(gateway_client=gw, async_gateway_client=_HistoryAsyncGw())
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause(0.1)
-            row = app.query_one("#welcome-resume-row", ResumeRow)
             assert app.cli_state["gateway_state"] == "online"
-            assert app.cli_state["session_count"] == 0
             assert app.has_class("welcome-mode")
             assert not app.has_class("conversation-mode")
             assert app._gateway_session_id is None
-            assert not row.has_class("has-sessions")
+            assert list(app.query("#welcome-resume-row")) == []
+            assert list(app.query("#welcome-resume-btn")) == []
 
     asyncio.run(check_with_sessions())
     asyncio.run(check_empty())
@@ -898,3 +903,157 @@ def test_thread_and_buffer_truncated_use_newest_runs_first() -> None:
         assert "cli-run-oldest" not in cli_out
 
     asyncio.run(check_cli_trunc())
+
+
+# ---------------------------------------------------------------------------
+# 11. ConversationLog selection extraction (CJK cell-width) & highlight
+# ---------------------------------------------------------------------------
+
+
+def test_conversation_log_selection_extract_cjk_and_highlight() -> None:
+    """ConversationLog extracts CJK/ASCII selections accurately and highlights in ACCENT_BRAND."""
+
+    class _ConvApp(App):
+        def compose(self):
+            yield ConversationLog()
+
+    async def check() -> None:
+        app = _ConvApp()
+        async with app.run_test(size=(80, 20)) as pilot:
+            conv = app.query_one(ConversationLog)
+            conv.write("Hello 工业风世界")
+            conv.write("Line 2 测试")
+            await pilot.pause()
+
+            # "Hello "(6) + "工"(2) + "业"(2) = 10 cells
+            single_sel = Selection(Offset(0, 0), Offset(10, 0))
+            assert conv.get_selection(single_sel) == ("Hello 工业", "\n")
+
+            # Multi-line: from cell 6 on line 0 ("工业风世界") to cell 9 on line 1 ("Line 2 测")
+            multi_sel = Selection(Offset(6, 0), Offset(9, 1))
+            assert conv.get_selection(multi_sel) == ("工业风世界\nLine 2 测", "\n")
+
+            app.screen.selections = {conv: single_sel}
+            strip = conv.render_line(0)
+            brand_color = Color.parse(tui_theme.ACCENT_BRAND)
+            assert any(
+                seg.style is not None and seg.style.bgcolor == brand_color
+                for seg in strip
+            )
+
+    asyncio.run(check())
+
+
+# ---------------------------------------------------------------------------
+# 12. EngramTUI drag / Shift+drag auto-copy & Esc clear selection
+# ---------------------------------------------------------------------------
+
+
+def test_tui_drag_and_shift_drag_auto_copy_to_clipboard(monkeypatch: Any) -> None:
+    """Dragging or Shift+dragging copies active selection and Esc clears selection."""
+    copied: list[tuple[str, Any]] = []
+
+    def _fake_copy(text: str, *, app: Any = None) -> bool:
+        copied.append((text, app))
+        return True
+
+    monkeypatch.setattr(tui_app_mod, "copy_text_to_clipboard", _fake_copy)
+
+    class _QuietGw:
+        def status(self) -> dict[str, Any]:
+            return {"model": "m", "mode": "lightweight", "mcp_tool_count": 0, "mcp": []}
+
+    async def check() -> None:
+        app = EngramTUI(gateway_client=_QuietGw())
+        async with app.run_test(size=(100, 30)) as pilot:
+            assert await _wait_until(lambda: app.cli_state["gateway_state"] == "online")
+            subtitle = app.query_one("#subtitle", Static)
+            sub_plain = app._welcome_subtitle().plain
+            app.screen.selections = {subtitle: Selection(Offset(0, 0), Offset(len(sub_plain), 0))}
+            subtitle.post_message(
+                events.MouseUp(
+                    subtitle,
+                    x=1,
+                    y=0,
+                    delta_x=0,
+                    delta_y=0,
+                    button=1,
+                    shift=False,
+                    meta=False,
+                    ctrl=False,
+                )
+            )
+            assert await _wait_until(lambda: len(copied) == 1)
+            assert copied[0] == (sub_plain, app)
+
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not app.screen.selections
+
+            app._enter_conversation_mode()
+            conv = app.query_one(ConversationLog)
+            conv.write("Alpha Beta 测试")
+            await pilot.pause()
+            app.screen.selections = {conv: Selection(Offset(0, 0), Offset(10, 0))}
+            conv.post_message(
+                events.MouseUp(
+                    conv,
+                    x=10,
+                    y=0,
+                    delta_x=0,
+                    delta_y=0,
+                    button=1,
+                    shift=True,
+                    meta=False,
+                    ctrl=False,
+                )
+            )
+            assert await _wait_until(lambda: len(copied) == 2)
+            assert copied[1] == ("Alpha Beta", app)
+
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not app.screen.selections
+
+    asyncio.run(check())
+
+
+# ---------------------------------------------------------------------------
+# 13. Clipboard helper invokes both native clipboard and OSC 52
+# ---------------------------------------------------------------------------
+
+
+def test_clipboard_helper_calls_osc52_and_native(monkeypatch: Any) -> None:
+    """copy_text_to_clipboard skips empty strings and invokes native + app.copy_to_clipboard."""
+    native_calls: list[str] = []
+
+    class _FakeApp:
+        def __init__(self) -> None:
+            self.osc52_calls: list[str] = []
+
+        def copy_to_clipboard(self, text: str) -> None:
+            self.osc52_calls.append(text)
+
+    monkeypatch.setattr(
+        clipboard_mod,
+        "_copy_native_clipboard",
+        lambda text: native_calls.append(text) or True,
+    )
+
+    fake_app = _FakeApp()
+    assert clipboard_mod.copy_text_to_clipboard("", app=fake_app) is False
+    assert native_calls == []
+    assert fake_app.osc52_calls == []
+
+    assert clipboard_mod.copy_text_to_clipboard("hello 工业风", app=fake_app) is True
+    assert native_calls == ["hello 工业风"]
+    assert fake_app.osc52_calls == ["hello 工业风"]
+
+    monkeypatch.setattr(
+        clipboard_mod,
+        "_copy_native_clipboard",
+        lambda text: native_calls.append(text) or False,
+    )
+    assert clipboard_mod.copy_text_to_clipboard("osc52 fallback", app=fake_app) is True
+    assert native_calls[-1] == "osc52 fallback"
+    assert fake_app.osc52_calls[-1] == "osc52 fallback"
