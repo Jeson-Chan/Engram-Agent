@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
@@ -29,6 +30,7 @@ from typing import Any
 
 DEFAULT_MAX_BUFFER_EVENTS = 2000
 DEFAULT_COMPLETED_TTL_SECONDS = 300.0
+DEFAULT_SSE_HEARTBEAT_SECONDS = 15.0
 
 
 class RunAlreadyActiveError(RuntimeError):
@@ -155,7 +157,12 @@ class RunStreamBuffer:
         self._notify_event = asyncio.Event()
         ev.set()
 
-    async def subscribe(self, *, after_seq: int = 0) -> AsyncIterator[str]:
+    async def subscribe(
+        self,
+        *,
+        after_seq: int = 0,
+        heartbeat_interval: float = DEFAULT_SSE_HEARTBEAT_SECONDS,
+    ) -> AsyncIterator[str]:
         """从 `after_seq` 之后按序重放缓冲事件，并衔接实时流直到终态。"""
         cursor = max(0, int(after_seq))
 
@@ -189,7 +196,14 @@ class RunStreamBuffer:
             if self._closed:
                 break
 
-            await waiter.wait()
+            if heartbeat_interval is not None and heartbeat_interval > 0:
+                try:
+                    await asyncio.wait_for(waiter.wait(), timeout=heartbeat_interval)
+                except asyncio.TimeoutError:
+                    if not self._closed:
+                        yield ": keepalive\n\n"
+            else:
+                await waiter.wait()
 
 
 @dataclass
@@ -202,6 +216,7 @@ class ActiveRun:
     terminal_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     terminal_status: str | None = None
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
+    thread_cancel_event: threading.Event = field(default_factory=threading.Event)
     task: asyncio.Task[Any] | None = None
     final_report: str = ""
     report_path: str | None = None

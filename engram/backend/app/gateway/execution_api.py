@@ -22,6 +22,9 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, Field
 
+from engram.backend.agents.multiagent.runtimes.subagent_runtime import (
+    subagent_execution_context,
+)
 from engram.backend.agents.runtime.checkpointer import get_checkpointer
 from engram.backend.app.gateway.stream_buffer import (
     RunAlreadyActiveError,
@@ -362,15 +365,29 @@ def mount_execution_routes(app: FastAPI) -> None:
                     knobs=payload.runtime_knobs(),
                 )
                 stream_client = EngramStreamClient(graph=graph, config=graph_cfg)
-                async for ev in stream_client.stream(prompt):
-                    if active.cancel_event.is_set() or not active.is_active:
-                        break
-                    ev_type = str(ev.get("type") or "message")
-                    if ev_type == "done":
-                        continue
-                    if ev_type == "answer" and ev.get("content"):
-                        answer_parts.append(str(ev["content"]))
-                    active.buffer.append(ev_type, dict(ev))
+                loop = asyncio.get_running_loop()
+
+                def _emit_subagent_progress(event_payload: dict[str, Any]) -> None:
+                    ev_type = str(event_payload.get("type") or "subagent_progress")
+                    data = {**event_payload, "run_id": active.run_id}
+                    try:
+                        loop.call_soon_threadsafe(active.buffer.append, ev_type, data)
+                    except RuntimeError:
+                        pass
+
+                with subagent_execution_context(
+                    cancel_event=active.thread_cancel_event,
+                    emit_progress=_emit_subagent_progress,
+                ):
+                    async for ev in stream_client.stream(prompt):
+                        if active.cancel_event.is_set() or not active.is_active:
+                            break
+                        ev_type = str(ev.get("type") or "message")
+                        if ev_type == "done":
+                            continue
+                        if ev_type == "answer" and ev.get("content"):
+                            answer_parts.append(str(ev["content"]))
+                        active.buffer.append(ev_type, dict(ev))
 
                 if active.cancel_event.is_set() or not active.is_active:
                     await exec_registry.finalize(
@@ -488,6 +505,7 @@ def mount_execution_routes(app: FastAPI) -> None:
             }
 
         active.cancel_event.set()
+        active.thread_cancel_event.set()
         runtime = getattr(app.state, "runtime", None)
         run_manager = getattr(runtime, "run_manager", None)
 

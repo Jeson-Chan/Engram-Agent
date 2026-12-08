@@ -24,6 +24,11 @@ class StreamEvent(_StreamEventBase, total=False):
     skills: list | None
     round: NotRequired[int | None]
     max_rounds: NotRequired[int | None]
+    subagent_id: NotRequired[str | None]
+    goal: NotRequired[str | None]
+    status: NotRequired[str | None]
+    step: NotRequired[int | None]
+    duration_seconds: NotRequired[float | None]
 
 
 def _strip_skills_leak(text: str) -> str:

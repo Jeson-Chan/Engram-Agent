@@ -110,6 +110,7 @@ class RuntimeStatus(BaseModel):
     startup_warnings: list[str] = Field(default_factory=list)
     default_max_loop_steps: int = 20
     reasoning_effort_supported: bool | None = None
+    multiagent: dict[str, Any] = Field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -309,6 +310,48 @@ def runtime_status_from_runtime(runtime: Any) -> RuntimeStatus:
     except Exception as exc:
         logger.debug("count_mcp_tools fallback to 0: %s", type(exc).__name__)
 
+    ma_cfg = getattr(runtime, "multiagent_config", None)
+    ma_setup = getattr(runtime, "multiagent_setup", None)
+    ma_registry = getattr(ma_setup, "specialist_registry", None) if ma_setup is not None else None
+    ma_tools = getattr(ma_setup, "specialist_tools", ()) if ma_setup is not None else ()
+    if ma_cfg is not None:
+        ma_enabled = bool(getattr(ma_cfg, "enabled", False))
+    else:
+        ma_enabled = bool(ma_registry is not None or ma_tools)
+
+    specialists: list[str] = []
+    if ma_enabled:
+        if ma_registry is not None and hasattr(ma_registry, "list_specialists"):
+            try:
+                specialists = [str(s) for s in ma_registry.list_specialists()]
+            except Exception:
+                specialists = (
+                    [str(s) for s in (getattr(ma_cfg, "specialists_use", ()) or ())]
+                    if ma_cfg is not None
+                    else []
+                )
+        elif ma_cfg is not None:
+            specialists = [str(s) for s in (getattr(ma_cfg, "specialists_use", ()) or ())]
+
+    raw_max_concurrent = getattr(ma_cfg, "max_concurrent", 3) if ma_cfg is not None else 3
+    max_concurrent = (
+        int(raw_max_concurrent)
+        if isinstance(raw_max_concurrent, int) and raw_max_concurrent > 0
+        else 3
+    )
+    subagent_tool_groups = (
+        [str(g) for g in (getattr(ma_cfg, "subagent_tool_groups", ()) or ())]
+        if ma_cfg is not None
+        else []
+    )
+    multiagent: dict[str, Any] = {
+        "enabled": ma_enabled,
+        "specialists": specialists,
+        "max_concurrent": max_concurrent,
+        "subagent_tool_groups": subagent_tool_groups,
+        "expert_only": True,
+    }
+
     tools: list[dict[str, Any]] = []
     try:
         from engram.backend.agents.agent_tools.available import get_available_tools
@@ -336,6 +379,9 @@ def runtime_status_from_runtime(runtime: Any) -> RuntimeStatus:
                     raw_tools.extend(mcp_extra)
             except Exception as exc:
                 logger.debug("mcp_manager.get_tools fallback: %s", type(exc).__name__)
+
+        if ma_enabled and isinstance(ma_tools, (list, tuple, set)):
+            raw_tools.extend(ma_tools)
 
         for tool in raw_tools:
             name = str(getattr(tool, "name", None) or tool)
@@ -434,4 +480,5 @@ def runtime_status_from_runtime(runtime: Any) -> RuntimeStatus:
         startup_warnings=startup_warnings,
         default_max_loop_steps=default_max_loop_steps,
         reasoning_effort_supported=reasoning_effort_supported,
+        multiagent=multiagent,
     )

@@ -168,3 +168,19 @@ def test_render_report_works(monkeypatch, tmp_path: Path):
     assert "能力矩阵" in output
     assert "连通性检查" in output
     assert "broken" in output
+
+
+def test_doctor_multiagent_reports_specialists_and_concurrency(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("ENGRAM_MULTIAGENT_ENABLED", "true")
+    monkeypatch.setenv("ENGRAM_MULTIAGENT_SPECIALISTS", "subagent,pi")
+    monkeypatch.setenv("ENGRAM_MULTIAGENT_MAX_CONCURRENT", "5")
+    report = doctor.build_report(tmp_path, probes=_probes())
+    ma = next(c for c in report.capabilities if c.key == "multiagent")
+    assert ma.state == "on"
+    assert "specialists=subagent,pi" in ma.detail
+    assert "max_concurrent=5" in ma.detail
+
+    monkeypatch.setenv("ENGRAM_MULTIAGENT_ENABLED", "false")
+    report_off = doctor.build_report(tmp_path, probes=_probes())
+    ma_off = next(c for c in report_off.capabilities if c.key == "multiagent")
+    assert ma_off.state == "off"

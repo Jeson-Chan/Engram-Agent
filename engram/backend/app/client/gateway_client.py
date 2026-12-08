@@ -79,7 +79,20 @@ def sse_frame_to_stream_event(frame: SSEFrame) -> dict[str, Any]:
     ev_type = str(frame.event or data.get("type") or "message")
     event: dict[str, Any] = dict(data)
     event["type"] = ev_type
-    if ev_type == "error":
+    if ev_type in ("subagent_start", "subagent_progress", "subagent_end"):
+        event["content"] = str(data.get("content") or data.get("summary_preview") or "")
+        event["tool_name"] = data.get("tool_name")
+        event["tool_args"] = data.get("tool_args")
+        event["tool_result"] = (
+            data.get("content") if ev_type == "subagent_end" else data.get("tool_result")
+        )
+        event["msg_id"] = data.get("msg_id")
+        event["subagent_id"] = data.get("subagent_id")
+        event["goal"] = data.get("goal")
+        event["status"] = data.get("status")
+        event["step"] = data.get("step")
+        event["duration_seconds"] = data.get("duration_seconds")
+    elif ev_type == "error":
         event["content"] = str(
             data.get("content")
             or data.get("error")

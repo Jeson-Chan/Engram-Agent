@@ -209,7 +209,18 @@ def build_report(
         ))
 
     if _env_true("ENGRAM_MULTIAGENT_ENABLED", default=True):
-        capabilities.append(Capability("multiagent", "MultiAgent 委派", "on", "已启用"))
+        from engram.backend.agents.multiagent.config import load_multiagent_config
+
+        ma_cfg = load_multiagent_config()
+        specialists = ",".join(ma_cfg.specialists_use) if ma_cfg.specialists_use else "none"
+        capabilities.append(
+            Capability(
+                "multiagent",
+                "MultiAgent 委派",
+                "on",
+                f"已启用（specialists={specialists}, max_concurrent={ma_cfg.max_concurrent}, 仅 Expert 模式）",
+            )
+        )
     else:
         capabilities.append(Capability("multiagent", "MultiAgent 委派", "off", "已显式关闭"))
 
