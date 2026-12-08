@@ -24,11 +24,29 @@ from engram.backend.agents.multiagent.config import (
 def test_config_defaults():
     c = MultiAgentConfig()
     assert c.enabled is True
-    assert "pi" in c.specialists_use  # P6: pi 作为默认 coding specialist
-    assert "codex" in c.specialists_use
+    assert c.specialists_use == ("subagent",)
+    assert c.max_concurrent == 3
     assert c.max_steps == 50
     assert c.subagent_max_steps == 20
-    assert c.specialists_pi_auto_install is True  # P6: 默认自动安装
+    assert c.specialists_pi_auto_install is False
+
+
+def test_load_config_defaults(monkeypatch):
+    for var in (
+        "ENGRAM_MULTIAGENT_ENABLED",
+        "ENGRAM_MULTIAGENT_SPECIALISTS",
+        "ENGRAM_MULTIAGENT_MAX_CONCURRENT",
+        "ENGRAM_MULTIAGENT_PI_AUTO_INSTALL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    c = load_multiagent_config()
+    assert c.enabled is True
+    assert c.specialists_use == ("subagent",)
+    assert c.max_concurrent == 3
+    assert c.specialists_pi_auto_install is False
+
+    monkeypatch.setenv("ENGRAM_MULTIAGENT_MAX_CONCURRENT", "0")
+    assert load_multiagent_config().max_concurrent == 1
 
 
 def test_config_frozen():
@@ -140,6 +158,7 @@ def test_setup_subagent_with_agent_factory(tmp_path):
     config = MultiAgentConfig(
         enabled=True,
         specialists_use=("subagent",),
+        max_concurrent=4,
         metrics_db_path=str(tmp_path / "test.db"),
     )
     setup = setup_multiagent(config, agent_factory=mock_factory)
@@ -148,6 +167,21 @@ def test_setup_subagent_with_agent_factory(tmp_path):
     assert setup.specialist_tools[0].name == "delegate_to_subagent"
     # subagent_provider not set separately (specialist handles it)
     assert setup.subagent_provider is None
+    sub_spec = setup.specialist_registry.get("subagent")
+    assert sub_spec._runtime._max_concurrent == 4
+
+
+def test_setup_standalone_subagent_passes_max_concurrent(tmp_path):
+    mock_factory = MagicMock(return_value=MagicMock())
+    config = MultiAgentConfig(
+        enabled=True,
+        specialists_use=(),
+        max_concurrent=5,
+        metrics_db_path=str(tmp_path / "test.db"),
+    )
+    setup = setup_multiagent(config, agent_factory=mock_factory)
+    assert setup.subagent_provider is not None
+    assert setup.subagent_provider._max_concurrent == 5
 
 
 def test_setup_unknown_specialist_skipped(tmp_path):

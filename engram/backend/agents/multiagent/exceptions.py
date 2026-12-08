@@ -103,6 +103,19 @@ class SubagentTimeoutError(SubagentError):
     """subagent 超时（timeout_seconds 触发中断）。"""
 
 
+class SubagentCancelledError(SubagentError):
+    """subagent 被父运行或用户取消。"""
+
+    def __init__(
+        self,
+        message: str = "subagent cancelled",
+        *,
+        details: dict | None = None,
+    ) -> None:
+        merged = {"cancelled": True, **(details or {})}
+        super().__init__(message, details=merged)
+
+
 class SubagentMaxStepsError(SubagentError):
     """subagent 超过 max_steps 限制（leaf role 递归控制，INV#4）。"""
 

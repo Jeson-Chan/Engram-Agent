@@ -121,3 +121,52 @@ def test_make_lead_agent_explicit_checkpointer_overrides_global() -> None:
         assert agent_default.graph is not None
     finally:
         cp_mod.reset_checkpointer()
+
+
+def test_specialist_tools_and_routing_gated_by_expert_mode(monkeypatch) -> None:
+    """Default 模式（expert_mode=False）不挂载 delegate_to_* 也不注入 <specialist_routing>；仅 expert_mode=True 挂载。"""
+    from unittest.mock import MagicMock
+
+    class _StubDelegateTool(BaseTool):
+        name: str = "delegate_to_subagent"
+        description: str = "stub delegate"
+
+        def _run(self, goal: str = "") -> str:
+            return "ok"
+
+    mock_sr = MagicMock()
+    mock_sr.list_specialists.return_value = ["subagent"]
+    registry = CapabilityRegistry(
+        models={"researcher": _fake_model()},
+        tools={"web_search_mcp": _StubTool()},
+        reporter=MarkdownReporter(),
+        artifact_store=object(),
+        specialist_registry=mock_sr,
+    )
+
+    captured: list[dict] = []
+
+    def _fake_create_agent(*, tools=None, system_prompt="", **kwargs):
+        captured.append({
+            "tool_names": [t.name for t in (tools or [])],
+            "system_prompt": system_prompt,
+        })
+        return MagicMock()
+
+    monkeypatch.setattr("engram.backend.agents.leader.factory.create_agent", _fake_create_agent)
+
+    make_lead_agent(
+        expert_mode=False,
+        capability_registry=registry,
+        specialist_tools=[_StubDelegateTool()],
+    )
+    assert "delegate_to_subagent" not in captured[-1]["tool_names"]
+    assert "<specialist_routing>" not in captured[-1]["system_prompt"]
+
+    make_lead_agent(
+        expert_mode=True,
+        capability_registry=registry,
+        specialist_tools=[_StubDelegateTool()],
+    )
+    assert "delegate_to_subagent" in captured[-1]["tool_names"]
+    assert "<specialist_routing>" in captured[-1]["system_prompt"]

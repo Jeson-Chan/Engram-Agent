@@ -110,8 +110,10 @@ class AppRuntime:
     artifact_server: Any = None
     skill_manager: Any = None
     multiagent_setup: MultiAgentSetup | None = None
+    multiagent_config: Any | None = None
     memory_worker: Any = None
     startup_warnings: list[str] = field(default_factory=list)
+    _runtime_holder: list[Any] | None = field(default=None, repr=False)
 
     def run_question(
         self,
@@ -186,7 +188,7 @@ class AppRuntime:
             "expert_mode": expert_mode,
             "thread_id": self.thread_id,
         })
-        return AppRuntime(
+        new_runtime = AppRuntime(
             config=new_config,
             capability_registry=self.capability_registry,
             run_manager=RunManager(
@@ -202,9 +204,14 @@ class AppRuntime:
             artifact_server=self.artifact_server,
             skill_manager=self.skill_manager,
             multiagent_setup=self.multiagent_setup,
+            multiagent_config=self.multiagent_config,
             memory_worker=self.memory_worker or get_memory_worker(),
             startup_warnings=list(self.startup_warnings),
+            _runtime_holder=self._runtime_holder,
         )
+        if self._runtime_holder is not None:
+            self._runtime_holder[0] = new_runtime
+        return new_runtime
 
     def reload_mcp_tools(self, *, refresh: bool = True) -> AppRuntime:
         """MCP 工具变更后刷新连接、同步能力注册表与治理元数据并重建 LeaderAgent graph。
@@ -288,7 +295,7 @@ class AppRuntime:
             memory_worker=get_memory_worker(),
         )
         self.thread_journal.append("mcp.tools_reloaded", {"thread_id": self.thread_id})
-        return AppRuntime(
+        new_runtime = AppRuntime(
             config=new_config,
             capability_registry=self.capability_registry,
             run_manager=self.run_manager,
@@ -301,9 +308,14 @@ class AppRuntime:
             artifact_server=self.artifact_server,
             skill_manager=self.skill_manager,
             multiagent_setup=self.multiagent_setup,
+            multiagent_config=self.multiagent_config,
             memory_worker=self.memory_worker or get_memory_worker(),
             startup_warnings=list(self.startup_warnings),
+            _runtime_holder=self._runtime_holder,
         )
+        if self._runtime_holder is not None:
+            self._runtime_holder[0] = new_runtime
+        return new_runtime
 
     def switch_model(self, provider: str, model: str | None = None) -> AppRuntime:
         """热切换 LLM provider/model。重建 researcher+reporter model + capability_registry
@@ -353,7 +365,7 @@ class AppRuntime:
             "model": model or "default",
             "thread_id": self.thread_id,
         })
-        return AppRuntime(
+        new_runtime = AppRuntime(
             config=self.config,
             capability_registry=new_registry,
             run_manager=self.run_manager,
@@ -366,9 +378,14 @@ class AppRuntime:
             artifact_server=self.artifact_server,
             skill_manager=self.skill_manager,
             multiagent_setup=self.multiagent_setup,
+            multiagent_config=self.multiagent_config,
             memory_worker=self.memory_worker or get_memory_worker(),
             startup_warnings=list(self.startup_warnings),
+            _runtime_holder=self._runtime_holder,
         )
+        if self._runtime_holder is not None:
+            self._runtime_holder[0] = new_runtime
+        return new_runtime
 
 
 def _load_sandbox_provider(config: AppConfig) -> Any:
@@ -465,6 +482,61 @@ def _build_eval_layer(skill_manager: Any, llm: Any) -> Any:
         judgment_analyzer=judgment_analyzer,
         task_judge=task_judge,
         runtime_tracker=runtime_tracker,
+    )
+
+
+_SUBAGENT_BLOCKED_TOOLS = frozenset({"save_memory", "present_files"})
+
+
+def _is_mcp_registry_tool(name: str, tool: Any) -> bool:
+    from langchain_core.tools import BaseTool
+    from engram.backend.agents.agent_tools.mcp_metadata import (
+        MCP_TOOL_METADATA_KEY,
+        is_mcp_tool,
+    )
+
+    if name == "web_search_mcp":
+        return True
+    if isinstance(tool, BaseTool):
+        return is_mcp_tool(tool)
+    meta = getattr(tool, "metadata", None)
+    return isinstance(meta, dict) and bool(meta.get(MCP_TOOL_METADATA_KEY))
+
+
+def _filter_registry_for_subagent(
+    reg: CapabilityRegistry,
+    tool_groups: tuple[str, ...],
+) -> CapabilityRegistry:
+    """Filter CapabilityRegistry for leaf subagent per ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS.
+
+    Always strips ``delegate_to_*``, ``save_memory``, and ``present_files``, and clears
+    ``specialist_registry``, ``subagent_provider``, and ``memory_provider`` so leaf
+    subagents remain isolated and cannot recursively spawn.
+    """
+    groups = {g.strip().lower() for g in tool_groups if g and g.strip()}
+    allow_all = "all" in groups
+    allow_core = allow_all or ("core" in groups)
+    allow_mcp = allow_all or ("mcp" in groups)
+
+    filtered_tools: dict[str, Any] = {}
+    for name, tool in (reg.tools or {}).items():
+        if name.startswith("delegate_to_") or name in _SUBAGENT_BLOCKED_TOOLS:
+            continue
+        if allow_all:
+            filtered_tools[name] = tool
+            continue
+        is_mcp = _is_mcp_registry_tool(name, tool)
+        if is_mcp and allow_mcp:
+            filtered_tools[name] = tool
+        elif not is_mcp and allow_core:
+            filtered_tools[name] = tool
+
+    return replace(
+        reg,
+        tools=filtered_tools,
+        specialist_registry=None,
+        subagent_provider=None,
+        memory_provider=None,
     )
 
 
@@ -664,16 +736,20 @@ def bootstrap_runtime(
 
     # Multi-Agent orchestration 装配 — enabled=false 时返空 setup（lead agent 行为不变）
     ma_config = load_multiagent_config()
+    runtime_holder: list[Any] = [None]
+    registry: CapabilityRegistry | None = None
 
     # Bug A 修复：注入 agent_factory 让 SubagentRuntime 可用（设计文档 46 §4.1）
     # _subagent_factory 构造 leaf-role lead agent（复用 lead agent 构造，但 leaf 不能再 delegate）。
-    # 闭包捕获本函数局部变量（registry / config / sandbox_provider / 各 middleware）。
+    # 通过 runtime_holder[0] 读取最新 AppRuntime，确保 /model、/mcp reload 与请求级切换自动生效。
     def _subagent_factory() -> Any:
         """Leaf-role lead agent factory for self-copy subagent.
 
         复用 lead agent 构造逻辑，但 leaf role 限制：
         - specialist_tools=None（leaf 看不到 delegate_to_* tool，不能再 spawn）
         - orchestration_middleware=None（leaf 不挂 OrchestrationMiddleware）
+        - _filter_registry_for_subagent 按 subagent_tool_groups 过滤并移除
+          delegate_to_* / save_memory / present_files
         这些限制让子 agent 无法递归 spawn（INVARIANT：max_spawn_depth=1 leaf-only MVP）。
 
         事件循环 bug 修复：checkpointer=InMemorySaver()——子 agent graph 经
@@ -686,20 +762,72 @@ def bootstrap_runtime(
         """
         from langgraph.checkpoint.memory import InMemorySaver
 
+        active_rt = runtime_holder[0]
+        active_config = active_rt.config if active_rt is not None else config
+        active_registry = (
+            active_rt.capability_registry if active_rt is not None else registry
+        )
+        if active_registry is None:
+            raise RuntimeError("capability_registry not initialized")
+        active_ma_config = (
+            getattr(active_rt, "multiagent_config", None)
+            if active_rt is not None
+            else None
+        ) or ma_config
+        active_expert = bool(
+            getattr(getattr(active_config, "runtime", None), "expert_mode", expert_mode)
+        )
+        active_sandbox = getattr(active_registry, "sandbox_provider", sandbox_provider)
+        active_artifact_server = (
+            active_rt.artifact_server if active_rt is not None else artifact_server
+        )
+        active_mcp_mgr = (
+            active_rt.mcp_manager if active_rt is not None else mcp_manager
+        )
+        active_skill_mgr = (
+            active_rt.skill_manager if active_rt is not None else skill_manager
+        )
+        tool_groups = tuple(
+            getattr(active_ma_config, "subagent_tool_groups", ("core",))
+        )
+        groups_set = {g.strip().lower() for g in tool_groups if g and g.strip()}
+        active_mcp_audit = (
+            (
+                active_mcp_mgr.get_audit_middleware()
+                if active_mcp_mgr is not None
+                else mcp_audit_middleware
+            )
+            if ("all" in groups_set or "mcp" in groups_set)
+            else None
+        )
+        active_skill_inj = (
+            active_skill_mgr.get_injection_middleware()
+            if active_skill_mgr is not None
+            else skill_injection_middleware
+        )
+        active_skill_metrics = (
+            active_skill_mgr.get_metrics_middleware()
+            if active_skill_mgr is not None
+            else skill_metrics_middleware
+        )
+        filtered_registry = _filter_registry_for_subagent(
+            active_registry, tool_groups
+        )
+
         return make_lead_agent(
-            expert_mode=expert_mode,
-            capability_registry=registry,
-            context_governance=config.context_governance,
-            sandbox_provider=sandbox_provider,
-            artifact_server=artifact_server,
-            mcp_audit_middleware=mcp_audit_middleware,
-            skill_injection_middleware=skill_injection_middleware,
-            skill_metrics_middleware=skill_metrics_middleware,
+            expert_mode=active_expert,
+            capability_registry=filtered_registry,
+            context_governance=active_config.context_governance,
+            sandbox_provider=active_sandbox,
+            artifact_server=active_artifact_server,
+            mcp_audit_middleware=active_mcp_audit,
+            skill_injection_middleware=active_skill_inj,
+            skill_metrics_middleware=active_skill_metrics,
             specialist_tools=None,              # leaf 不能再 delegate
             orchestration_middleware=None,     # leaf 不挂 OrchestrationMiddleware
-            memory_provider=memory_provider,
-            memory_config=config.memory,
-            memory_worker=get_memory_worker(),
+            memory_provider=None,              # leaf 隔离上下文，不挂载 save_memory
+            memory_config=None,
+            memory_worker=None,
             checkpointer=InMemorySaver(),       # 跨循环安全（见 docstring）
         )
 
@@ -784,7 +912,7 @@ def bootstrap_runtime(
         "tools_count": len(tools),
     })
 
-    return AppRuntime(
+    runtime = AppRuntime(
         config=config,
         capability_registry=registry,
         run_manager=RunManager(config),
@@ -797,6 +925,10 @@ def bootstrap_runtime(
         artifact_server=artifact_server,
         skill_manager=skill_manager,
         multiagent_setup=ma_setup,
+        multiagent_config=ma_config,
         memory_worker=memory_worker,
         startup_warnings=startup_warnings,
+        _runtime_holder=runtime_holder,
     )
+    runtime_holder[0] = runtime
+    return runtime

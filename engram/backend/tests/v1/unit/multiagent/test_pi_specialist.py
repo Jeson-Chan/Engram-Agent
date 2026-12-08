@@ -90,14 +90,15 @@ def test_config_pi_fields():
     assert hasattr(c, "specialists_pi_model")
     assert hasattr(c, "specialists_pi_thinking_level")
     assert c.specialists_pi_provider == ""
-    assert c.specialists_pi_auto_install is True
+    assert c.specialists_pi_auto_install is False
     assert c.specialists_pi_thinking_level == "medium"
 
 
-def test_config_specialists_use_contains_pi():
-    """specialists_use 默认含 pi（作为默认 coding specialist）。"""
+def test_config_specialists_use_default_subagent_only():
+    """specialists_use 默认仅含 subagent（pi 需显式启用）。"""
     c = MultiAgentConfig()
-    assert "pi" in c.specialists_use
+    assert c.specialists_use == ("subagent",)
+    assert "pi" not in c.specialists_use
 
 
 def test_config_frozen_with_pi_fields():

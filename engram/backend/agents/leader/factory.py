@@ -285,10 +285,10 @@ def make_lead_agent(
         if isinstance(tool, BaseTool) and tool.name not in seen_names:
             seen_names.add(tool.name)
             tools.append(tool)
-    # multiagent specialist tools（delegate_to_*）
-    if specialist_tools:
+    # multiagent specialist tools（delegate_to_*）：仅 expert_mode=True 挂载，default 模式保持轻量
+    if resolved_expert and specialist_tools:
         for tool in specialist_tools:
-            if isinstance(tool, BaseTool) and tool not in tools:
+            if isinstance(tool, BaseTool) and tool.name not in seen_names:
                 seen_names.add(tool.name)
                 tools.append(tool)
     if memory_provider is not None and "save_memory" not in seen_names:
@@ -329,7 +329,9 @@ def make_lead_agent(
             ),
             system_prompt=apply_prompt_template(
                 expert_mode=resolved_expert,
-                specialist_registry=_safe_get_specialist_registry(registry),
+                specialist_registry=(
+                    _safe_get_specialist_registry(registry) if resolved_expert else None
+                ),
                 skills_enabled=skill_injection_middleware is not None,
                 memory_enabled=(memory_provider is not None or "save_memory" in seen_names),
             ),

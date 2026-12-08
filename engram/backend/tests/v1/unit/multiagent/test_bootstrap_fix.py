@@ -91,7 +91,33 @@ def test_specialist_routing_section_empty_when_no_specialists():
 
 
 def test_specialist_routing_section_returns_routing_when_specialists():
-    """specialist_registry 非空时返 <specialist_routing> 段。"""
+    """specialist_registry 非空时返 <specialist_routing> 段，且不重复 delegate_to_subagent。"""
+    mock_registry = MagicMock()
+    mock_registry.list_specialists.return_value = ["codex", "claude", "subagent"]
+    section = _build_specialist_routing_section(mock_registry)
+
+    assert "<specialist_routing>" in section
+    assert "delegate_to_codex" in section
+    assert "delegate_to_claude" in section
+    assert section.count("- delegate_to_subagent:") == 1
+    assert "Delegation Principles" in section
+    assert "coding tasks" in section
+
+
+def test_specialist_routing_section_subagent_only_omits_coding_guidance():
+    """仅注册 subagent 时，不重复列出 delegate_to_subagent，也不引导委派不存在的 coding specialist。"""
+    mock_registry = MagicMock()
+    mock_registry.list_specialists.return_value = ["subagent"]
+    section = _build_specialist_routing_section(mock_registry)
+
+    assert "<specialist_routing>" in section
+    assert section.count("- delegate_to_subagent:") == 1
+    assert "coding specialist" not in section
+    assert "parallel research subtasks" in section
+
+
+def test_specialist_routing_section_coding_only_omits_subagent():
+    """仅注册 coding specialist 时不注入不存在的 delegate_to_subagent 条目。"""
     mock_registry = MagicMock()
     mock_registry.list_specialists.return_value = ["codex", "claude"]
     section = _build_specialist_routing_section(mock_registry)
@@ -99,8 +125,7 @@ def test_specialist_routing_section_returns_routing_when_specialists():
     assert "<specialist_routing>" in section
     assert "delegate_to_codex" in section
     assert "delegate_to_claude" in section
-    assert "delegate_to_subagent" in section
-    assert "Delegation Principles" in section
+    assert "delegate_to_subagent" not in section
     assert "coding tasks" in section
 
 

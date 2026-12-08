@@ -24,9 +24,32 @@ def _build_specialist_routing_section(specialist_registry: Any | None) -> str:
         return ""
 
     # 构造 specialist 行（每个 specialist 一行，含 delegate_to_<name> tool 名）
-    # 注意：SpecialistAgent Protocol 无 description 属性，用 name 推导描述
-    specialist_lines = [f"- delegate_to_{name}: delegate coding task to {name} specialist" for name in specialists]
-    specialist_lines.append("- delegate_to_subagent: isolated context + parallel subtasks (Engram self-copy)")
+    # 注意："subagent" 是 self-copy 研究子代理，不归类为 coding specialist，避免重复列出 delegate_to_subagent
+    coding_specialists = [n for n in specialists if n != "subagent"]
+    has_subagent = "subagent" in specialists
+
+    specialist_lines = [
+        f"- delegate_to_{name}: delegate coding task to {name} specialist"
+        for name in coding_specialists
+    ]
+    if has_subagent:
+        specialist_lines.append(
+            "- delegate_to_subagent: isolated context + parallel research subtasks (Engram self-copy)"
+        )
+
+    principles: list[str] = []
+    if coding_specialists:
+        principles.append(
+            "- **coding tasks** (write/modify/test code) → delegate to coding specialist, don't write yourself"
+        )
+    principles.append(
+        "- **research / multi-source gathering / reasoning** → do it yourself (core capability)"
+    )
+    if has_subagent:
+        principles.append(
+            "- **parallel research subtasks / task decomposition** → use `delegate_to_subagent` for isolated-context parallel execution"
+        )
+    principles.append("- **simple Q&A** → answer directly")
 
     return f"""
 <specialist_routing>
@@ -36,11 +59,7 @@ You have the following specialist agents available for delegation:
 
 ## Delegation Principles（按任务类型路由）
 
-- **coding tasks** (write/modify/test code) → delegate to coding specialist, don't write yourself
-- **research / multi-source gathering / reasoning** → do it yourself (core capability)
-- **parallel subtasks of same type** → delegate_to_subagent (isolated context, batch)
-- **simple Q&A** → answer directly
-- **task decomposition** → use delegate_to_subagent for parallel isolated context
+{chr(10).join(principles)}
 
 ## When NOT to delegate
 

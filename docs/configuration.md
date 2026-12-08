@@ -60,7 +60,7 @@
 | `ENGRAM_MEMORY_USE` | （空） | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/tui/settings_screen.py` | 记忆主 Provider（空=禁用；default=Markdown+BM25） |
 | `ENGRAM_MULTIAGENT_AUTO_APPROVE` | True | `engram/backend/agents/multiagent/config.py` | specialist 调用自动批准 |
 | `ENGRAM_MULTIAGENT_DB_PATH` | .engram/multiagent.db | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_ENABLED` | True | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/cli/doctor.py` | MultiAgent 总开关 |
+| `ENGRAM_MULTIAGENT_ENABLED` | True | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/tui/settings_screen.py` | MultiAgent 总开关 |
 | `ENGRAM_MULTIAGENT_HEALTH_THRESHOLD` | 0.4 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
 | `ENGRAM_MULTIAGENT_L2_COOLDOWN` | 3600.0 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
 | `ENGRAM_MULTIAGENT_L2_CRON_HOURS` | 6.0 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
@@ -68,18 +68,18 @@
 | `ENGRAM_MULTIAGENT_L2_MODEL` | — | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
 | `ENGRAM_MULTIAGENT_L3_ENABLED` | False | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
 | `ENGRAM_MULTIAGENT_L3_JUDGE_MODEL` | — | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_MAX_CONCURRENT` | 1 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
+| `ENGRAM_MULTIAGENT_MAX_CONCURRENT` | 3 | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | MultiAgent 配置 |
 | `ENGRAM_MULTIAGENT_MAX_STEPS` | 50 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
 | `ENGRAM_MULTIAGENT_MIN_INVOKED` | 5 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
 | `ENGRAM_MULTIAGENT_PI_API_KEY` | （空） | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/agents/multiagent/redaction.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_PI_AUTO_INSTALL` | True | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
+| `ENGRAM_MULTIAGENT_PI_AUTO_INSTALL` | False | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
 | `ENGRAM_MULTIAGENT_PI_MODEL` | （空） | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
 | `ENGRAM_MULTIAGENT_PI_PROVIDER` | （空） | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
 | `ENGRAM_MULTIAGENT_PI_THINKING` | medium | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
 | `ENGRAM_MULTIAGENT_SPECIALISTS` | — | `engram/backend/agents/multiagent/config.py` | 启用的 specialist 列表 |
 | `ENGRAM_MULTIAGENT_SUBAGENT_MAX_STEPS` | 20 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
 | `ENGRAM_MULTIAGENT_SUBAGENT_TIMEOUT` | 300 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS` | — | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
+| `ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS` | — | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | MultiAgent 配置 |
 | `ENGRAM_MULTIAGENT_TIMEOUT` | 600 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
 | `ENGRAM_PG_DSN` | — | `engram/backend/agents/runtime/pg_checkpointer.py`<br>`engram/backend/agents/runtime/run_store.py` | 网关 Postgres DSN |
 | `ENGRAM_PROVIDER` | （空） | `engram/backend/app/gateway/execution_api.py`<br>`engram/backend/app/gateway/views.py` | 默认 LLM Provider 覆盖（请求仅传 model 时使用） |

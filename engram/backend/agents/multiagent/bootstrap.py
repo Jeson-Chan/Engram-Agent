@@ -214,7 +214,14 @@ def _load_specialist(
         from engram.backend.agents.multiagent.summarizers.result.self_copy_result_summarizer import (
             SelfCopyResultSummarizer,
         )
-        runtime = SubagentRuntime(agent_factory=agent_factory) if agent_factory else SubagentRuntime()
+        runtime = (
+            SubagentRuntime(
+                agent_factory=agent_factory,
+                max_concurrent=config.max_concurrent,
+            )
+            if agent_factory
+            else SubagentRuntime(max_concurrent=config.max_concurrent)
+        )
         return (
             SubagentSpecialist(runtime=runtime),
             SelfCopyContextSummarizer(),
@@ -273,7 +280,10 @@ def setup_multiagent(
     subagent_provider: SubagentRuntime | None = None
     if agent_factory is not None and "subagent" not in config.specialists_use:
         # Only create standalone delegate_to_subagent tool if "subagent" not already a specialist
-        subagent_provider = SubagentRuntime(agent_factory=agent_factory)
+        subagent_provider = SubagentRuntime(
+            agent_factory=agent_factory,
+            max_concurrent=config.max_concurrent,
+        )
         from engram.backend.agents.multiagent.summarizers.context.self_copy_context_summarizer import (
             SelfCopyContextSummarizer,
         )
