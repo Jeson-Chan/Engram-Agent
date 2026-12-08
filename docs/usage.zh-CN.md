@@ -377,13 +377,22 @@ ENGRAM_MEMORY_USE=default
 
 ## 多 Agent
 
-Engram 可以将子任务委派给外部 coding agent（specialist）和内部自身副本（subagent）。
+Engram 在 **Expert** 模式下默认开箱即用支持内置 **Subagent** 并行研究（`Default` 轻量模式保持精简、不挂载多 Agent 工具），同时支持按需显式启用外部 coding agent（**Specialist**：`pi`、`codex`、`claude`）。
 
-### 启用
+### 默认能力与按需启用
+
+默认配置（`ENGRAM_MULTIAGENT_ENABLED=true`）仅挂载零外部依赖的内置 `subagent`（`ENGRAM_MULTIAGENT_SPECIALISTS=subagent`），在 **Expert** 模式下自动提供 `delegate_to_subagent`：
+
+- **隔离上下文**：通过 `context_summary` 与 `success_criteria` 传递聚焦摘要，避免父对话历史污染子代理
+- **共享沙箱**：通过 `state["sandbox"]` 复用父 Agent 的 `sandbox_id`
+- **并行扇出**：单轮多个 `delegate_to_subagent` 调用并行执行，受 `ENGRAM_MULTIAGENT_MAX_CONCURRENT`（默认 `3`）限制
+- **流式可观测与控制**：网关推送 `subagent_start` / `subagent_progress` / `subagent_end` SSE 事件及 `15s` 保活心跳；`#exec-panel` 实时展示运行状态，`ConversationLog` 输出紧凑竖条卡片并支持 `/expand` 查看完整结果，`Esc` 可联动取消子代理；`Ctrl+U`（Inspector）与 `Ctrl+B`（设置面板）提供状态查看与本机 `.env` 配置
+
+外部 coding specialist（`pi`、`codex`、`claude`）默认不启用，需在 `ENGRAM_MULTIAGENT_SPECIALISTS` 中显式指定（且 `ENGRAM_MULTIAGENT_PI_AUTO_INSTALL=false` 默认关闭自动安装）：
 
 ```env
 ENGRAM_MULTIAGENT_ENABLED=true
-ENGRAM_MULTIAGENT_SPECIALISTS=pi,codex,claude,subagent
+ENGRAM_MULTIAGENT_SPECIALISTS=subagent,pi,codex,claude
 ```
 
 ### 配置
@@ -391,7 +400,10 @@ ENGRAM_MULTIAGENT_SPECIALISTS=pi,codex,claude,subagent
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
 | `ENGRAM_MULTIAGENT_ENABLED` | 多 Agent 总开关 | `true` |
-| `ENGRAM_MULTIAGENT_SPECIALISTS` | specialist 列表（逗号分隔） | `pi,codex,claude,subagent` |
+| `ENGRAM_MULTIAGENT_SPECIALISTS` | 启用的 specialist 列表（逗号分隔） | `subagent` |
+| `ENGRAM_MULTIAGENT_MAX_CONCURRENT` | 最大并发 Subagent 数 | `3` |
+| `ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS` | Subagent 工具权限组 | `core` |
+| `ENGRAM_MULTIAGENT_PI_AUTO_INSTALL` | 缺失时是否自动安装 `pi` CLI | `false` |
 | `ENGRAM_MULTIAGENT_AUTO_APPROVE` | 自动批准 specialist 调用 | `true` |
 | `ENGRAM_MULTIAGENT_L2_ENABLED` | L2 演化层 | `false` |
 | `ENGRAM_MULTIAGENT_L3_ENABLED` | L3 评估层 | `false` |
@@ -679,19 +691,20 @@ ENGRAM_MEMORY_PHASE2_TURNS=20
 
 ### 多 Agent
 
-**Pi specialist 没出现？**
-1. `pi` CLI 已安装：`pi --version`（或 `npm install -g @earendil-works/pi-coding-agent`）
-2. API key 可用：`.env` 里有 `DEEPSEEK_API_KEY`（自动检测）
-3. 查看启动日志中 `[PiSpecialist]` 消息
+**Subagent 委派（Expert 模式）：**
+- 当 `ENGRAM_MULTIAGENT_ENABLED=true` 时，仅在 **Expert** 模式下自动启用（`Default` 轻量模式保持精简、不挂载 `delegate_to_subagent`）
+- Agent 调用 `delegate_to_subagent(goal=..., context_summary=..., success_criteria=...)`，并按 `ENGRAM_MULTIAGENT_MAX_CONCURRENT`（默认 `3`）并行调度子代理
+- `#exec-panel` 实时展示运行中子代理与心跳保活（`15s`），`ConversationLog` 展示紧凑起止卡片并支持 `/expand` 展开全文，`Esc` 支持取消传播，`Ctrl+U` / `Ctrl+B` 可查看状态与修改配置
 
-**触发 specialist 委派：**
-- Agent 自动调 `delegate_to_specialist(goal=..., success_criteria=...)` 处理子任务
-- `ENGRAM_MULTIAGENT_AUTO_APPROVE=true` — 无需人工确认
-- 或手动：输入"用 pi 写一个 Python 脚本..."
+**按需启用外部 Specialist（`pi` / `codex` / `claude`）：**
+1. 在 `ENGRAM_MULTIAGENT_SPECIALISTS` 中显式配置（如 `ENGRAM_MULTIAGENT_SPECIALISTS=pi,subagent`）
+2. 确认已安装对应 CLI（如 `pi --version`，或 `npm install -g @earendil-works/pi-coding-agent`；默认 `ENGRAM_MULTIAGENT_PI_AUTO_INSTALL=false`）
+3. API key 可用：`.env` 中有 `DEEPSEEK_API_KEY`（自动检测）或 `ENGRAM_MULTIAGENT_PI_API_KEY`
+4. Agent 自动调 `delegate_to_specialist(goal=..., success_criteria=...)` 处理编码子任务（`ENGRAM_MULTIAGENT_AUTO_APPROVE=true` 无需人工确认）
 
 **Subagent vs Specialist：**
-- **Subagent** = Engram 自身副本（同 LLM，隔离 context，共享 sandbox）— 适合 Engram 能力范围内的子任务
-- **Specialist** = 外部 CLI agent（pi/codex/claude，各自 LLM，共享 sandbox）— 适合需要专业工具的编码任务
+- **Subagent** = Engram 自身副本（同 LLM，通过 `context_summary` + `success_criteria` 隔离上下文，共享 sandbox，默认 `core` 工具组）— Expert 模式默认启用
+- **Specialist** = 外部 CLI agent（`pi`/`codex`/`claude`，各自 LLM，共享 sandbox）— 通过 `ENGRAM_MULTIAGENT_SPECIALISTS` 按需开启
 
 ### Skill 系统
 

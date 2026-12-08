@@ -1384,6 +1384,21 @@ class InspectorPanel(CockpitPanel):
             lines.append(Text(t("cockpit.inspector.skills_count", count=len(status.get("skills") or []))))
             lines.append(Text(t("cockpit.inspector.mcp_count", count=len(status.get("mcp") or []))))
 
+        ma = (
+            (status.get("multiagent") if isinstance(status, dict) else None)
+            or self._cli_state.get("multiagent")
+            or {}
+        )
+        if isinstance(ma, dict) and ma:
+            if ma.get("enabled", True):
+                specs = ",".join(str(s) for s in (ma.get("specialists") or ["subagent"]))
+                conc = ma.get("max_concurrent", 3)
+                scope = "Expert" if ma.get("expert_only", True) else "All"
+                summary = f"on ({specs} · max={conc} · {scope})"
+            else:
+                summary = "off"
+            lines.append(Text(t("cockpit.inspector.multiagent", summary=summary)))
+
         tokens = self._cli_state.get("current_tokens") or 0
         window_override = self._cli_state.get("context_window")
         window = window_override or self._cli_state.get("current_window") or 0

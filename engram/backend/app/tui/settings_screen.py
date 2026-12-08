@@ -20,6 +20,8 @@ from engram.backend.agents.config.provider_profile import ProviderProfile
 from engram.backend.app.i18n import get_locale, set_locale, t
 from engram.backend.app.tui import theme
 from engram.backend.app.tui.env_schema import (
+    DEFAULT_MULTIAGENT_MAX_CONCURRENT,
+    DEFAULT_MULTIAGENT_TOOL_GROUPS,
     DEFAULT_PG_DSN,
     DEFAULT_PHASE2_TURNS,
     DEFAULT_REDIS_URL,
@@ -154,6 +156,8 @@ class SettingsScreen(ModalScreen[bool]):
                 "ENGRAM_MEMORY_PHASE2_TURNS",
                 "ENGRAM_REDIS_URL",
                 "ENGRAM_MEMORY_PG_DSN",
+                "ENGRAM_MULTIAGENT_MAX_CONCURRENT",
+                "ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS",
             ]
         )
 
@@ -170,6 +174,10 @@ class SettingsScreen(ModalScreen[bool]):
             "true"
             if _read_env("ENGRAM_MEMORY_PHASE2_ENABLED").lower() == "true"
             else "false"
+        )
+        raw_ma_enabled = _read_env("ENGRAM_MULTIAGENT_ENABLED").lower()
+        self._initial_values["ENGRAM_MULTIAGENT_ENABLED"] = (
+            "false" if raw_ma_enabled in ("false", "0", "no", "off") else "true"
         )
         self._initial_values["ENGRAM_MEMORY_USE"] = _read_env("ENGRAM_MEMORY_USE")
         self._initial_values["ENGRAM_SANDBOX_USE"] = _read_env("ENGRAM_SANDBOX_USE")
@@ -353,6 +361,36 @@ class SettingsScreen(ModalScreen[bool]):
                     self._fields["ENGRAM_MEMORY_PG_DSN"] = pg_input
                     yield pg_input
 
+                # 5. 多 Agent 并行研究
+                with Vertical(classes="settings-section"):
+                    yield Static(t("settings.sec5"), classes="section-title")
+                    ma_on = self._initial_values.get("ENGRAM_MULTIAGENT_ENABLED", "true") == "true"
+                    ma_sw = Switch(value=ma_on, id="toggle-ENGRAM_MULTIAGENT_ENABLED")
+                    self._toggles["ENGRAM_MULTIAGENT_ENABLED"] = ma_sw
+                    with Horizontal(classes="toggle-row"):
+                        yield Static(t("settings.multiagent_enabled"), classes="field-label")
+                        yield ma_sw
+
+                    yield Static(t("settings.multiagent_max_concurrent"), classes="field-label")
+                    ma_conc_input = Input(
+                        value=self._drafts.get("ENGRAM_MULTIAGENT_MAX_CONCURRENT", ""),
+                        placeholder=DEFAULT_MULTIAGENT_MAX_CONCURRENT,
+                        id="input-ENGRAM_MULTIAGENT_MAX_CONCURRENT",
+                        classes="field-input",
+                    )
+                    self._fields["ENGRAM_MULTIAGENT_MAX_CONCURRENT"] = ma_conc_input
+                    yield ma_conc_input
+
+                    yield Static(t("settings.multiagent_tool_groups"), classes="field-label")
+                    ma_groups_input = Input(
+                        value=self._drafts.get("ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS", ""),
+                        placeholder=DEFAULT_MULTIAGENT_TOOL_GROUPS,
+                        id="input-ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS",
+                        classes="field-input",
+                    )
+                    self._fields["ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS"] = ma_groups_input
+                    yield ma_groups_input
+
             yield Static(t("settings.scope_note"), id="settings-scope-note")
             with Container(id="settings-actions"):
                 yield Button(t("settings.save_btn"), id="save-btn", variant="primary")
@@ -435,7 +473,12 @@ class SettingsScreen(ModalScreen[bool]):
             if cur != init or bool(init):
                 overrides[env_key] = cur
 
-        for env_key in ("ENGRAM_SKILL_ENABLED", "ENGRAM_MCP_ENABLED", "ENGRAM_MEMORY_PHASE2_ENABLED"):
+        for env_key in (
+            "ENGRAM_SKILL_ENABLED",
+            "ENGRAM_MCP_ENABLED",
+            "ENGRAM_MEMORY_PHASE2_ENABLED",
+            "ENGRAM_MULTIAGENT_ENABLED",
+        ):
             sw = self._toggles.get(env_key)
             if sw is not None:
                 overrides[env_key] = "true" if sw.value else "false"

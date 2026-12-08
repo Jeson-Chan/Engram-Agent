@@ -149,8 +149,8 @@ class ConversationLog(RichLog):
         """StreamEvent → rich renderable，写入 RichLog。"""
         etype = event["type"]
 
-        # budget_update：不渲染到对话区，仅更新外部 cli_state（由 App 处理）
-        if etype == "budget_update":
+        # budget_update / subagent_progress：不渲染到对话区（由 App 更新状态栏或 #exec-panel）
+        if etype in ("budget_update", "subagent_progress"):
             return
 
         # 新轮首个事件时清上一轮 state
@@ -197,6 +197,10 @@ class ConversationLog(RichLog):
                 t("conv.compaction_done", content=event["content"], saved=saved),
                 style=theme.TEXT_DIM,
             ))
+        elif etype == "subagent_start":
+            self._render_subagent_start(event)
+        elif etype == "subagent_end":
+            self._render_subagent_end(event)
 
     def _render_thinking(self, event: StreamEvent | dict[str, Any]) -> None:
         """thinking——仅累积 buffer，不实时输出。与 CLI StreamRenderer 一致：
@@ -293,6 +297,46 @@ class ConversationLog(RichLog):
 
     def _render_error(self, event: StreamEvent | dict[str, Any]) -> None:
         self.write(Text(f"✗ {event['content']}", style=theme.ACCENT_ERROR))
+
+    def _render_subagent_start(self, event: StreamEvent | dict[str, Any]) -> None:
+        """Render compact left-bar notice when a subagent is dispatched."""
+        sid = str(event.get("subagent_id") or "sub")
+        goal = str(event.get("goal") or "").strip()
+        preview = f"{goal[:87]}…" if len(goal) > 90 else goal
+        line = Text()
+        line.append("┃ ", style=theme.ACCENT_BRAND)
+        line.append(f"{t('conv.subagent_start')} [{sid}]", style=f"bold {theme.ACCENT_BRAND}")
+        if preview:
+            line.append(f" · {preview}", style=theme.TEXT_SECONDARY)
+        self.write(line)
+
+    def _render_subagent_end(self, event: StreamEvent | dict[str, Any]) -> None:
+        """Render compact subagent completion line and store full output for /expand."""
+        sid = str(event.get("subagent_id") or "sub")
+        status = str(event.get("status") or "completed").lower()
+        try:
+            duration = float(event.get("duration_seconds") or 0.0)
+        except (TypeError, ValueError):
+            duration = 0.0
+        full_content = str(event.get("content") or event.get("tool_result") or "").strip()
+        compact = " ".join(full_content.split())
+        preview = f"{compact[:117]}…" if len(compact) > 120 else compact
+
+        if status == "completed":
+            mark, style, label = "✓", theme.ACCENT_SUCCESS, t("conv.subagent_done")
+        elif status == "cancelled":
+            mark, style, label = "■", theme.ACCENT_WARN, t("conv.subagent_cancelled")
+        else:
+            mark, style, label = "✗", theme.ACCENT_ERROR, t("conv.subagent_failed")
+
+        line = Text()
+        line.append("┃ ", style=style)
+        line.append(f"{mark} {label} [{sid}] · {duration:.1f}s", style=style)
+        if preview:
+            line.append(f" — {preview}", style=theme.TEXT_DIM)
+        self.write(line)
+        if full_content:
+            self.state["tool_results"].append({"tool": f"subagent:{sid}", "result": full_content})
 
     def expand_last_round(self) -> None:
         """展开上一轮 Thought + 工具结果全文。"""

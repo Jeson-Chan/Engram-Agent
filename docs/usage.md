@@ -433,13 +433,22 @@ ENGRAM_MEMORY_USE=default
 
 ## Multi-Agent
 
-Engram can delegate sub-tasks to external coding agents (specialists) and internal self-copies (subagents).
+Engram supports zero-config internal self-copies (**Subagent**) out of the box in **Expert** mode (`Default` lightweight mode stays lean without multi-agent overhead), and can also delegate coding sub-tasks to opt-in external coding agents (**Specialists**: `pi`, `codex`, `claude`).
 
-### Enable
+### Default & Opt-In Configuration
+
+By default (`ENGRAM_MULTIAGENT_ENABLED=true`), Engram mounts only the builtin `subagent` (`ENGRAM_MULTIAGENT_SPECIALISTS=subagent`), requires zero external CLI/API setup, and exposes `delegate_to_subagent` in **Expert** mode:
+
+- **Isolated context**: pass `context_summary` and `success_criteria` so subagents stay focused without inheriting noisy parent history
+- **Shared sandbox**: inherits parent `sandbox_id` via `state["sandbox"]`
+- **Parallel fan-out**: multiple `delegate_to_subagent` calls run concurrently up to `ENGRAM_MULTIAGENT_MAX_CONCURRENT` (default `3`)
+- **Streaming & observability**: emits `subagent_start` / `subagent_progress` / `subagent_end` SSE events plus `15s` keepalive heartbeats; live progress appears in `#exec-panel`, compact notices and full `/expand` results appear in `ConversationLog`, `Esc` cancels active subagents, and `Ctrl+U` (Inspector) / `Ctrl+B` (Settings) expose status and local `.env` controls
+
+External specialists (`pi`, `codex`, `claude`) remain opt-in by explicitly setting `ENGRAM_MULTIAGENT_SPECIALISTS` (auto-install is disabled by default: `ENGRAM_MULTIAGENT_PI_AUTO_INSTALL=false`):
 
 ```env
 ENGRAM_MULTIAGENT_ENABLED=true
-ENGRAM_MULTIAGENT_SPECIALISTS=pi,codex,claude,subagent
+ENGRAM_MULTIAGENT_SPECIALISTS=subagent,pi,codex,claude
 ```
 
 ### Configuration
@@ -447,7 +456,10 @@ ENGRAM_MULTIAGENT_SPECIALISTS=pi,codex,claude,subagent
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `ENGRAM_MULTIAGENT_ENABLED` | Multi-agent master switch | `true` |
-| `ENGRAM_MULTIAGENT_SPECIALISTS` | Specialist list (comma-separated) | `pi,codex,claude,subagent` |
+| `ENGRAM_MULTIAGENT_SPECIALISTS` | Enabled specialists (comma-separated) | `subagent` |
+| `ENGRAM_MULTIAGENT_MAX_CONCURRENT` | Max concurrent subagents | `3` |
+| `ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS` | Tool permission groups for subagents | `core` |
+| `ENGRAM_MULTIAGENT_PI_AUTO_INSTALL` | Auto-install `pi` CLI if missing | `false` |
 | `ENGRAM_MULTIAGENT_AUTO_APPROVE` | Auto-approve specialist calls | `true` |
 | `ENGRAM_MULTIAGENT_L2_ENABLED` | L2 evolution layer | `false` |
 | `ENGRAM_MULTIAGENT_L3_ENABLED` | L3 eval layer | `false` |
@@ -803,19 +815,20 @@ ENGRAM_MEMORY_PHASE2_TURNS=20
 
 ### Multi-Agent
 
-**Pi specialist not showing?**
-1. `pi` CLI installed: `pi --version` (or `npm install -g @earendil-works/pi-coding-agent`)
-2. API key available: `DEEPSEEK_API_KEY` in `.env` (auto-detected)
-3. Check startup log for `[PiSpecialist]` messages
+**Subagent delegation (Expert mode):**
+- Activated automatically in **Expert** mode when `ENGRAM_MULTIAGENT_ENABLED=true` (`Default` lightweight mode keeps prompt/tools lean without `delegate_to_subagent`)
+- Agent calls `delegate_to_subagent(goal=..., context_summary=..., success_criteria=...)` and fans out parallel subagents up to `ENGRAM_MULTIAGENT_MAX_CONCURRENT` (`3` by default)
+- Live subagent activity streams to `#exec-panel` (with `15s` keepalive heartbeats), compact start/end cards render in `ConversationLog` (run `/expand` for full output), `Esc` propagates cancellation, and `Ctrl+U` / `Ctrl+B` inspect and configure multi-agent settings
 
-**Trigger specialist delegation:**
-- Agent automatically calls `delegate_to_specialist(goal=..., success_criteria=...)` when it determines a sub-task needs a coding specialist
-- `ENGRAM_MULTIAGENT_AUTO_APPROVE=true` — no human confirmation needed
-- Or manually: type "use pi to write a Python script that..."
+**Opt-in external specialists (`pi` / `codex` / `claude`):**
+1. Explicitly add them to `ENGRAM_MULTIAGENT_SPECIALISTS` (e.g., `ENGRAM_MULTIAGENT_SPECIALISTS=pi,subagent`)
+2. Ensure the CLI is installed (e.g., `pi --version`, or `npm install -g @earendil-works/pi-coding-agent`; `ENGRAM_MULTIAGENT_PI_AUTO_INSTALL=false` by default)
+3. API key available: `DEEPSEEK_API_KEY` in `.env` (auto-detected) or `ENGRAM_MULTIAGENT_PI_API_KEY`
+4. Agent calls `delegate_to_specialist(goal=..., success_criteria=...)`; `ENGRAM_MULTIAGENT_AUTO_APPROVE=true` requires no human confirmation
 
 **Subagent vs Specialist:**
-- **Subagent** = Engram self-copy (same LLM, isolated context, shared sandbox) — for sub-tasks within Engram's capability
-- **Specialist** = External CLI agent (pi/codex/claude, own LLM, shared sandbox) — for coding tasks needing specialized tools
+- **Subagent** = Engram self-copy (same LLM, isolated `context_summary` + `success_criteria`, shared sandbox, `core` tool group by default) — enabled by default in Expert mode
+- **Specialist** = External CLI agent (`pi`/`codex`/`claude`, own LLM, shared sandbox) — opt-in via `ENGRAM_MULTIAGENT_SPECIALISTS` for specialized coding tasks
 
 ### Skill System
 

@@ -23,6 +23,8 @@ SANDBOX_OPTIONS: tuple[tuple[str, str], ...] = (
 DEFAULT_PHASE2_TURNS = "3"
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
 DEFAULT_PG_DSN = "postgresql://engram:engram@localhost:5432/engram"
+DEFAULT_MULTIAGENT_MAX_CONCURRENT = "3"
+DEFAULT_MULTIAGENT_TOOL_GROUPS = "core"
 
 
 def editable_provider_profiles() -> list[ProviderProfile]:

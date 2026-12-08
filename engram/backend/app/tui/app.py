@@ -608,6 +608,7 @@ class EngramTUI(CompletionHost, App):
         self._telemetry_timer: Any = None
         self._telemetry_tick: int = 0
         self._exec_state: dict[str, Any] | None = None
+        self._active_subagents: dict[str, dict[str, Any]] = {}
         self._run_start_time: float | None = None
         self._last_copied_selection: str = ""
         self.cli_state: dict[str, Any] = {
@@ -636,6 +637,7 @@ class EngramTUI(CompletionHost, App):
             "skills": [],
             "available_models": [],
             "tools": [],
+            "multiagent": {},
             "user_id": user_id,
             "current_round": 0,
             "max_rounds": 0,
@@ -1050,6 +1052,7 @@ class EngramTUI(CompletionHost, App):
                 )
             if "reasoning_effort_supported" in data:
                 self.cli_state["reasoning_effort_supported"] = data["reasoning_effort_supported"]
+            self.cli_state["multiagent"] = dict(data.get("multiagent") or {})
             self._startup_warnings = [str(w) for w in (data.get("startup_warnings") or [])]
             self._emit_startup_warnings()
         else:
@@ -1200,6 +1203,7 @@ class EngramTUI(CompletionHost, App):
 
     def _reset_session_metrics(self) -> None:
         """切换或新建会话时重置上一会话的用量/沙箱/消息计数指标。"""
+        self._active_subagents.clear()
         self.cli_state["current_tokens"] = 0
         self.cli_state["current_fraction"] = 0.0
         self.cli_state["sandbox_id"] = ""
@@ -2055,6 +2059,35 @@ class EngramTUI(CompletionHost, App):
                     self._update_exec_panel(event)
                 if event.get("type") in ("tool_start", "tool_end"):
                     self._update_exec_panel(event)
+                etype = event.get("type")
+                if etype == "subagent_start":
+                    sid_key = str(event.get("subagent_id") or f"sub-{len(self._active_subagents)}")
+                    self._active_subagents[sid_key] = {
+                        "goal": event.get("goal") or "",
+                        "tool_name": "",
+                        "step": 0,
+                    }
+                    self._render_exec_panel()
+                elif etype == "subagent_progress":
+                    sid_key = str(event.get("subagent_id") or "")
+                    if sid_key:
+                        entry = self._active_subagents.setdefault(
+                            sid_key,
+                            {"goal": "", "tool_name": "", "step": 0},
+                        )
+                        if event.get("tool_name") is not None:
+                            entry["tool_name"] = str(event.get("tool_name") or "")
+                        if event.get("step") is not None:
+                            try:
+                                entry["step"] = int(event.get("step") or 0)
+                            except (TypeError, ValueError):
+                                pass
+                        self._render_exec_panel()
+                elif etype == "subagent_end":
+                    sid_key = str(event.get("subagent_id") or "")
+                    if sid_key:
+                        self._active_subagents.pop(sid_key, None)
+                        self._render_exec_panel()
                 conv.render_event(event)
 
         except asyncio.CancelledError:
@@ -2116,6 +2149,7 @@ class EngramTUI(CompletionHost, App):
     def _stop_activity_telemetry(self) -> None:
         """Stop hardware pulse timer and clear running indicators in StatusBar & #exec-panel."""
         self._stop_activity_telemetry_timer()
+        self._active_subagents.clear()
         self._exec_state = None
         self._run_start_time = None
         self._telemetry_tick = 0
@@ -2185,8 +2219,27 @@ class EngramTUI(CompletionHost, App):
         out.append(f"{pulse} ", style=f"bold {theme.ACCENT_BRAND}")
         phase = str(state.get("phase") or "running")
         tool_name = str(state.get("tool_name") or "")
+        active_subs = self._active_subagents
 
-        if thinking_t0 is not None and phase != "command":
+        if active_subs and phase != "command":
+            if len(active_subs) == 1:
+                info = next(iter(active_subs.values()))
+                detail = str(
+                    info.get("tool_name")
+                    or (f"step {info['step']}" if info.get("step") else "")
+                    or "running"
+                )
+                out.append(
+                    f"{round_prefix}{t('exec.subagent_single', detail=detail)}",
+                    style=theme.ACCENT_BRAND,
+                )
+            else:
+                out.append(
+                    f"{round_prefix}{t('exec.subagents_active', count=len(active_subs))}",
+                    style=theme.ACCENT_BRAND,
+                )
+            out.append(f" · {clock} · Esc cancel", style=theme.TEXT_DIM)
+        elif thinking_t0 is not None and phase != "command":
             t_sec = max(0.0, time.monotonic() - float(thinking_t0))
             spin = _SPINNER_FRAMES[self._telemetry_tick % len(_SPINNER_FRAMES)]
             if round_prefix:

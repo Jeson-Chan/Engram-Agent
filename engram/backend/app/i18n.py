@@ -79,6 +79,10 @@ _ZH_MESSAGES: dict[str, str] = {
     "conv.steer_injected": "已注入插话：{content}",
     "conv.compaction_triggered": "[压缩] 已触发 {tool}",
     "conv.compaction_done": "[压缩] 完成 {content}（已保存={saved}）",
+    "conv.subagent_start": "子代理派发",
+    "conv.subagent_done": "子代理完成",
+    "conv.subagent_failed": "子代理失败",
+    "conv.subagent_cancelled": "子代理已取消",
 
     # ---- App runtime messages ----
     "app.command_busy": "⚠ 当前有命令执行中，请等待完成或按 Esc 取消",
@@ -156,6 +160,8 @@ _ZH_MESSAGES: dict[str, str] = {
     "exec.round_progress": "第 {cur}/{max} 轮",
     "exec.running_tool": "执行工具：{name}",
     "exec.thinking": "思考中…",
+    "exec.subagents_active": "{count} 个子代理运行中",
+    "exec.subagent_single": "子代理 [{detail}]",
 
     # ---- Command descriptions (/help & completion) ----
     "cmd./help.desc": "显示帮助与快捷键",
@@ -389,6 +395,7 @@ _ZH_MESSAGES: dict[str, str] = {
     "cockpit.inspector.effort_unsupported": "（当前 provider 不支持）",
     "cockpit.inspector.knobs_line": "轮数预算：{rounds}  思考强度：{effort}{supported}  窗口覆写：{window}",
     "cockpit.inspector.knobs_effort_auto": "auto（provider 默认）",
+    "cockpit.inspector.multiagent": "多 Agent 委派: {summary}",
     "cockpit.inspector.caps_unavailable": "能力矩阵不可用：{err}",
     "cockpit.inspector.caps_retry": "提示：按 r 强制刷新重试",
     "cockpit.caps.heading": "能力矩阵（engram doctor 同源）",
@@ -458,6 +465,10 @@ _ZH_MESSAGES: dict[str, str] = {
     "settings.phase2_turns": "沉淀间隔轮数 (ENGRAM_MEMORY_PHASE2_TURNS)",
     "settings.redis_url": "热层 Redis (ENGRAM_REDIS_URL)",
     "settings.pg_dsn": "冷层 Postgres (ENGRAM_MEMORY_PG_DSN)",
+    "settings.sec5": "5. 多 Agent 并行研究 (Expert 模式)",
+    "settings.multiagent_enabled": "启用内置 Subagent",
+    "settings.multiagent_max_concurrent": "最大并发 Subagent 数 (ENGRAM_MULTIAGENT_MAX_CONCURRENT)",
+    "settings.multiagent_tool_groups": "Subagent 工具权限组 (ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS)",
     "settings.scope_note": "提示：仅修改本机 .env；需重启 Gateway（本地托管退出重进 / Docker 重启 gateway 容器）生效；远端网关需同步服务端配置。",
     "settings.save_btn": "保存 (Ctrl+S)",
     "settings.saved_notice": "已保存本机 .env；需重启 Gateway（本地托管退出重进 / Docker 重启 gateway 容器）生效；远端网关需同步服务端配置。",
@@ -506,6 +517,10 @@ _EN_MESSAGES: dict[str, str] = {
     "conv.steer_injected": "Steer injected: {content}",
     "conv.compaction_triggered": "[compaction] {tool} triggered",
     "conv.compaction_done": "[compaction] done {content} (saved={saved})",
+    "conv.subagent_start": "Subagent",
+    "conv.subagent_done": "Subagent done",
+    "conv.subagent_failed": "Subagent failed",
+    "conv.subagent_cancelled": "Subagent cancelled",
 
     # ---- App runtime messages ----
     "app.command_busy": "⚠ A command is running; wait for completion or press Esc to cancel",
@@ -583,6 +598,8 @@ _EN_MESSAGES: dict[str, str] = {
     "exec.round_progress": "Round {cur}/{max}",
     "exec.running_tool": "Running tool: {name}",
     "exec.thinking": "Thinking…",
+    "exec.subagents_active": "{count} subagents active",
+    "exec.subagent_single": "Subagent [{detail}]",
 
     # ---- Command descriptions (/help & completion) ----
     "cmd./help.desc": "Show this help and keyboard shortcuts",
@@ -816,6 +833,7 @@ _EN_MESSAGES: dict[str, str] = {
     "cockpit.inspector.effort_unsupported": " (unsupported by provider)",
     "cockpit.inspector.knobs_line": "Rounds: {rounds}  Effort: {effort}{supported}  Window override: {window}",
     "cockpit.inspector.knobs_effort_auto": "auto (provider default)",
+    "cockpit.inspector.multiagent": "Multi-Agent: {summary}",
     "cockpit.inspector.caps_unavailable": "Capabilities unavailable: {err}",
     "cockpit.inspector.caps_retry": "Tip: press r to force refresh",
     "cockpit.caps.heading": "Capabilities (engram doctor)",
@@ -885,6 +903,10 @@ _EN_MESSAGES: dict[str, str] = {
     "settings.phase2_turns": "Consolidation Interval (ENGRAM_MEMORY_PHASE2_TURNS)",
     "settings.redis_url": "Hot Tier Redis (ENGRAM_REDIS_URL)",
     "settings.pg_dsn": "Cold Tier Postgres (ENGRAM_MEMORY_PG_DSN)",
+    "settings.sec5": "5. Multi-Agent Parallel Research (Expert Mode)",
+    "settings.multiagent_enabled": "Enable Builtin Subagent",
+    "settings.multiagent_max_concurrent": "Max Concurrent Subagents (ENGRAM_MULTIAGENT_MAX_CONCURRENT)",
+    "settings.multiagent_tool_groups": "Subagent Tool Groups (ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS)",
     "settings.scope_note": "Note: edits local .env only; restart Gateway (relaunch locally or restart Docker gateway) to apply; remote gateways need server sync.",
     "settings.save_btn": "Save (Ctrl+S)",
     "settings.saved_notice": "Saved local .env; restart Gateway (relaunch locally or restart Docker gateway) to apply; remote gateways need server sync.",
