@@ -22,9 +22,17 @@ def open_lock_file(lock_path: Path):
     """打开锁文件。自动创建父目录。
 
     Returns:
-        已打开的文件对象（append 模式）。
+        已打开的文件对象（Windows 下确保至少 1 字节占位供 msvcrt.locking 使用）。
     """
     lock_path.parent.mkdir(parents=True, exist_ok=True)
+    if fcntl is None:
+        fh = open(lock_path, "a+b")
+        fh.seek(0, 2)
+        if fh.tell() == 0:
+            fh.write(b"\0")
+            fh.flush()
+        fh.seek(0)
+        return fh
     return open(lock_path, "a", encoding="utf-8")
 
 

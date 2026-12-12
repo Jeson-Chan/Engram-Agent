@@ -35,6 +35,13 @@ class SandboxConfig:
     executor: Literal["local", "wsl"] = "local"
     wsl_distro: str | None = None
     wsl_user: str | None = None
+    local_profile: Literal["dev", "container"] = "dev"
+    workspace_mount: str = ""
+    workspace_mount_target: str = "/mnt/engram/project"
+    workspace_mount_read_only: bool = False
+    sandbox_url: str = ""
+    allowed_commands: tuple[str, ...] = ()
+    blocked_commands: tuple[str, ...] = ()
 
 
 STARTUP_ONLY_FIELDS: set[str] = {"sandbox"}

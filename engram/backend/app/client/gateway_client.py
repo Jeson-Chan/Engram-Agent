@@ -333,6 +333,34 @@ class GatewayClient:
         self._check_status(resp, context="status")
         return resp.json()
 
+    def install_pi_cli(self) -> dict[str, Any]:
+        resp = self._send(
+            lambda: self._client.post(
+                "/multiagent/pi/install", headers=self._headers(), timeout=310.0
+            ),
+            context="install_pi_cli",
+        )
+        self._check_status(resp, context="install_pi_cli")
+        return resp.json()
+
+    def get_config(self) -> dict[str, Any]:
+        resp = self._send(
+            lambda: self._client.get("/config", headers=self._headers()),
+            context="get_config",
+        )
+        self._check_status(resp, context="get_config")
+        return resp.json()
+
+    def update_config(self, updates: dict[str, str]) -> dict[str, Any]:
+        resp = self._send(
+            lambda: self._client.put(
+                "/config", json={"updates": updates}, headers=self._headers()
+            ),
+            context="update_config",
+        )
+        self._check_status(resp, context="update_config")
+        return resp.json()
+
     def capabilities(self, refresh: bool = False) -> dict[str, Any]:
         params = {"refresh": "true"} if refresh else None
         resp = self._send(
@@ -370,6 +398,9 @@ class GatewayClient:
         *,
         user_id: str | None = None,
         q: str | None = None,
+        type: str | None = None,
+        status: str | None = None,
+        layer: str | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         params: dict[str, Any] = {"limit": limit}
@@ -377,6 +408,12 @@ class GatewayClient:
             params["user_id"] = user_id
         if q:
             params["q"] = q
+        if type:
+            params["type"] = type
+        if status:
+            params["status"] = status
+        if layer:
+            params["layer"] = layer
         resp = self._send(
             lambda: self._client.get(
                 "/memory/traces", params=params, headers=self._headers()
@@ -384,6 +421,28 @@ class GatewayClient:
             context="memory_traces",
         )
         self._check_status(resp, context="memory_traces")
+        return resp.json()
+
+    def recall_memory(
+        self,
+        *,
+        q: str,
+        user_id: str | None = None,
+        top_k: int = 5,
+        type: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"q": q, "top_k": top_k}
+        if user_id:
+            params["user_id"] = user_id
+        if type:
+            params["type"] = type
+        resp = self._send(
+            lambda: self._client.get(
+                "/memory/recall", params=params, headers=self._headers()
+            ),
+            context="recall_memory",
+        )
+        self._check_status(resp, context="recall_memory")
         return resp.json()
 
     def memory_delete(
@@ -623,6 +682,8 @@ class GatewayClient:
         save_artifact: bool = True,
         run_id: str | None = None,
         idempotency_key: str | None = None,
+        subagent_dispatch: dict[str, Any] | None = None,
+        specialist_override: str | None = None,
         endpoint: str = "research",
     ) -> GatewayRunResult:
         """执行一次 chat/research SSE 流直到终态，返回结构化结果。"""
@@ -639,6 +700,10 @@ class GatewayClient:
             payload["run_id"] = run_id
         if idempotency_key is not None:
             payload["idempotency_key"] = idempotency_key
+        if subagent_dispatch is not None:
+            payload["subagent_dispatch"] = subagent_dispatch
+        if specialist_override is not None:
+            payload["specialist_override"] = specialist_override
 
         resolved_run_id = run_id or ""
         answer_chunks: list[str] = []
@@ -962,6 +1027,16 @@ class AsyncGatewayClient:
         self._check_status(resp, context="status")
         return resp.json()
 
+    async def install_pi_cli(self) -> dict[str, Any]:
+        resp = await self._send(
+            lambda: self._client.post(
+                "/multiagent/pi/install", headers=self._headers(), timeout=310.0
+            ),
+            context="install_pi_cli",
+        )
+        self._check_status(resp, context="install_pi_cli")
+        return resp.json()
+
     async def capabilities(self, refresh: bool = False) -> dict[str, Any]:
         params = {"refresh": "true"} if refresh else None
         resp = await self._send(
@@ -999,6 +1074,9 @@ class AsyncGatewayClient:
         *,
         user_id: str | None = None,
         q: str | None = None,
+        type: str | None = None,
+        status: str | None = None,
+        layer: str | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         params: dict[str, Any] = {"limit": limit}
@@ -1006,6 +1084,12 @@ class AsyncGatewayClient:
             params["user_id"] = user_id
         if q:
             params["q"] = q
+        if type:
+            params["type"] = type
+        if status:
+            params["status"] = status
+        if layer:
+            params["layer"] = layer
         resp = await self._send(
             lambda: self._client.get(
                 "/memory/traces", params=params, headers=self._headers()
@@ -1013,6 +1097,28 @@ class AsyncGatewayClient:
             context="memory_traces",
         )
         self._check_status(resp, context="memory_traces")
+        return resp.json()
+
+    async def recall_memory(
+        self,
+        *,
+        q: str,
+        user_id: str | None = None,
+        top_k: int = 5,
+        type: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"q": q, "top_k": top_k}
+        if user_id:
+            params["user_id"] = user_id
+        if type:
+            params["type"] = type
+        resp = await self._send(
+            lambda: self._client.get(
+                "/memory/recall", params=params, headers=self._headers()
+            ),
+            context="recall_memory",
+        )
+        self._check_status(resp, context="recall_memory")
         return resp.json()
 
     async def memory_delete(
@@ -1286,6 +1392,8 @@ class AsyncGatewayClient:
         max_loop_steps: int | None = None,
         reasoning_effort: str | None = None,
         context_window: int | None = None,
+        subagent_dispatch: dict[str, Any] | None = None,
+        specialist_override: str | None = None,
         auto_resume: bool = True,
         max_resume_attempts: int = 2,
     ) -> AsyncIterator[SSEFrame]:
@@ -1302,6 +1410,8 @@ class AsyncGatewayClient:
             ("max_loop_steps", max_loop_steps),
             ("reasoning_effort", reasoning_effort),
             ("context_window", context_window),
+            ("subagent_dispatch", subagent_dispatch),
+            ("specialist_override", specialist_override),
         ):
             if value is not None:
                 payload[key] = value

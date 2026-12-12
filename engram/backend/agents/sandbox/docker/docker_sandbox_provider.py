@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_IDLE_TIMEOUT = 600
 _DEFAULT_REPLICAS = 3
 _IDLE_CHECK_INTERVAL = 60
+_DEFAULT_DOCKER_IMAGE = "ghcr.io/agent-infra/sandbox:latest"
 
 
 def _deterministic_sandbox_id(user_id: str | None, thread_id: str | None) -> str:
@@ -69,7 +70,7 @@ class DockerSandboxProvider(SandboxProvider):
         path_mappings: list[PathMapping] | None = None,
         *,
         sandbox_config=None,
-        image: str = "all-in-one-sandbox:latest",
+        image: str = _DEFAULT_DOCKER_IMAGE,
         base_port: int = 8080,
         container_prefix: str = "engram-sandbox",
         sandbox_root: str | None = None,
@@ -77,6 +78,7 @@ class DockerSandboxProvider(SandboxProvider):
         idle_timeout: int = _DEFAULT_IDLE_TIMEOUT,
         replicas: int = _DEFAULT_REPLICAS,
     ) -> None:
+        sandbox_url = ""
         if sandbox_config is not None:
             image = sandbox_config.image or image
             base_port = sandbox_config.port or base_port
@@ -84,14 +86,18 @@ class DockerSandboxProvider(SandboxProvider):
             environment = dict(sandbox_config.environment) if sandbox_config.environment else environment
             idle_timeout = sandbox_config.idle_timeout or idle_timeout
             replicas = sandbox_config.replicas or replicas
+            raw_url = getattr(sandbox_config, "sandbox_url", "")
+            sandbox_url = raw_url.strip() if isinstance(raw_url, str) else ""
 
+        self._external_sandbox_url = sandbox_url
         self._path_mappings = path_mappings or []
         self._idle_timeout = idle_timeout
         self._replicas = replicas
-        self._sandbox_root = (
-            Path(sandbox_root) if sandbox_root
-            else Path.cwd() / ".engram" / "sandbox" / "aio_docker"
-        )
+        if sandbox_root:
+            self._sandbox_root = Path(sandbox_root)
+        else:
+            project_root = Path(__file__).resolve().parents[5]
+            self._sandbox_root = project_root / ".engram" / "sandbox" / "aio_docker"
 
         self._extra_mounts: list[PathMapping] = []
         if sandbox_config and sandbox_config.mounts:
@@ -123,7 +129,7 @@ class DockerSandboxProvider(SandboxProvider):
         self._idle_checker_thread: threading.Thread | None = None
 
         self._reconcile_orphans()
-        if idle_timeout > 0:
+        if idle_timeout > 0 and not self._external_sandbox_url:
             self._start_idle_checker()
         self._register_signal_handlers()
 
@@ -187,6 +193,10 @@ class DockerSandboxProvider(SandboxProvider):
             if sid is None or sid not in self._sandboxes:
                 return None
             info = self._sandbox_infos.get(sid)
+        if self._external_sandbox_url:
+            with self._lock:
+                self._last_activity[sid] = time.time()
+                return sid
         if info is not None:
             alive = self._backend.is_alive(info)
             if alive is False:
@@ -321,6 +331,8 @@ class DockerSandboxProvider(SandboxProvider):
 
     def _discover_or_create(self, thread_id: str, sandbox_id: str, user_id: str) -> str:
         validate_sandbox_id(sandbox_id)
+        if self._external_sandbox_url:
+            return self._connect_external_sidecar(thread_id, sandbox_id, user_id)
         lock_path = self._sandbox_root / f"{sandbox_id}.lock"
         lock_file = open_lock_file(lock_path)
         try:
@@ -340,6 +352,8 @@ class DockerSandboxProvider(SandboxProvider):
         self, thread_id: str, sandbox_id: str, user_id: str,
     ) -> str:
         validate_sandbox_id(sandbox_id)
+        if self._external_sandbox_url:
+            return await self._connect_external_sidecar_async(thread_id, sandbox_id, user_id)
         lock_path = self._sandbox_root / f"{sandbox_id}.lock"
         lock_file = await asyncio.to_thread(open_lock_file, lock_path)
         try:
@@ -356,6 +370,32 @@ class DockerSandboxProvider(SandboxProvider):
         finally:
             await asyncio.to_thread(unlock_file, lock_file)
             await asyncio.to_thread(lock_file.close)
+
+    def _connect_external_sidecar(self, thread_id: str, sandbox_id: str, user_id: str) -> str:
+        if not wait_for_sandbox_ready(self._external_sandbox_url, timeout=30):
+            raise RuntimeError(
+                f"Sandbox sidecar not ready at {self._external_sandbox_url}"
+            )
+        info = SandboxInfo(
+            sandbox_id=sandbox_id,
+            sandbox_url=self._external_sandbox_url,
+            container_name="external-sidecar",
+        )
+        return self._register(thread_id, sandbox_id, info, user_id)
+
+    async def _connect_external_sidecar_async(
+        self, thread_id: str, sandbox_id: str, user_id: str,
+    ) -> str:
+        if not await wait_for_sandbox_ready_async(self._external_sandbox_url, timeout=30):
+            raise RuntimeError(
+                f"Sandbox sidecar not ready at {self._external_sandbox_url}"
+            )
+        info = SandboxInfo(
+            sandbox_id=sandbox_id,
+            sandbox_url=self._external_sandbox_url,
+            container_name="external-sidecar",
+        )
+        return await asyncio.to_thread(self._register, thread_id, sandbox_id, info, user_id)
 
     def _create_sandbox(self, thread_id: str, sandbox_id: str, user_id: str) -> str:
         self._enforce_replicas()
@@ -407,6 +447,8 @@ class DockerSandboxProvider(SandboxProvider):
     # ── release / shutdown / idle / orphan / signal ──────────────
 
     def release(self, sandbox_id: str) -> None:
+        if self._external_sandbox_url:
+            return
         with self._lock:
             sandbox = self._sandboxes.pop(sandbox_id, None)
             info = self._sandbox_infos.pop(sandbox_id, None)
@@ -436,14 +478,22 @@ class DockerSandboxProvider(SandboxProvider):
             self._idle_checker_thread.join(timeout=5)
         for sid in active_ids:
             try:
-                self._destroy_active(sid)
+                if self._external_sandbox_url:
+                    with self._lock:
+                        sb = self._sandboxes.pop(sid, None)
+                        self._sandbox_infos.pop(sid, None)
+                    if sb is not None:
+                        sb.close()
+                else:
+                    self._destroy_active(sid)
             except Exception as exc:
                 logger.error(f"Failed to destroy {sid} during shutdown: {exc}")
-        for sid, (info, _) in warm_items:
-            try:
-                self._backend.destroy(info)
-            except Exception as exc:
-                logger.error(f"Failed to destroy warm {sid}: {exc}")
+        if not self._external_sandbox_url:
+            for sid, (info, _) in warm_items:
+                try:
+                    self._backend.destroy(info)
+                except Exception as exc:
+                    logger.error(f"Failed to destroy warm {sid}: {exc}")
 
     def _destroy_active(self, sandbox_id: str) -> None:
         with self._lock:
@@ -514,6 +564,8 @@ class DockerSandboxProvider(SandboxProvider):
                 logger.error(f"Failed to destroy idle warm {sid}: {exc}")
 
     def _reconcile_orphans(self) -> None:
+        if self._external_sandbox_url:
+            return
         try:
             running = self._backend.list_running()
         except Exception as exc:

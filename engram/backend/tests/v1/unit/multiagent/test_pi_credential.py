@@ -181,6 +181,11 @@ def test_no_credential(monkeypatch, tmp_path):
         "ZAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY",
         "OPENROUTER_API_KEY", "GROQ_API_KEY", "XAI_API_KEY", "MISTRAL_API_KEY",
         "TOGETHER_API_KEY",
+        "CUSTOM_API_KEY", "CUSTOM_BASE_URL", "CUSTOM_MODEL",
+        "QWEN_API_KEY", "QWEN_BASE_URL", "QWEN_MODEL",
+        "ZHIPU_API_KEY", "ZHIPU_BASE_URL", "ZHIPU_MODEL",
+        "ENGRAM_MULTIAGENT_PI_PROVIDER", "ENGRAM_MULTIAGENT_PI_API_KEY",
+        "ENGRAM_MULTIAGENT_PI_BASE_URL", "ENGRAM_MULTIAGENT_PI_MODEL",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -229,3 +234,126 @@ def test_resolve_auth_path_custom_dir(monkeypatch):
         provider = PiCredentialProvider()
         path = provider._resolve_auth_path()
     assert str(path) == str(Path("/custom/pi/dir/auth.json"))
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 Workstream D: custom endpoint / zero-config reuse / default models
+# ---------------------------------------------------------------------------
+
+
+def _clear_all_pi_env(monkeypatch) -> None:
+    for var in (
+        "DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "DEEPSEEK_MODEL",
+        "KIMI_API_KEY", "MINIMAX_API_KEY", "XIAOMI_API_KEY",
+        "ZAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY", "GROQ_API_KEY", "XAI_API_KEY", "MISTRAL_API_KEY",
+        "TOGETHER_API_KEY",
+        "CUSTOM_API_KEY", "CUSTOM_BASE_URL", "CUSTOM_MODEL",
+        "QWEN_API_KEY", "QWEN_BASE_URL", "QWEN_MODEL",
+        "ZHIPU_API_KEY", "ZHIPU_BASE_URL", "ZHIPU_MODEL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_custom_env_zero_config_reuse(monkeypatch, tmp_path):
+    """CUSTOM_API_KEY + CUSTOM_BASE_URL + CUSTOM_MODEL 零配置复用为主模型端点。"""
+    _clear_all_pi_env(monkeypatch)
+    monkeypatch.setenv("CUSTOM_API_KEY", "sk-custom-relay")
+    monkeypatch.setenv("CUSTOM_BASE_URL", "https://relay.example.com/v1")
+    monkeypatch.setenv("CUSTOM_MODEL", "qwen3-coder")
+
+    with _mock_pi_installed():
+        provider = PiCredentialProvider()
+        with patch.object(
+            provider, "_resolve_auth_path", return_value=tmp_path / "missing-auth.json"
+        ):
+            cred = provider.get_credential()
+
+    assert cred is not None
+    assert cred.provider == "engram-custom"
+    assert cred.api_key == "sk-custom-relay"
+    assert cred.base_url == "https://relay.example.com/v1"
+    assert cred.model == "qwen3-coder"
+    assert cred.api == "openai-completions"
+    assert cred.is_custom_endpoint is True
+
+
+def test_qwen_and_zhipu_zero_config_reuse(monkeypatch, tmp_path):
+    """QWEN_API_KEY 与 ZHIPU_API_KEY 零配置映射为 OpenAI 兼容自定义端点。"""
+    _clear_all_pi_env(monkeypatch)
+    monkeypatch.setenv("QWEN_API_KEY", "sk-qwen")
+
+    with _mock_pi_installed():
+        provider = PiCredentialProvider()
+        with patch.object(
+            provider, "_resolve_auth_path", return_value=tmp_path / "missing-auth.json"
+        ):
+            cred_qwen = provider.get_credential()
+
+    assert cred_qwen is not None
+    assert cred_qwen.provider == "engram-custom"
+    assert cred_qwen.api_key == "sk-qwen"
+    assert cred_qwen.base_url == "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    assert cred_qwen.model == "qwen-plus"
+    assert cred_qwen.is_custom_endpoint is True
+
+    _clear_all_pi_env(monkeypatch)
+    monkeypatch.setenv("ZHIPU_API_KEY", "sk-zhipu")
+
+    with _mock_pi_installed():
+        provider = PiCredentialProvider()
+        with patch.object(
+            provider, "_resolve_auth_path", return_value=tmp_path / "missing-auth.json"
+        ):
+            cred_zhipu = provider.get_credential()
+
+    assert cred_zhipu is not None
+    assert cred_zhipu.provider == "engram-custom"
+    assert cred_zhipu.api_key == "sk-zhipu"
+    assert cred_zhipu.base_url == "https://open.bigmodel.cn/api/paas/v4"
+    assert cred_zhipu.model == "glm-4-plus"
+    assert cred_zhipu.is_custom_endpoint is True
+
+
+def test_explicit_config_base_url_and_model(monkeypatch):
+    """显式 config_base_url + config_model + config_api_key 生成独立自定义端点凭证。"""
+    _clear_all_pi_env(monkeypatch)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-ds-env")
+
+    with _mock_pi_installed():
+        provider = PiCredentialProvider(
+            config_provider="custom",
+            config_api_key="sk-indep",
+            config_base_url="https://api.custom.dev/v1",
+            config_model="deepseek-r1",
+        )
+        cred = provider.get_credential()
+
+    assert cred is not None
+    assert cred.provider == "engram-custom"
+    assert cred.api_key == "sk-indep"
+    assert cred.base_url == "https://api.custom.dev/v1"
+    assert cred.model == "deepseek-r1"
+    assert cred.is_custom_endpoint is True
+
+
+def test_default_model_pairing_for_standard_providers(monkeypatch):
+    """标准 provider 环境变量自动配对默认 model，且支持 *_MODEL 覆盖。"""
+    _clear_all_pi_env(monkeypatch)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-ds")
+    monkeypatch.setenv("DEEPSEEK_MODEL", "")
+
+    with _mock_pi_installed():
+        cred = PiCredentialProvider().get_credential()
+
+    assert cred is not None
+    assert cred.provider == "deepseek"
+    assert cred.model == "deepseek-chat"
+    assert cred.is_custom_endpoint is False
+
+    monkeypatch.setenv("DEEPSEEK_MODEL", "deepseek-reasoner")
+    with _mock_pi_installed():
+        cred_override = PiCredentialProvider().get_credential()
+
+    assert cred_override is not None
+    assert cred_override.model == "deepseek-reasoner"

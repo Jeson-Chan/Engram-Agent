@@ -56,6 +56,7 @@ from engram.backend.app.tui.cockpit import (
 )
 from engram.backend.app.tui.guide_screen import GuideScreen
 from engram.backend.app.tui.conversation import ConversationLog
+from engram.backend.app.tui.expand_drawer import ExpandDrawer
 from engram.backend.app.tui.mcp_panel import McpPanel
 from engram.backend.app.tui.side_panel import SidePanel
 from engram.backend.app.tui.status_bar import StatusBar
@@ -68,8 +69,6 @@ _LOCAL_SYNC_COMMANDS = frozenset({
     "/quit",
     "/help",
     "/clear",
-    "/expand",
-    "/thinking",
     "/expert",
     "/default",
     "/rounds",
@@ -78,6 +77,7 @@ _LOCAL_SYNC_COMMANDS = frozenset({
     "/guide",
     "/prompt",
     "/lang",
+    "/subagent",
 })
 _REMOVED_SKILL_SUBS = frozenset({
     "enable",
@@ -468,6 +468,18 @@ class EngramTUI(CompletionHost, App):
     }}
     EngramTUI.conversation-mode.running #exec-panel {{ display: block; }}
 
+    #subagent-strip {{
+        height: auto;
+        max-height: 7;
+        color: {theme.TEXT_SECONDARY};
+        background: {theme.SURFACE};
+        border-left: heavy {theme.ACCENT_BRAND};
+        padding: 0 2;
+        margin: 0 2;
+        display: none;
+    }}
+    EngramTUI.conversation-mode #subagent-strip.visible {{ display: block; }}
+
     /* ---- Industrial Brutalism Global Widget Overrides (zero blue leakage) ---- */
     LoadingIndicator {{
         color: {theme.ACCENT_BRAND};
@@ -494,6 +506,41 @@ class EngramTUI(CompletionHost, App):
         background: {theme.ACCENT_BRAND};
         color: {theme.BG};
         border: solid {theme.ACCENT_BRAND};
+    }}
+    ExpandDrawer Button.drawer-tab,
+    ExpandDrawer Button.-style-default.drawer-tab {{
+        height: 1;
+        min-width: 1;
+        width: auto;
+        border: none;
+        background: {theme.SURFACE_ALT};
+        color: {theme.TEXT_SECONDARY};
+        padding: 0 1;
+        margin: 0 1 0 0;
+    }}
+    ExpandDrawer Button.drawer-tab:hover,
+    ExpandDrawer Button.-style-default.drawer-tab:hover {{
+        border: none;
+        background: {theme.SURFACE_ELEVATED};
+        color: {theme.TEXT_PRIMARY};
+    }}
+    ExpandDrawer Button.drawer-tab:focus,
+    ExpandDrawer Button.-style-default.drawer-tab:focus {{
+        border: none;
+    }}
+    ExpandDrawer Button.drawer-tab.-active,
+    ExpandDrawer Button.-style-default.drawer-tab.-active {{
+        border: none;
+        background: {theme.ACCENT_BRAND};
+        color: {theme.BG};
+        text-style: bold;
+    }}
+    ExpandDrawer Button.drawer-tab.-active:hover,
+    ExpandDrawer Button.-style-default.drawer-tab.-active:hover {{
+        border: none;
+        background: {theme.ACCENT_ORANGE};
+        color: {theme.BG};
+        text-style: bold;
     }}
     ListView > ListItem.-highlight {{
         background: {theme.SURFACE_ALT};
@@ -554,6 +601,7 @@ class EngramTUI(CompletionHost, App):
         Binding("ctrl+c", "quit", "Quit", show=False),
         Binding("ctrl+l", "clear_screen", "Clear", show=False),
         Binding("escape", "cancel_run", "Cancel", show=False, priority=True),
+        Binding("ctrl+e", "toggle_expand_drawer", "Expand", show=True, priority=True),
         Binding("ctrl+n", "toggle_mcp_panel", "MCP", show=True, priority=True),
         Binding("ctrl+b", "toggle_settings", "Settings", show=True, priority=True),
         # 研究驾驶舱（tui-research-cockpit 任务 6.1/6.2/6.3）。
@@ -621,6 +669,7 @@ class EngramTUI(CompletionHost, App):
             "reasoning_effort": None,
             "context_window": None,
             "default_max_loop_steps": 20,
+            "subagent_policy": "auto",
             "mode": "default",
             "model": model or "connecting...",
             "provider": provider or "",
@@ -741,6 +790,7 @@ class EngramTUI(CompletionHost, App):
             Vertical(
                 SpecHeader(id="conv-header"),
                 ConversationLog(),
+                ExpandDrawer(id="expand-drawer"),
                 Static("", id="exec-panel"),
                 InputBox(
                     SuggestionPopup(id="conv-completion"),
@@ -751,6 +801,7 @@ class EngramTUI(CompletionHost, App):
                     DraftSummary(self.draft, id="conv-summary"),
                     Static("", id="input-info"),
                 ),
+                Static("", id="subagent-strip"),
                 StatusBar(),
                 id="main-col",
             ),
@@ -862,6 +913,10 @@ class EngramTUI(CompletionHost, App):
         except Exception:
             pass
         self._refresh_side_panel()
+        try:
+            self.query_one("#expand-drawer", ExpandDrawer).refresh_locale()
+        except Exception:
+            pass
 
     def action_cancel_run(self) -> None:
         """Esc: single press = interrupt (resumable), double within 3s = rollback."""
@@ -887,6 +942,14 @@ class EngramTUI(CompletionHost, App):
         if getattr(self.screen, "selections", None):
             self.screen.clear_selection()
             return
+        try:
+            drawer = self.query_one("#expand-drawer", ExpandDrawer)
+            if drawer.is_open:
+                drawer.close()
+                self._focus_conv_input()
+                return
+        except Exception:
+            pass
         cmd_worker = getattr(self, "_active_command_worker", None)
         if self._active_task_kind == "command" or (cmd_worker is not None and cmd_worker.is_running):
             if cmd_worker is not None and cmd_worker.is_running:
@@ -1126,7 +1189,43 @@ class EngramTUI(CompletionHost, App):
 
     def action_clear_screen(self) -> None:
         if self.has_class("conversation-mode"):
+            self._close_expand_drawer()
             self.query_one(ConversationLog).clear()
+
+    def _close_expand_drawer(self) -> None:
+        try:
+            drawer = self.query_one("#expand-drawer", ExpandDrawer)
+            if drawer.is_open:
+                drawer.close()
+        except Exception:
+            pass
+
+    def action_toggle_expand_drawer(self) -> None:
+        """Ctrl+E: non-blocking toggle for the ExpandDrawer (Report / Thought / Tools)."""
+        if isinstance(self.screen, ModalScreen) or len(getattr(self, "screen_stack", [])) > 1:
+            return
+        if isinstance(self.focused, DraftSummary):
+            self.focused.action_edit_draft()
+            return
+        try:
+            conv = self.query_one(ConversationLog)
+            drawer = self.query_one("#expand-drawer", ExpandDrawer)
+        except Exception:
+            return
+        has_data = bool(
+            conv.state.get("tool_results")
+            or conv.state.get("thinking_log")
+            or conv.state.get("_thinking_buffer")
+            or conv.state.get("recalled_memories")
+            or self.cli_state.get("_last_report_markdown")
+        )
+        if self.has_class("welcome-mode") and not has_data:
+            return
+        if self.has_class("welcome-mode") and has_data:
+            self._enter_conversation_mode()
+        opened = drawer.toggle(conv.state, self.cli_state)
+        if not opened:
+            self._focus_conv_input()
 
     def action_toggle_mcp_panel(self) -> None:
         """Ctrl+N 弹出/收起 MCP 管理面板（经由 Gateway /mcp/* 端点）。"""
@@ -1204,6 +1303,7 @@ class EngramTUI(CompletionHost, App):
     def _reset_session_metrics(self) -> None:
         """切换或新建会话时重置上一会话的用量/沙箱/消息计数指标。"""
         self._active_subagents.clear()
+        self._render_subagent_strip()
         self.cli_state["current_tokens"] = 0
         self.cli_state["current_fraction"] = 0.0
         self.cli_state["sandbox_id"] = ""
@@ -1244,6 +1344,7 @@ class EngramTUI(CompletionHost, App):
     def _exit_to_welcome_mode(self) -> None:
         """Exit conversation mode back to welcome-mode without creating a new session."""
         self._stop_activity_telemetry()
+        self._close_expand_drawer()
         self._gateway_session_id = None
         self.active_thread_id = ""
         self.active_thread_title = t("header.untitled_session")
@@ -1288,6 +1389,7 @@ class EngramTUI(CompletionHost, App):
             self._exit_to_welcome_mode()
             return
         self._enter_conversation_mode()
+        self._close_expand_drawer()
         if result == "__new__":
             self._reset_session_metrics()
             self._thread_count += 1
@@ -1395,10 +1497,16 @@ class EngramTUI(CompletionHost, App):
                     severity="warning",
                     timeout=6,
                 )
-            env_path = Path(__file__).parents[4] / ".env"
+            env_path = Path(__file__).resolve().parents[4] / ".env"
+
+            def _on_settings_closed(saved: bool | None) -> None:
+                if saved:
+                    self.refresh_locale_ui()
+                    self._load_gateway_status()
+
             self.push_screen(
                 SettingsScreen(env_path),
-                lambda saved: self.refresh_locale_ui() if saved else None,
+                _on_settings_closed,
             )
 
     def _focus_conv_input(self) -> None:
@@ -1530,11 +1638,11 @@ class EngramTUI(CompletionHost, App):
         arg = parts[1].strip() if len(parts) > 1 else ""
         if name in _LOCAL_SYNC_COMMANDS:
             return False
-        if name in {"/tools", "/model", "/thread", "/report"}:
+        if name in {"/tools", "/model", "/report", "/pi"}:
             return True
         if name == "/memory":
             sub = arg.split(maxsplit=1)[0].lower() if arg else ""
-            return sub in {"save", "consolidate", "stats"}
+            return sub in {"save", "consolidate", "stats", "recall"}
         if name == "/mcp":
             return arg in {"list", "reload"}
         if name == "/skill":
@@ -1591,9 +1699,6 @@ class EngramTUI(CompletionHost, App):
 
         class _MockRenderer:
             state = conv.state
-
-            def expand_last_round(self) -> None:
-                conv.expand_last_round()
 
             def render_markdown(self, md: str) -> None:
                 conv.write(Markdown(md))
@@ -1657,6 +1762,8 @@ class EngramTUI(CompletionHost, App):
         if pending is not None:
             self.cli_state["pending_expert_mode"] = None
             self.cli_state["mode"] = "expert" if pending else "default"
+            if not pending:
+                self.cli_state["subagent_policy"] = "auto"
             self.query_one("#input-info", Static).update(self._input_info())
             self.query_one(StatusBar).update_state(self.cli_state)
             self._refresh_spec_header()
@@ -1667,6 +1774,29 @@ class EngramTUI(CompletionHost, App):
         if pending_locale is not None:
             self.cli_state["pending_locale_change"] = None
             self.refresh_locale_ui()
+
+        # /subagent <query> / specialist 显式派发
+        pending_dispatch = self.cli_state.pop("pending_dispatch", None)
+        if isinstance(pending_dispatch, dict) and pending_dispatch.get("query"):
+            try:
+                asyncio.get_running_loop()
+                asyncio.create_task(self._dispatch_research(pending_dispatch))
+            except RuntimeError:
+                self._research_worker = self._run_research(
+                    str(pending_dispatch["query"]),
+                    subagent_dispatch=pending_dispatch.get("subagent_dispatch"),
+                    specialist_override=pending_dispatch.get("specialist_override"),
+                    expert_mode_override=pending_dispatch.get("expert_mode"),
+                )
+
+    async def _dispatch_research(self, dispatch: dict[str, Any]) -> None:
+        await self._stop_previous_research()
+        self._research_worker = self._run_research(
+            str(dispatch["query"]),
+            subagent_dispatch=dispatch.get("subagent_dispatch"),
+            specialist_override=dispatch.get("specialist_override"),
+            expert_mode_override=dispatch.get("expert_mode"),
+        )
 
     @work(exclusive=True, group="command")
     async def _run_command_worker(self, cmd: str) -> None:
@@ -1679,6 +1809,7 @@ class EngramTUI(CompletionHost, App):
         self._active_task_kind = "command"
         label = "generating report" if name == "/report" else f"running {name}"
         self._start_activity_telemetry(label=label, phase="command")
+        dispatched_research = False
 
         try:
             if name == "/report":
@@ -1724,6 +1855,11 @@ class EngramTUI(CompletionHost, App):
             if self.cli_state.get("pending_mcp_reload"):
                 self.cli_state["pending_mcp_reload"] = None
                 await self._execute_mcp_reload()
+
+            pending_dispatch = self.cli_state.pop("pending_dispatch", None)
+            if isinstance(pending_dispatch, dict) and pending_dispatch.get("query"):
+                dispatched_research = True
+                await self._dispatch_research(pending_dispatch)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1732,7 +1868,8 @@ class EngramTUI(CompletionHost, App):
             if self._active_task_kind == "command":
                 self._active_task_kind = None
             self._active_command_worker = None
-            self._stop_activity_telemetry()
+            if not dispatched_research:
+                self._stop_activity_telemetry()
             self._focus_conv_input()
 
     async def _execute_memory_save_turns(self, rest: str) -> None:
@@ -1910,6 +2047,14 @@ class EngramTUI(CompletionHost, App):
             final_report = str(result.get("final_report") or "")
             self.cli_state["_last_report_markdown"] = final_report
             self.cli_state["_last_report_unexpanded"] = (not full) and bool(final_report)
+            try:
+                self.query_one("#expand-drawer", ExpandDrawer).refresh_if_open(
+                    conv.state,
+                    self.cli_state,
+                    force=True,
+                )
+            except Exception:
+                pass
             if full:
                 if final_report:
                     conv.write(Markdown(final_report))
@@ -1939,7 +2084,14 @@ class EngramTUI(CompletionHost, App):
             self._focus_conv_input()
 
     @work(exclusive=True, group="research")
-    async def _run_research(self, question: str) -> None:
+    async def _run_research(
+        self,
+        question: str,
+        *,
+        subagent_dispatch: dict[str, Any] | None = None,
+        specialist_override: str | None = None,
+        expert_mode_override: bool | None = None,
+    ) -> None:
         """流式对话/研究——经由 AsyncGatewayClient SSE 消费并渲染。"""
         conv = self.query_one(ConversationLog)
         status = self.query_one(StatusBar)
@@ -1964,8 +2116,21 @@ class EngramTUI(CompletionHost, App):
 
         try:
             sid = await self._ensure_gateway_session_async()
-            is_expert = self.cli_state.get("mode") == "expert"
+            is_expert = (
+                bool(expert_mode_override)
+                if expert_mode_override is not None
+                else (self.cli_state.get("mode") == "expert")
+            )
             endpoint = "research" if is_expert else "chat"
+            effective_dispatch = subagent_dispatch
+            if effective_dispatch is None and is_expert and not specialist_override:
+                policy = self.cli_state.get("subagent_policy", "auto")
+                if isinstance(policy, int) and not isinstance(policy, bool):
+                    effective_dispatch = {
+                        "mode": "count",
+                        "count": policy,
+                        "explicit": False,
+                    }
             client = self._get_async_gateway()
 
             async for frame in client.stream_execution(
@@ -1979,6 +2144,8 @@ class EngramTUI(CompletionHost, App):
                 max_loop_steps=self.cli_state.get("max_loop_steps"),
                 reasoning_effort=self.cli_state.get("reasoning_effort"),
                 context_window=self.cli_state.get("context_window"),
+                subagent_dispatch=effective_dispatch,
+                specialist_override=specialist_override,
             ):
                 if frame.event == "run_started":
                     if frame.data.get("run_id"):
@@ -2062,19 +2229,45 @@ class EngramTUI(CompletionHost, App):
                 etype = event.get("type")
                 if etype == "subagent_start":
                     sid_key = str(event.get("subagent_id") or f"sub-{len(self._active_subagents)}")
+                    raw_spec = str(event.get("specialist") or "").strip().lower()
+                    spec = "pi" if (raw_spec == "pi" or sid_key.startswith("pi-")) else "subagent"
+                    prev = self._active_subagents.get(sid_key) or {}
                     self._active_subagents[sid_key] = {
-                        "goal": event.get("goal") or "",
-                        "tool_name": "",
+                        "goal": str(event.get("goal") or prev.get("goal") or ""),
+                        "tool_name": str(event.get("tool_name") or ""),
                         "step": 0,
+                        "status": str(event.get("status") or "running"),
+                        "specialist": spec,
+                        "parent_subagent_id": event.get("parent_subagent_id") or prev.get("parent_subagent_id"),
+                        "started_at": prev.get("started_at") or time.monotonic(),
                     }
+                    self._render_subagent_strip()
                     self._render_exec_panel()
                 elif etype == "subagent_progress":
                     sid_key = str(event.get("subagent_id") or "")
                     if sid_key:
+                        raw_spec = str(event.get("specialist") or "").strip().lower()
+                        spec = "pi" if (raw_spec == "pi" or sid_key.startswith("pi-")) else "subagent"
                         entry = self._active_subagents.setdefault(
                             sid_key,
-                            {"goal": "", "tool_name": "", "step": 0},
+                            {
+                                "goal": str(event.get("goal") or ""),
+                                "tool_name": "",
+                                "step": 0,
+                                "status": "running",
+                                "specialist": spec,
+                                "parent_subagent_id": event.get("parent_subagent_id"),
+                                "started_at": time.monotonic(),
+                            },
                         )
+                        if raw_spec:
+                            entry["specialist"] = spec
+                        if event.get("goal") and not entry.get("goal"):
+                            entry["goal"] = str(event.get("goal"))
+                        if event.get("parent_subagent_id") and not entry.get("parent_subagent_id"):
+                            entry["parent_subagent_id"] = event.get("parent_subagent_id")
+                        if event.get("status") is not None:
+                            entry["status"] = str(event.get("status") or "running")
                         if event.get("tool_name") is not None:
                             entry["tool_name"] = str(event.get("tool_name") or "")
                         if event.get("step") is not None:
@@ -2082,13 +2275,23 @@ class EngramTUI(CompletionHost, App):
                                 entry["step"] = int(event.get("step") or 0)
                             except (TypeError, ValueError):
                                 pass
+                        self._render_subagent_strip()
                         self._render_exec_panel()
                 elif etype == "subagent_end":
                     sid_key = str(event.get("subagent_id") or "")
                     if sid_key:
                         self._active_subagents.pop(sid_key, None)
+                        self._render_subagent_strip()
                         self._render_exec_panel()
                 conv.render_event(event)
+                try:
+                    self.query_one("#expand-drawer", ExpandDrawer).refresh_if_open(
+                        conv.state,
+                        self.cli_state,
+                        force=(etype in ("tool_end", "subagent_end", "memory_recall", "done", "error")),
+                    )
+                except Exception:
+                    pass
 
         except asyncio.CancelledError:
             raise
@@ -2141,13 +2344,14 @@ class EngramTUI(CompletionHost, App):
         except Exception:
             pass
         self._render_exec_panel()
+        self._render_subagent_strip()
         try:
             self._telemetry_timer = self.set_interval(0.22, self._on_telemetry_tick)
         except Exception:
             self._telemetry_timer = None
 
     def _stop_activity_telemetry(self) -> None:
-        """Stop hardware pulse timer and clear running indicators in StatusBar & #exec-panel."""
+        """Stop hardware pulse timer and clear running indicators in StatusBar, #exec-panel & #subagent-strip."""
         self._stop_activity_telemetry_timer()
         self._active_subagents.clear()
         self._exec_state = None
@@ -2168,6 +2372,7 @@ class EngramTUI(CompletionHost, App):
             self.query_one("#exec-panel", Static).update("")
         except Exception:
             pass
+        self._render_subagent_strip()
 
     def _on_telemetry_tick(self) -> None:
         if not self.is_running or not self.cli_state.get("_running"):
@@ -2179,9 +2384,78 @@ class EngramTUI(CompletionHost, App):
         except Exception:
             pass
         self._render_exec_panel()
+        self._render_subagent_strip()
+
+    def _render_subagent_strip(self) -> None:
+        """Render compact below-input live status rows for active Subagents and Pi tasks."""
+        try:
+            strip = self.query_one("#subagent-strip", Static)
+        except Exception:
+            return
+        active = self._active_subagents
+        if not active:
+            strip.remove_class("visible")
+            strip.update("")
+            return
+
+        strip.add_class("visible")
+        now = time.monotonic()
+        max_rows = 5
+        items = list(active.items())
+        out = Text()
+        for idx, (sid_key, info) in enumerate(items[:max_rows]):
+            if idx > 0:
+                out.append("\n")
+            spec = str(info.get("specialist") or "").lower()
+            is_pi = spec == "pi" or sid_key.startswith("pi-")
+            parent_sid = str(info.get("parent_subagent_id") or "").strip()
+            status = str(info.get("status") or "running").lower()
+            is_queued = status == "queued"
+
+            if is_queued:
+                icon = "◷"
+                icon_style = theme.ACCENT_WARN
+            else:
+                icon = _PULSE_FRAMES[(self._telemetry_tick + idx) % len(_PULSE_FRAMES)]
+                icon_style = theme.ACCENT_WARN if is_pi else theme.ACCENT_BRAND
+
+            badge = "↳PI" if (is_pi and parent_sid) else ("PI" if is_pi else "SUB")
+            badge_style = theme.ACCENT_WARN if is_pi else theme.ACCENT_BRAND
+            id_text = f"{parent_sid}→{sid_key}" if parent_sid else sid_key
+
+            tool_name = str(info.get("tool_name") or "").strip()
+            step = int(info.get("step") or 0)
+            if is_queued:
+                activity = tool_name or "waiting sandbox lock"
+            elif tool_name and step > 0:
+                activity = f"{tool_name} (step {step})"
+            elif tool_name:
+                activity = tool_name
+            elif step > 0:
+                activity = f"step {step}"
+            else:
+                activity = status or "running"
+
+            started_at = info.get("started_at")
+            elapsed_s = max(0.0, now - float(started_at)) if started_at is not None else 0.0
+            goal = " ".join(str(info.get("goal") or "").split())
+            if len(goal) > 42:
+                goal = goal[:39] + "…"
+
+            out.append(f"{icon} ", style=f"bold {icon_style}")
+            out.append(badge, style=f"bold {badge_style}")
+            out.append(f" {id_text}", style=theme.TEXT_PRIMARY)
+            out.append(f" · {activity}", style=theme.ACCENT_WARN if is_queued else theme.TEXT_SECONDARY)
+            out.append(f" · {elapsed_s:.0f}s", style=theme.TEXT_DIM)
+            if goal:
+                out.append(f" · {goal}", style=theme.TEXT_DIM)
+
+        if len(items) > max_rows:
+            out.append(f"\n+{len(items) - max_rows} more active", style=theme.TEXT_DIM)
+        strip.update(out)
 
     def _render_exec_panel(self) -> None:
-        """Render Industrial Brutalism live telemetry pulse, stopwatch, and activity status."""
+        """Render Industrial Brutalism live telemetry pulse, stopwatch, and Lead status."""
         try:
             panel = self.query_one("#exec-panel", Static)
         except Exception:
@@ -2219,27 +2493,8 @@ class EngramTUI(CompletionHost, App):
         out.append(f"{pulse} ", style=f"bold {theme.ACCENT_BRAND}")
         phase = str(state.get("phase") or "running")
         tool_name = str(state.get("tool_name") or "")
-        active_subs = self._active_subagents
 
-        if active_subs and phase != "command":
-            if len(active_subs) == 1:
-                info = next(iter(active_subs.values()))
-                detail = str(
-                    info.get("tool_name")
-                    or (f"step {info['step']}" if info.get("step") else "")
-                    or "running"
-                )
-                out.append(
-                    f"{round_prefix}{t('exec.subagent_single', detail=detail)}",
-                    style=theme.ACCENT_BRAND,
-                )
-            else:
-                out.append(
-                    f"{round_prefix}{t('exec.subagents_active', count=len(active_subs))}",
-                    style=theme.ACCENT_BRAND,
-                )
-            out.append(f" · {clock} · Esc cancel", style=theme.TEXT_DIM)
-        elif thinking_t0 is not None and phase != "command":
+        if thinking_t0 is not None and phase != "command":
             t_sec = max(0.0, time.monotonic() - float(thinking_t0))
             spin = _SPINNER_FRAMES[self._telemetry_tick % len(_SPINNER_FRAMES)]
             if round_prefix:

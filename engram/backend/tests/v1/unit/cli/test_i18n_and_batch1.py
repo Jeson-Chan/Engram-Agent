@@ -97,15 +97,16 @@ def test_per_command_completion_candidates() -> None:
     all_cmds = [c.text for c in completion_candidates("/", reg)]
     assert "/lang" in all_cmds
     assert "/remember" not in all_cmds
+    assert "/expand" not in all_cmds
+    assert reg.get("/expand") is None
 
     mem_sub = [c.text for c in completion_candidates("/memory ", reg)]
-    assert mem_sub == ["save", "consolidate", "stats"]
+    assert mem_sub == ["save", "consolidate", "stats", "recall"]
     mem_save_arg = completion_candidates("/memory save ", reg)
     assert len(mem_save_arg) == 1
     assert mem_save_arg[0].text == "[n]" and mem_save_arg[0].insertable is False
 
     assert [c.text for c in completion_candidates("/mcp ", reg)] == ["list", "reload"]
-    assert [c.text for c in completion_candidates("/thinking ", reg)] == ["on", "off"]
     assert [c.text for c in completion_candidates("/lang ", reg)] == ["zh", "en"]
 
     rep_cands = completion_candidates("/report ", reg)
@@ -113,7 +114,7 @@ def test_per_command_completion_candidates() -> None:
     assert rep_cands[0].insertable is True
     assert rep_cands[1].insertable is False
 
-    for cmd in ("/help", "/expert", "/default", "/guide", "/expand", "/tools", "/thread"):
+    for cmd in ("/help", "/expert", "/default", "/guide", "/tools"):
         cands = completion_candidates(f"{cmd} ", reg)
         assert len(cands) == 1
         assert cands[0].text == cmd

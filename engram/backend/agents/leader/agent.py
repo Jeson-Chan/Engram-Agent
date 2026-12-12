@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -81,6 +82,26 @@ class AgentRunResult:
     state: dict[str, Any]
 
 
+def _prepare_invoke_config(config: dict | None) -> dict[str, Any]:
+    """Copy caller config/configurable and populate isolated thread_id and user_id.
+
+    Shallow-copies ``config`` and ``configurable`` (plus ``callbacks`` if present)
+    without ``copy.deepcopy`` because ``configurable`` / ``callbacks`` may hold
+    non-picklable runtime primitives such as ``threading.Event`` or ``threading.Lock``.
+    """
+    effective_config: dict[str, Any] = dict(config or {})
+    configurable = dict(effective_config.get("configurable") or {})
+    effective_config["configurable"] = configurable
+    if "callbacks" in effective_config and isinstance(effective_config["callbacks"], list):
+        effective_config["callbacks"] = list(effective_config["callbacks"])
+    if not configurable.get("thread_id"):
+        configurable["thread_id"] = uuid.uuid4().hex
+    if not configurable.get("user_id"):
+        ambient_user = _ambient_config_value("user_id")
+        configurable["user_id"] = ambient_user or "default"
+    return effective_config
+
+
 @dataclass
 class LeaderAgent:
     """Thin shell: invokes compiled graph + collects report + saves artifact.
@@ -93,6 +114,11 @@ class LeaderAgent:
 
     graph: Any
     capability_registry: CapabilityRegistry
+
+    async def ainvoke(self, state: Any, config: dict | None = None) -> Any:
+        """异步入口 — SubagentRuntime.ainvoke 在调用方事件循环上直接 await。"""
+        effective_config = _prepare_invoke_config(config)
+        return await self.graph.ainvoke(state, config=effective_config)
 
     def invoke(self, state: Any, config: dict | None = None) -> Any:
         """同步兼容入口 — SubagentRuntime.invoke 委托目标（E2E 缺陷 B）。
@@ -117,17 +143,7 @@ class LeaderAgent:
           "default"——绝不留 None：记忆隔离链（MemoryQuery.user_id=None =
           不过滤）会把其它用户记忆泄进 subagent 上下文（跨用户泄漏）。
         """
-        effective_config = dict(config or {})
-        # 深拷贝 configurable：调用方的 dict 不被就地改写
-        configurable = dict(effective_config.get("configurable") or {})
-        effective_config["configurable"] = configurable
-        if not configurable.get("thread_id"):
-            import uuid
-
-            configurable["thread_id"] = uuid.uuid4().hex
-        if not configurable.get("user_id"):
-            ambient_user = _ambient_config_value("user_id")
-            configurable["user_id"] = ambient_user or "default"
+        effective_config = _prepare_invoke_config(config)
 
         async def _ainvoke() -> Any:
             return await self.graph.ainvoke(state, config=effective_config)

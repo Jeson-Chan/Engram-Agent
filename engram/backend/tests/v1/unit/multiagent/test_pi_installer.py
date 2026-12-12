@@ -16,7 +16,12 @@ import subprocess
 from unittest.mock import MagicMock, patch
 
 
-from engram.backend.agents.multiagent.installer.pi_installer import PiInstaller
+from engram.backend.agents.multiagent.installer.pi_installer import (
+    PiCliProbeResult,
+    PiInstaller,
+    PiInstallResult,
+    resolve_executable,
+)
 
 
 def _mock_pi_installed(installed: bool = True):
@@ -56,23 +61,23 @@ def test_ensure_installed_already_installed(tmp_path):
     mock_bg.assert_not_called()  # 不启动后台安装
 
 
-def test_ensure_installed_already_installed_via_flag_file(tmp_path, monkeypatch):
-    """pi flag file 存在 → 返 True（即使 PATH 查不到）。"""
-    # mock PATH 查不到 pi
+def test_ensure_installed_ignores_stale_flag_file_when_binary_missing(tmp_path, monkeypatch):
+    """Stale flag file alone does NOT falsely report pi as installed when binary is missing."""
     monkeypatch.setattr(
         "engram.backend.agents.multiagent.installer.pi_installer.shutil.which",
         lambda cmd: None,
     )
-    # mock flag file 存在
     mock_flag = tmp_path / "pi-installed.flag"
     mock_flag.touch()
     monkeypatch.setattr(
         "engram.backend.agents.multiagent.installer.pi_installer.PiInstaller.FLAG_FILE",
         mock_flag,
     )
-    installer = PiInstaller(auto_install=True)
-    result = installer.ensure_installed()
-    assert result is True
+    installer = PiInstaller(auto_install=False)
+    assert installer.ensure_installed() is False
+    diag = installer.get_diagnostics()
+    assert diag["installed"] is False
+    assert diag["reason"] == "pi_cli_not_installed"
 
 
 def test_ensure_installed_start_background(tmp_path, monkeypatch):
@@ -329,3 +334,145 @@ def test_install_uses_global_flag(tmp_path, monkeypatch):
     call_args = mock_run.call_args
     cmd = call_args[0][0] if call_args[0] else call_args[1].get("args", [])
     assert "-g" in cmd or "--global" in cmd
+
+
+# ---------------------------------------------------------------------------
+# resolve_executable / probe_pi_cli / install_sync (Phase 3 Workstream D)
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_executable_windows_prefers_cmd_over_ps1(monkeypatch):
+    monkeypatch.setattr("engram.backend.agents.multiagent.installer.pi_installer.os.name", "nt")
+
+    def fake_which(name: str) -> str | None:
+        return {
+            "pi.cmd": "C:\\npm\\pi.cmd",
+            "pi.bat": "C:\\npm\\pi.bat",
+            "pi": "C:\\npm\\pi.ps1",
+        }.get(name)
+
+    assert resolve_executable("pi", fake_which) == "C:\\npm\\pi.cmd"
+
+
+def test_resolve_executable_windows_falls_back_to_bat_then_plain(monkeypatch):
+    monkeypatch.setattr("engram.backend.agents.multiagent.installer.pi_installer.os.name", "nt")
+
+    assert (
+        resolve_executable("pi", lambda n: "C:\\npm\\pi.bat" if n == "pi.bat" else None)
+        == "C:\\npm\\pi.bat"
+    )
+    assert (
+        resolve_executable("pi", lambda n: "C:\\npm\\pi.ps1" if n == "pi" else None)
+        == "C:\\npm\\pi.ps1"
+    )
+    assert resolve_executable("pi", lambda n: None) is None
+
+
+def test_resolve_executable_posix(monkeypatch):
+    monkeypatch.setattr("engram.backend.agents.multiagent.installer.pi_installer.os.name", "posix")
+    seen: list[str] = []
+
+    def fake_which(name: str) -> str | None:
+        seen.append(name)
+        return "/usr/local/bin/pi" if name == "pi" else None
+
+    assert resolve_executable("pi", fake_which) == "/usr/local/bin/pi"
+    assert seen == ["pi"]
+
+
+def test_probe_pi_cli_installed_with_version(monkeypatch):
+    monkeypatch.setattr(
+        "engram.backend.agents.multiagent.installer.pi_installer.shutil.which",
+        lambda cmd: "/usr/bin/pi" if cmd in ("pi", "pi.cmd") else "/usr/bin/npm",
+    )
+    proc = MagicMock(returncode=0, stdout="1.5.2\n")
+    with patch("subprocess.run", return_value=proc) as mock_run:
+        probe = PiInstaller().probe_pi_cli()
+
+    assert isinstance(probe, PiCliProbeResult)
+    assert probe.installed is True
+    assert probe.executable == "/usr/bin/pi"
+    assert probe.version == "1.5.2"
+    assert probe.npm_available is True
+    assert probe.npm_path == "/usr/bin/npm"
+    assert mock_run.call_args[0][0] == ["/usr/bin/pi", "--version"]
+
+
+def test_probe_pi_cli_not_installed_handles_missing(monkeypatch):
+    monkeypatch.setattr(
+        "engram.backend.agents.multiagent.installer.pi_installer.shutil.which",
+        lambda cmd: "/usr/bin/npm" if cmd in ("npm", "npm.cmd") else None,
+    )
+    probe = PiInstaller().probe_pi_cli()
+    assert probe.installed is False
+    assert probe.executable is None
+    assert probe.version is None
+    assert probe.npm_available is True
+
+
+def test_install_sync_no_npm(monkeypatch):
+    monkeypatch.setattr(
+        "engram.backend.agents.multiagent.installer.pi_installer.shutil.which",
+        lambda cmd: None,
+    )
+    installer = PiInstaller()
+    res = installer.install_sync()
+    assert isinstance(res, PiInstallResult)
+    assert res.ok is False
+    assert "npm not found" in res.error
+    assert installer.status == "failed"
+
+
+def test_install_sync_success_writes_flag_and_probes(tmp_path, monkeypatch):
+    flag = tmp_path / "pi-installed.flag"
+    monkeypatch.setattr(
+        "engram.backend.agents.multiagent.installer.pi_installer.PiInstaller.FLAG_FILE",
+        flag,
+    )
+    monkeypatch.setattr(
+        "engram.backend.agents.multiagent.installer.pi_installer.shutil.which",
+        lambda cmd: "C:\\npm\\npm.cmd" if "npm" in cmd else "C:\\npm\\pi.cmd",
+    )
+    installer = PiInstaller()
+    install_proc = MagicMock(returncode=0, stdout="", stderr="")
+    version_proc = MagicMock(returncode=0, stdout="1.5.2\n", stderr="")
+
+    with patch("subprocess.run", side_effect=[install_proc, version_proc]) as mock_run:
+        res = installer.install_sync()
+
+    assert res.ok is True
+    assert res.executable == "C:\\npm\\pi.cmd"
+    assert res.version == "1.5.2"
+    assert flag.exists()
+    assert installer.status == "done"
+    assert "--ignore-scripts" in mock_run.call_args_list[0][0][0]
+
+
+def test_install_sync_failure_and_timeout(tmp_path, monkeypatch):
+    flag = tmp_path / "pi-installed.flag"
+    monkeypatch.setattr(
+        "engram.backend.agents.multiagent.installer.pi_installer.PiInstaller.FLAG_FILE",
+        flag,
+    )
+    monkeypatch.setattr(
+        "engram.backend.agents.multiagent.installer.pi_installer.shutil.which",
+        lambda cmd: "/usr/bin/npm" if "npm" in cmd else None,
+    )
+    installer = PiInstaller()
+
+    fail_proc = MagicMock(returncode=1, stdout="", stderr="EACCES permission denied")
+    with patch("subprocess.run", return_value=fail_proc):
+        res = installer.install_sync()
+    assert res.ok is False
+    assert "EACCES" in res.error
+    assert installer.status == "failed"
+    assert not flag.exists()
+
+    with patch(
+        "subprocess.run",
+        side_effect=subprocess.TimeoutExpired(cmd="npm", timeout=10),
+    ):
+        res_to = installer.install_sync(timeout=10)
+    assert res_to.ok is False
+    assert "timed out" in res_to.error
+    assert installer.status == "failed"

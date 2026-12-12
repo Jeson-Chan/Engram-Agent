@@ -76,16 +76,19 @@ def test_report_and_noarg_usage_hints():
     assert completion_candidates("/report t", get_registry()) == []
 
     # 无参命令仅展示各自 usage 提示（不可插入）
-    for cmd in ("/help", "/expert", "/default", "/guide", "/expand", "/tools", "/thread"):
+    for cmd in ("/help", "/expert", "/default", "/guide", "/tools"):
         cands = completion_candidates(f"{cmd} ", get_registry())
         assert len(cands) == 1
         assert cands[0].text == cmd
         assert cands[0].insertable is False
+    assert "/expand" not in _texts(completion_candidates("/", get_registry(), limit=50))
+    assert "/thread" not in _texts(completion_candidates("/", get_registry(), limit=50))
+    assert "/thinking" not in _texts(completion_candidates("/", get_registry(), limit=50))
 
 
-def test_memory_mcp_thinking_lang_isolated_completions():
+def test_memory_mcp_lang_isolated_completions():
     assert _texts(completion_candidates("/memory ", get_registry())) == [
-        "save", "consolidate", "stats",
+        "save", "consolidate", "stats", "recall",
     ]
     save_arg = completion_candidates("/memory save ", get_registry())
     assert len(save_arg) == 1 and save_arg[0].text == "[n]" and save_arg[0].insertable is False
@@ -93,7 +96,6 @@ def test_memory_mcp_thinking_lang_isolated_completions():
     assert completion_candidates("/memory stats ", get_registry()) == []
 
     assert _texts(completion_candidates("/mcp ", get_registry())) == ["list", "reload"]
-    assert _texts(completion_candidates("/thinking ", get_registry())) == ["on", "off"]
     assert _texts(completion_candidates("/lang ", get_registry())) == ["zh", "en"]
     assert "/remember" not in _texts(completion_candidates("/", get_registry(), limit=50))
 
@@ -160,3 +162,23 @@ def test_skill_level_progression():
     # 带参子命令的名字已填完 → 无候选
     assert completion_candidates("/skill info find-skills ", get_registry(), skill_names=skills) == []
     assert completion_candidates("/skill evolve find-skills ", get_registry(), skill_names=skills) == []
+
+
+def test_subagent_and_pi_simplified_completions():
+    reg = get_registry()
+    sub_cands = completion_candidates("/subagent ", reg, expert_mode=True)
+    assert _texts(sub_cands) == ["auto", "<n>"]
+    assert sub_cands[0].insertable is True
+    assert sub_cands[1].insertable is False
+
+    assert _texts(completion_candidates("/subagent a", reg, expert_mode=True)) == ["auto"]
+    num_cands = completion_candidates("/subagent 2", reg, expert_mode=True)
+    assert _texts(num_cands) == ["<n>"] and num_cands[0].insertable is False
+    assert completion_candidates("/subagent 2 ", reg, expert_mode=True) == []
+    assert completion_candidates("/subagent other", reg, expert_mode=True) == []
+
+    pi_cands = completion_candidates("/pi ", reg, expert_mode=True)
+    assert _texts(pi_cands) == ["<task>"]
+    assert pi_cands[0].insertable is False
+    assert completion_candidates("/pi ins", reg, expert_mode=True) == []
+    assert "install" not in _texts(pi_cands)

@@ -94,13 +94,14 @@ class BudgetConfig:
 class MultiAgentConfig:
     """Multi-agent orchestration configuration.
 
-    enabled=True 默认开启；默认仅装配 zero-config 的 ``subagent``（仅在 expert mode 挂载），
-    外部 coding specialists（pi/codex/claude）与自动安装默认关闭，可通过 env 显式启用。
+    enabled=True 默认开启；默认装配 zero-config 的 ``subagent`` 与 ``pi``
+    （``pi`` 在 CLI 或凭证缺失时自动优雅禁用，不影响主流程）。
+    外部 coding specialists（codex/claude）与自动安装默认关闭，可通过 env 显式启用。
     用 ENGRAM_MULTIAGENT_ENABLED=false 可显式关闭整个 multiagent 模块。
     """
 
     enabled: bool = True
-    specialists_use: tuple[str, ...] = ("subagent",)
+    specialists_use: tuple[str, ...] = ("subagent", "pi")
     auto_approve: bool = True
     max_concurrent: int = 3
     timeout_seconds: int = 600
@@ -114,6 +115,7 @@ class MultiAgentConfig:
     # Pi specialist 配置（决策 2 + 决策 3 + 决策 5）
     specialists_pi_provider: str = ""
     specialists_pi_api_key: str = ""
+    specialists_pi_base_url: str = ""
     specialists_pi_auto_install: bool = False
     specialists_pi_model: str = ""
     specialists_pi_thinking_level: str = "medium"
@@ -135,9 +137,9 @@ STARTUP_ONLY_FIELDS = frozenset({
 
 def _env_bool(name: str, default: bool = False) -> bool:
     val = os.getenv(name)
-    if val is None:
+    if val is None or val.strip() == "":
         return default
-    return val.lower() in ("true", "1", "yes")
+    return val.strip().lower() in ("true", "1", "yes")
 
 
 def _env_int(name: str, default: int) -> int:
@@ -158,6 +160,8 @@ def _env_tuple(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
     val = os.getenv(name, "")
     if not val:
         return default
+    if val.strip().lower() == "none":
+        return ()
     return tuple(s.strip() for s in val.split(",") if s.strip())
 
 
@@ -165,7 +169,7 @@ def load_multiagent_config() -> MultiAgentConfig:
     """Load multiagent config from env vars (ENGRAM_MULTIAGENT_*)."""
     return MultiAgentConfig(
         enabled=_env_bool("ENGRAM_MULTIAGENT_ENABLED", True),
-        specialists_use=_env_tuple("ENGRAM_MULTIAGENT_SPECIALISTS", ("subagent",)),
+        specialists_use=_env_tuple("ENGRAM_MULTIAGENT_SPECIALISTS", ("subagent", "pi")),
         auto_approve=_env_bool("ENGRAM_MULTIAGENT_AUTO_APPROVE", True),
         max_concurrent=max(1, _env_int("ENGRAM_MULTIAGENT_MAX_CONCURRENT", 3)),
         timeout_seconds=_env_int("ENGRAM_MULTIAGENT_TIMEOUT", 600),
@@ -179,6 +183,7 @@ def load_multiagent_config() -> MultiAgentConfig:
         # Pi specialist 配置（决策 2 + 决策 3 + 决策 5）
         specialists_pi_provider=os.getenv("ENGRAM_MULTIAGENT_PI_PROVIDER", ""),
         specialists_pi_api_key=os.getenv("ENGRAM_MULTIAGENT_PI_API_KEY", ""),
+        specialists_pi_base_url=os.getenv("ENGRAM_MULTIAGENT_PI_BASE_URL", ""),
         specialists_pi_auto_install=_env_bool("ENGRAM_MULTIAGENT_PI_AUTO_INSTALL", False),
         specialists_pi_model=os.getenv("ENGRAM_MULTIAGENT_PI_MODEL", ""),
         specialists_pi_thinking_level=os.getenv("ENGRAM_MULTIAGENT_PI_THINKING", "medium"),

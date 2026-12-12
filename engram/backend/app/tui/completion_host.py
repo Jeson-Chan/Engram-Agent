@@ -52,12 +52,15 @@ class CompletionHost:
             line = text_area.document.get_line(row)
         except Exception:
             return []
+        cli_state = getattr(self, "cli_state", None)
+        expert_mode = (cli_state.get("mode") == "expert") if isinstance(cli_state, dict) else None
         candidates = completion_candidates(
             line[:col],
             get_registry(),
             skill_names=self._skill_names(),
             providers=self._provider_names(),
             limit=50,
+            expert_mode=expert_mode,
         )
         return [(c.text, c.meta, c.insertable) for c in candidates]
 

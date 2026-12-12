@@ -99,3 +99,39 @@ def test_pi_runtime_extension_path_matches():
         / "index.ts"
     )
     assert _extension_path() == expected
+
+
+def test_extension_uses_persistent_mcp_client_and_cmd_json():
+    """extension 实现 PersistentMcpClient + notifications/initialized + ENGRAM_SANDBOX_MCP_CMD_JSON。"""
+    content = _extension_path().read_text(encoding="utf-8")
+    assert "class PersistentMcpClient" in content
+    assert "ENGRAM_SANDBOX_MCP_CMD_JSON" in content
+    assert "notifications/initialized" in content
+    assert "session_shutdown" in content
+    assert '"utf8"' in content
+
+
+def test_extension_tool_schemas_aligned_with_specialist_mcp_server():
+    """8 个工具参数与 SpecialistMcpServer._tool_definitions() 1:1 对齐（含 download_file 无 url）。"""
+    import re
+    from engram.backend.agents.multiagent.mcp.specialist_mcp_server import (
+        _tool_definitions,
+    )
+
+    content = _extension_path().read_text(encoding="utf-8")
+    server_defs = {d["name"]: d for d in _tool_definitions()}
+    assert len(server_defs) == 8
+
+    # download_file 仅需 path，不应再含 url 参数
+    dl_match = re.search(
+        r'name:\s*"download_file".*?required:\s*\[([^\]]*)\]',
+        content,
+        re.DOTALL,
+    )
+    assert dl_match is not None
+    assert '"path"' in dl_match.group(1)
+    assert '"url"' not in dl_match.group(0)
+
+    # 其余 7 个工具可选参数均存在
+    for param in ("append", "max_depth", "replace_all", "include_dirs", "max_results", "literal", "case_sensitive"):
+        assert f"{param}:" in content

@@ -1,23 +1,29 @@
 """SubagentRuntime 单测 — leaf factory + isolated context + shared sandbox + max_steps。"""
 from __future__ import annotations
 
+import asyncio
 import concurrent.futures
 import threading
 import time
 from unittest.mock import MagicMock
 
 import pytest
+from langchain_core.messages import HumanMessage
 
 from engram.backend.agents.multiagent.exceptions import (
     SpecialistCrashError,
     SpecialistStartupError,
     SubagentCancelledError,
+    SubagentMaxStepsError,
+    SubagentSpawnDepthError,
+    SubagentTimeoutError,
 )
 from engram.backend.agents.multiagent.runtimes.subagent_runtime import (
+    MAX_SUBAGENT_COUNT,
     SubagentRuntime,
     subagent_execution_context,
 )
-from engram.backend.agents.multiagent.types import SpecialistRequest
+from engram.backend.agents.multiagent.types import SpecialistRequest, SubagentRequest
 
 
 def _make_request(**kwargs) -> SpecialistRequest:
@@ -66,15 +72,21 @@ def test_isolated_state_no_inherited_messages():
     rt.invoke(request)
 
     state = mock_agent.invoke.call_args[0][0]
-    assert state["messages"] == []
-    assert state["metadata"]["context_summary"] == "ctx summary here"
-    assert state["metadata"]["success_criteria"] == "summary of findings"
-    assert "user_input" in state
-    assert state["user_input"] == (
+    expected_prompt = (
         "research topic X\n\n"
         "## Context Summary\nctx summary here\n\n"
         "## Success Criteria\nsummary of findings"
     )
+    assert len(state["messages"]) == 1
+    assert isinstance(state["messages"][0], HumanMessage)
+    assert state["messages"][0].content.startswith(expected_prompt)
+    assert "## Workspace Rule" in state["messages"][0].content
+    assert state["research_question"] == "research topic X"
+    assert state["metadata"]["context_summary"] == "ctx summary here"
+    assert state["metadata"]["success_criteria"] == "summary of findings"
+    assert state["metadata"]["workspace_dir"].startswith("/mnt/engram/user-data/workspace/sub-")
+    assert "user_input" in state
+    assert state["user_input"].startswith(expected_prompt)
 
 
 def test_isolated_state_omits_empty_context_and_criteria():
@@ -86,7 +98,9 @@ def test_isolated_state_omits_empty_context_and_criteria():
     rt.invoke(request)
 
     state = mock_agent.invoke.call_args[0][0]
-    assert state["user_input"] == "research topic X"
+    assert state["user_input"].startswith("research topic X")
+    assert "## Context Summary" not in state["user_input"]
+    assert "## Success Criteria" not in state["user_input"]
     assert "context_summary" not in state["metadata"]
     assert "success_criteria" not in state["metadata"]
 
@@ -287,3 +301,137 @@ def test_progress_emitter_exception_does_not_crash_subagent():
     with subagent_execution_context(emit_progress=_bad_emitter):
         res = rt.invoke(_make_request(sandbox_id=None, timeout_seconds=5.0))
     assert res.raw_output == "ok"
+
+
+@pytest.mark.asyncio
+async def test_ainvoke_and_aspawn_concurrent_on_single_loop():
+    loop_ids: list[int] = []
+
+    class _AsyncAgent:
+        async def ainvoke(self, state, config=None):
+            loop_ids.append(id(asyncio.get_running_loop()))
+            await asyncio.sleep(0.02)
+            assert len(state["messages"]) == 1
+            assert isinstance(state["messages"][0], HumanMessage)
+            return {"messages": [HumanMessage(content=f"done:{state['research_question']}")]}
+
+    rt = SubagentRuntime(agent_factory=_AsyncAgent, max_concurrent=3)
+    caller_loop_id = id(asyncio.get_running_loop())
+
+    results = await asyncio.gather(
+        rt.ainvoke(_make_request(goal="topic 1", sandbox_id=None)),
+        rt.ainvoke(_make_request(goal="topic 2", sandbox_id=None)),
+        rt.aspawn(
+            SubagentRequest(
+                goal="topic 3",
+                success_criteria="ok",
+                context_summary=None,
+                sandbox_id=None,
+                artifacts_path=None,
+                max_steps=5,
+                timeout_seconds=10,
+            )
+        ),
+    )
+
+    assert results[0].raw_output == "done:topic 1"
+    assert results[1].raw_output == "done:topic 2"
+    assert results[2].summary == "done:topic 3"
+    assert results[2].success is True
+    assert loop_ids == [caller_loop_id, caller_loop_id, caller_loop_id]
+
+
+@pytest.mark.asyncio
+async def test_ainvoke_max_concurrent_override_clamped():
+    active = 0
+    peak = 0
+
+    class _CountingAsyncAgent:
+        async def ainvoke(self, state, config=None):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.05)
+            active -= 1
+            return {"messages": [HumanMessage(content="ok")]}
+
+    rt = SubagentRuntime(agent_factory=_CountingAsyncAgent, max_concurrent=2)
+    with subagent_execution_context(max_concurrent=10):
+        results = await asyncio.gather(
+            *[rt.ainvoke(_make_request(goal=f"g{i}", sandbox_id=None)) for i in range(6)]
+        )
+
+    assert len(results) == 6
+    assert peak == MAX_SUBAGENT_COUNT
+
+
+@pytest.mark.asyncio
+async def test_ainvoke_timeout_and_parent_cancel():
+    class _SlowAsyncAgent:
+        async def ainvoke(self, state, config=None):
+            await asyncio.sleep(5.0)
+            return {"messages": [HumanMessage(content="late")]}
+
+    rt = SubagentRuntime(agent_factory=_SlowAsyncAgent, cancel_grace_seconds=0.1)
+    with pytest.raises(SubagentTimeoutError):
+        await rt.ainvoke(_make_request(sandbox_id=None, timeout_seconds=0.1))
+
+    parent_cancel = threading.Event()
+    events: list[dict] = []
+
+    async def _cancel_soon():
+        await asyncio.sleep(0.05)
+        parent_cancel.set()
+
+    with subagent_execution_context(cancel_event=parent_cancel, emit_progress=events.append):
+        canceller = asyncio.create_task(_cancel_soon())
+        with pytest.raises(SubagentCancelledError):
+            await rt.ainvoke(_make_request(sandbox_id=None, timeout_seconds=5.0))
+        await canceller
+
+    assert any(ev["type"] == "subagent_end" and ev["status"] == "cancelled" for ev in events)
+
+
+@pytest.mark.asyncio
+async def test_ainvoke_recursion_error_and_spawn_depth():
+    class _RecursingAsyncAgent:
+        async def ainvoke(self, state, config=None):
+            raise RecursionError("too deep")
+
+    rt = SubagentRuntime(agent_factory=_RecursingAsyncAgent)
+    with pytest.raises(SubagentMaxStepsError):
+        await rt.ainvoke(_make_request(sandbox_id=None, max_steps=7))
+
+    rt_holder: list[SubagentRuntime] = []
+
+    class _NestedSpawnAgent:
+        async def ainvoke(self, state, config=None):
+            await rt_holder[0].ainvoke(_make_request(sandbox_id=None))
+            return {"messages": [HumanMessage(content="never")]}
+
+    nested_rt = SubagentRuntime(agent_factory=_NestedSpawnAgent)
+    rt_holder.append(nested_rt)
+    with pytest.raises(SubagentSpawnDepthError):
+        await nested_rt.ainvoke(_make_request(sandbox_id=None))
+
+
+@pytest.mark.asyncio
+async def test_ainvoke_executes_concurrent_subagents_in_parallel():
+    """Three concurrent SubagentRuntime.ainvoke() calls must overlap rather than serialize."""
+    import time as _time
+
+    class _ConcurrentSleepAgent:
+        async def ainvoke(self, state, config=None):
+            await asyncio.sleep(0.18)
+            return {"messages": [HumanMessage(content="parallel ok")]}
+
+    rt = SubagentRuntime(agent_factory=_ConcurrentSleepAgent, max_concurrent=3)
+    t0 = _time.monotonic()
+    results = await asyncio.gather(
+        rt.ainvoke(_make_request(sandbox_id=None, goal="A")),
+        rt.ainvoke(_make_request(sandbox_id=None, goal="B")),
+        rt.ainvoke(_make_request(sandbox_id=None, goal="C")),
+    )
+    elapsed = _time.monotonic() - t0
+    assert len(results) == 3
+    assert elapsed < 0.45, f"expected parallel execution (<0.45s), got {elapsed:.3f}s"

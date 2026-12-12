@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
 from collections import defaultdict
 from typing import Callable
@@ -27,6 +28,7 @@ from engram.backend.agents.memory.strategies.default.decay import EbbinghausDeca
 from engram.backend.agents.memory.types import MemoryQuery, RetrievalResult
 
 logger = logging.getLogger(__name__)
+_TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]+")
 
 
 class HybridRetriever:
@@ -58,6 +60,8 @@ class HybridRetriever:
         self._inverted_index: dict[str, dict[str, int]] = defaultdict(dict)
         # trace 长度（分词后 token 数，BM25 用）
         self._trace_lengths: dict[str, int] = {}
+        # 已索引正文缓存（避免 1A 仅强化写回时无谓重建分词索引）
+        self._indexed_content: dict[str, str] = {}
         # 全量建索引（5B 冷启动）
         self._build_index_from_store()
 
@@ -72,6 +76,7 @@ class HybridRetriever:
         """单条 trace 入索引（5B 增量）。"""
         tokens = self._tokenize(trace.content)
         self._trace_lengths[trace.id] = len(tokens)
+        self._indexed_content[trace.id] = trace.content
         tf: dict[str, int] = defaultdict(int)
         for token in tokens:
             tf[token] += 1
@@ -81,6 +86,7 @@ class HybridRetriever:
     def _remove_trace_from_index(self, trace_id: str) -> None:
         """单条 trace 从索引移除（5B 增量）。"""
         self._trace_lengths.pop(trace_id, None)
+        self._indexed_content.pop(trace_id, None)
         for token in list(self._inverted_index.keys()):
             self._inverted_index[token].pop(trace_id, None)
             if not self._inverted_index[token]:
@@ -120,35 +126,37 @@ class HybridRetriever:
             )
             candidates = [t for t in candidates if t.type.value == type_key]
 
-        # BM25 算分
-        scores: list[tuple[MemoryTrace, float]] = []
+        # BM25 算分（饱和归一化至 [0, 1)，避免与 strength 加权时量纲失衡及二次复合）
+        scores: list[tuple[MemoryTrace, float, float, float]] = []
         avgdl = sum(self._trace_lengths.values()) / max(1, len(self._trace_lengths))
         k1 = BM25_PARAMS["k1"]
         b = BM25_PARAMS["b"]
 
         for trace in candidates:
-            similarity = self._bm25_score(query_tokens, trace.id, avgdl, k1, b)
-            if similarity <= 0:
+            raw_bm25 = self._bm25_score(query_tokens, trace.id, avgdl, k1, b)
+            if raw_bm25 <= 0:
                 continue
+            similarity = raw_bm25 / (raw_bm25 + 2.0)
             # lazy decay 算 strength（1A 强化前先算当前值）
             current_strength = self._decay_policy.compute_strength(trace, now)
             if current_strength < query.min_strength:
                 continue
             # 复合分数：score = similarity × 0.7 + strength × 0.3
             result = RetrievalResult.compute_score(trace, similarity, current_strength)
-            scores.append((trace, result.score))
+            scores.append((trace, similarity, current_strength, result.score))
 
         # 按 score 降序 + top_k 截断
-        scores.sort(key=lambda x: x[1], reverse=True)
+        scores.sort(key=lambda x: x[3], reverse=True)
         top = scores[: query.top_k]
 
-        # 1A 强化写回：命中的 trace 调 with_strength + store.update
+        # 1A 强化写回：命中的 trace 调 with_strength + store.update（reinforce=False 时只读）
         results: list[RetrievalResult] = []
-        for trace, score in top:
-            new_strength = self._decay_policy.compute_strength(trace, now)
-            strengthened = trace.with_strength(new_strength, now)
-            self._store.update(strengthened)  # 1A 内部写回
-            results.append(RetrievalResult.compute_score(strengthened, score, new_strength))
+        for trace, similarity, current_strength, _score in top:
+            target_trace = trace
+            if query.reinforce:
+                target_trace = trace.with_strength(current_strength, now)
+                self._store.update(target_trace)  # 1A 内部写回
+            results.append(RetrievalResult.compute_score(target_trace, similarity, current_strength))
 
         return results
 
@@ -176,8 +184,16 @@ class HybridRetriever:
 
     @staticmethod
     def _default_tokenize(text: str) -> list[str]:
-        """默认分词（空格 + 小写，中文需 Layer 3 换 jieba 留后续）。"""
-        return text.lower().split()
+        """Mixed lowercase word + CJK unigram/bigram tokenizer (zero external deps)."""
+        tokens: list[str] = []
+        for span in _TOKEN_RE.findall((text or "").lower()):
+            if span[0] <= "\u00ff":
+                tokens.append(span)
+                continue
+            tokens.extend(span)
+            if len(span) > 1:
+                tokens.extend(span[i : i + 2] for i in range(len(span) - 1))
+        return tokens
 
     # 5B 增量索引接口（供 Layer 4 store 包装调用）
     def on_trace_added(self, trace: MemoryTrace) -> None:
@@ -186,10 +202,14 @@ class HybridRetriever:
             self._index_trace(trace)
 
     def on_trace_updated(self, trace: MemoryTrace) -> None:
-        """store.update 后调（5B 增量，content 变了要重建）。"""
+        """store.update 后调（5B 增量，content 变了或被遗忘时才重建）。"""
+        if trace.metadata.get("forgotten"):
+            self._remove_trace_from_index(trace.id)
+            return
+        if self._indexed_content.get(trace.id) == trace.content:
+            return
         self._remove_trace_from_index(trace.id)
-        if not trace.metadata.get("forgotten"):
-            self._index_trace(trace)
+        self._index_trace(trace)
 
     def on_trace_removed(self, trace_id: str) -> None:
         """store.remove 后调（5B 增量）。"""

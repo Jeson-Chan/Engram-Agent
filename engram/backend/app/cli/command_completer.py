@@ -30,9 +30,8 @@ _SKILL_SUBS_NOARG = ("off",)
 _SKILL_SUBS_WITHARG = ("list", "evolve", "info")
 _SKILL_SUBCOMMANDS = ("list", "off", "evolve", "info")
 _PROMPT_SUBCOMMANDS = ("list", "show", "reload")
-_MEMORY_SUBCOMMANDS = ("save", "consolidate", "stats")
+_MEMORY_SUBCOMMANDS = ("save", "consolidate", "stats", "recall")
 _MCP_SUBCOMMANDS = ("list", "reload")
-_THINKING_OPTIONS = ("on", "off")
 _LANG_OPTIONS = ("zh", "en")
 _EFFORT_LEVELS = ("off", "low", "medium", "high")
 _NOARG_COMMANDS = frozenset({
@@ -40,9 +39,7 @@ _NOARG_COMMANDS = frozenset({
     "/expert",
     "/default",
     "/guide",
-    "/expand",
     "/tools",
-    "/thread",
 })
 
 
@@ -74,6 +71,7 @@ def completion_candidates(
     skill_names: list[str] | None = None,
     providers: list[str] | None = None,
     limit: int = 50,
+    expert_mode: bool | None = None,
 ) -> list[CompletionCandidate]:
     """光标前文本 → 候选列表（前缀过滤、子命令优先、最多 limit 条）。"""
     line = text_before_cursor.lstrip()
@@ -88,7 +86,7 @@ def completion_candidates(
         word = tokens[0].lower()
         out = [
             CompletionCandidate(spec.name, _spec_description(spec))
-            for spec in registry.list_all()
+            for spec in registry.list_all(expert_mode=expert_mode)
             if spec.name.lower().startswith(word)
         ]
         return out[:limit]
@@ -193,6 +191,7 @@ def completion_candidates(
                     "save": t("comp.memory.save"),
                     "consolidate": t("comp.memory.consolidate"),
                     "stats": t("comp.memory.stats"),
+                    "recall": t("comp.memory.recall"),
                 },
             )
         if pos1 == "save" and cursor_in_pos2:
@@ -207,17 +206,6 @@ def completion_candidates(
             {
                 "list": t("comp.mcp.list"),
                 "reload": t("comp.mcp.reload"),
-            },
-        )
-
-    if cmd == "/thinking":
-        if first_arg_filled:
-            return []
-        return _filter_mapped(
-            _THINKING_OPTIONS,
-            {
-                "on": t("comp.thinking.on"),
-                "off": t("comp.thinking.off"),
             },
         )
 
@@ -278,6 +266,29 @@ def completion_candidates(
             return []
         return [CompletionCandidate("<n>", t("comp.window.arg"), insertable=False)]
 
+    if cmd == "/subagent":
+        if expert_mode is False:
+            return []
+        if len(tokens) == 1 and trailing_space:
+            return [
+                CompletionCandidate("auto", t("comp.subagent.auto")),
+                CompletionCandidate("<n>", t("comp.subagent.n"), insertable=False),
+            ][:limit]
+        if len(tokens) == 2 and not trailing_space:
+            if tokens[1].isdigit():
+                return [CompletionCandidate("<n>", t("comp.subagent.n"), insertable=False)][:limit]
+            if "auto".startswith(cur_lower):
+                return [CompletionCandidate("auto", t("comp.subagent.auto"))][:limit]
+            return []
+        return []
+
+    if cmd == "/pi":
+        if expert_mode is False:
+            return []
+        if len(tokens) == 1 and trailing_space:
+            return [CompletionCandidate("<task>", t("comp.pi.task"), insertable=False)][:limit]
+        return []
+
     if cmd in _NOARG_COMMANDS:
         if at_first_arg and trailing_space:
             return [CompletionCandidate(cmd, t(f"usage.{cmd}"), insertable=False)]
@@ -294,10 +305,12 @@ class SlashCommandCompleter(Completer):
         registry: CommandRegistry,
         skill_provider: Callable[[], list[str]] | None = None,
         provider_provider: Callable[[], list[str]] | None = None,
+        mode_provider: Callable[[], str] | None = None,
     ) -> None:
         self._registry = registry
         self._skill_provider = skill_provider
         self._provider_provider = provider_provider
+        self._mode_provider = mode_provider
 
     def get_completions(self, document: Document, complete_event: Any) -> Iterator[Completion]:
         def _safe(fn: Callable[[], list[str]] | None) -> list[str]:
@@ -308,11 +321,19 @@ class SlashCommandCompleter(Completer):
             except Exception:
                 return []
 
+        expert_mode: bool | None = None
+        if self._mode_provider is not None:
+            try:
+                expert_mode = self._mode_provider() == "expert"
+            except Exception:
+                expert_mode = None
+
         candidates = completion_candidates(
             document.text_before_cursor,
             self._registry,
             skill_names=_safe(self._skill_provider),
             providers=_safe(self._provider_provider),
+            expert_mode=expert_mode,
         )
         if not candidates:
             return

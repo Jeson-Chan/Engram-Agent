@@ -604,3 +604,13 @@ class TestUpdateFile:
         rt._closed = True
         with pytest.raises(SandboxRuntimeError):
             rt.update_file("/mnt/engram/user-data/file.bin", b"x")
+
+
+class TestListDirMaxEntries:
+    def test_list_dir_accepts_and_honors_max_entries(self) -> None:
+        rt = _make_runtime()
+        rt._client.shell.exec_command.return_value = _make_result(output="a\nb\nc\nd")
+        entries = rt.list_dir("/mnt/engram/user-data/workspace", max_depth=2, max_entries=2)
+        assert entries == ["a", "b"]
+        called_cmd = rt._client.shell.exec_command.call_args.kwargs["command"]
+        assert "head -2" in called_cmd

@@ -209,6 +209,20 @@ def _build_middlewares(
     return middlewares
 
 
+def _resolve_workspace_mount_target(sandbox_provider: Any) -> str:
+    """Resolve the mounted project container path (customizable via ENGRAM_SANDBOX_WORKSPACE_MOUNT_TARGET)."""
+    mappings = getattr(sandbox_provider, "_path_mappings", None) or ()
+    for m in mappings:
+        cpath = str(getattr(m, "container_path", "") or "")
+        if cpath == "/mnt/engram/project":
+            return cpath
+    for m in mappings:
+        cpath = str(getattr(m, "container_path", "") or "")
+        if cpath and not cpath.startswith("/mnt/engram/user-data") and cpath != "/mnt/engram/skills":
+            return cpath
+    return ""
+
+
 def make_lead_agent(
     expert_mode: bool = False,
     capability_registry: CapabilityRegistry | None = None,
@@ -285,9 +299,11 @@ def make_lead_agent(
         if isinstance(tool, BaseTool) and tool.name not in seen_names:
             seen_names.add(tool.name)
             tools.append(tool)
-    # multiagent specialist tools（delegate_to_*）：仅 expert_mode=True 挂载，default 模式保持轻量
-    if resolved_expert and specialist_tools:
+    # multiagent specialist tools：expert 挂载全部 specialist；默认模式自动开放 delegate_to_pi 以支持编码任务自动触发
+    if specialist_tools:
         for tool in specialist_tools:
+            if not resolved_expert and getattr(tool, "name", None) != "delegate_to_pi":
+                continue
             if isinstance(tool, BaseTool) and tool.name not in seen_names:
                 seen_names.add(tool.name)
                 tools.append(tool)
@@ -306,6 +322,15 @@ def make_lead_agent(
         if isinstance(raw_max_rounds, int) and not isinstance(raw_max_rounds, bool) and raw_max_rounds >= 1
         else 20
     )
+
+    full_spec_reg = _safe_get_specialist_registry(registry)
+    prompt_spec_reg = full_spec_reg if resolved_expert else None
+    if not resolved_expert and full_spec_reg is not None and "pi" in full_spec_reg:
+        from engram.backend.agents.multiagent.registry import SpecialistRegistry
+
+        pi_only_reg = SpecialistRegistry()
+        pi_only_reg.register(full_spec_reg.get("pi"))
+        prompt_spec_reg = pi_only_reg
 
     return LeaderAgent(
         graph=create_agent(
@@ -329,14 +354,131 @@ def make_lead_agent(
             ),
             system_prompt=apply_prompt_template(
                 expert_mode=resolved_expert,
-                specialist_registry=(
-                    _safe_get_specialist_registry(registry) if resolved_expert else None
-                ),
+                specialist_registry=prompt_spec_reg,
                 skills_enabled=skill_injection_middleware is not None,
                 memory_enabled=(memory_provider is not None or "save_memory" in seen_names),
+                sandbox_enabled=sandbox_provider is not None,
+                workspace_mount=_resolve_workspace_mount_target(sandbox_provider),
+                local_profile=(
+                    getattr(sandbox_provider, "_local_profile", "dev")
+                    if getattr(sandbox_provider, "_local_profile", None) in ("dev", "container")
+                    else "dev"
+                ),
             ),
             state_schema=ThreadState,
             checkpointer=checkpointer if checkpointer is not None else get_checkpointer(),
         ),
         capability_registry=registry,
+    )
+
+
+def make_subagent_agent(
+    *,
+    capability_registry: CapabilityRegistry,
+    context_governance: Any = None,
+    sandbox_provider: Any = None,
+    mcp_audit_middleware: Any = None,
+    orchestration_middleware: Any = None,
+    checkpointer: Any = None,
+    default_max_rounds: int = 20,
+) -> Any:
+    """Lightweight leaf subagent factory (no Todo/Reflection/Report/Memory/SkillActivation bloat).
+
+    - Mounts SandboxMiddleware(owns_sandbox=False) so leaf subagents NEVER release
+      the shared thread sandbox while sibling subagents or Lead are running.
+    - Excludes TodoMiddleware, ReflectionMiddleware, ReportMiddleware, TitleMiddleware,
+      RunJournalMiddleware, SkillActivationMiddleware, and MemoryMiddleware.
+    """
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from engram.backend.agents.leader.agent import LeaderAgent
+    from engram.backend.agents.leader.prompts import (
+        _build_sandbox_guidance_section,
+        _build_specialist_routing_section,
+    )
+    from engram.backend.agents.middlewares.round_budget_middleware import (
+        RoundBudgetMiddleware,
+    )
+    from engram.backend.agents.middlewares.runtime_knobs_middleware import (
+        RuntimeKnobsMiddleware,
+    )
+
+    model = capability_registry.get_model("researcher")
+    tools: list[BaseTool] = [
+        tool
+        for tool in (capability_registry.tools or {}).values()
+        if isinstance(tool, BaseTool)
+    ]
+
+    middlewares: list[Any] = []
+    if context_governance is not None:
+        from engram.backend.agents.context_engineering.builder import (
+            build_governance_middlewares,
+        )
+
+        middlewares.extend(build_governance_middlewares(context_governance, model=model))
+    middlewares.extend([
+        RuntimeKnobsMiddleware(),
+        SystemContextMiddleware(),
+    ])
+    if mcp_audit_middleware is not None:
+        middlewares.append(mcp_audit_middleware)
+    if sandbox_provider is not None:
+        from pathlib import Path
+
+        from engram.backend.agents.middlewares.sandbox_middleware import SandboxMiddleware
+
+        sandbox_root = str(Path.cwd() / ".engram" / "sandbox" / "aio_docker")
+        middlewares.append(
+            SandboxMiddleware(
+                provider=sandbox_provider,
+                artifact_server=None,
+                sandbox_root=sandbox_root,
+                owns_sandbox=False,
+            )
+        )
+    middlewares.extend([
+        RoundBudgetMiddleware(default_max_rounds=default_max_rounds),
+        DanglingToolCallMiddleware(),
+        _make_loop_detection_middleware(),
+        ToolCallMiddleware(),
+    ])
+    if orchestration_middleware is not None:
+        middlewares.append(orchestration_middleware)
+
+    prompt_parts = [
+        (
+            "<identity>\n"
+            "You are a focused leaf subagent executing an assigned subtask inside an isolated context.\n"
+            "Complete the assigned goal directly using your available tools and return a concise, "
+            "evidence-backed summary.\n"
+            "</identity>"
+        )
+    ]
+    workspace_mount = _resolve_workspace_mount_target(sandbox_provider)
+    sb_profile = (
+        getattr(sandbox_provider, "_local_profile", "dev")
+        if getattr(sandbox_provider, "_local_profile", None) in ("dev", "container")
+        else "dev"
+    )
+    sb_section = _build_sandbox_guidance_section(
+        sandbox_provider is not None, workspace_mount, sb_profile
+    )
+    if sb_section:
+        prompt_parts.append(sb_section)
+    sub_spec_reg = _safe_get_specialist_registry(capability_registry)
+    routing_section = _build_specialist_routing_section(sub_spec_reg)
+    if routing_section:
+        prompt_parts.append(routing_section)
+
+    return LeaderAgent(
+        graph=create_agent(
+            model=model,
+            tools=tools or None,
+            middleware=middlewares,
+            system_prompt="\n\n".join(prompt_parts),
+            state_schema=ThreadState,
+            checkpointer=checkpointer if checkpointer is not None else InMemorySaver(),
+        ),
+        capability_registry=capability_registry,
     )

@@ -110,13 +110,16 @@ class TestEndToEndWithLocalProvider:
     def test_bash_output_truncation(self, tools, sandbox_id) -> None:
         import os
 
+        from engram.backend.agents.sandbox.runtimes.local_runtime import _find_windows_bash
+
         write_file = next(t for t in tools if t.name == "write_file")
         bash = next(t for t in tools if t.name == "bash")
         write_file.invoke({
             "path": "/mnt/engram/user-data/workspace/big.txt",
             "content": "x" * 15000,
         })
-        cmd = "type big.txt" if os.name == "nt" else "cat big.txt"
+        use_cmd = os.name == "nt" and _find_windows_bash() is None
+        cmd = "type big.txt" if use_cmd else "cat big.txt"
         result = bash.invoke({"command": cmd})
         assert "truncated" in result
 

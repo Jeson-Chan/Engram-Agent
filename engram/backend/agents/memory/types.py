@@ -33,6 +33,7 @@ class MemoryQuery:
     metadata_filter: dict[str, Any] = field(default_factory=dict)
     user_id: str | None = None
     thread_id: str | None = None
+    reinforce: bool = True
 
 
 @dataclass(frozen=True)

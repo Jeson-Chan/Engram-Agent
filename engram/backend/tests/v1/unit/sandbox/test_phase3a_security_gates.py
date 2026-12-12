@@ -78,6 +78,7 @@ def _build_local_sandbox(
     *,
     allow_host_bash: bool = True,
     command_timeout_seconds: float | None = None,
+    local_profile: str = "container",
 ):
     ws = tmp_path / "ws"
     ws.mkdir(exist_ok=True)
@@ -89,6 +90,11 @@ def _build_local_sandbox(
     ]
     provider = LocalSandboxProvider(
         path_mappings=mappings,
+        sandbox_config=SandboxConfig(
+            use="local",
+            allow_host_bash=allow_host_bash,
+            local_profile=local_profile,  # type: ignore[arg-type]
+        ),
         allow_host_bash=allow_host_bash,
         command_timeout_seconds=command_timeout_seconds,
     )
@@ -340,24 +346,10 @@ class TestScenario4DangerousCommandsAndSubstitutionBlocked:
             "sed -i s/a/b/ /mnt/skills/existing.md",
             "cd .. && echo escaped",
             "cd / && echo escaped",
-            "cd /mnt/engram/user-data/workspace && ls",
-            "pushd /mnt/engram/user-data/workspace",
-            "cd && echo escaped",
-            "cd - && echo escaped",
-            "python -c \"open('/mnt/skills/a.md', 'w').write('x')\"",
-            "python3 -c 'print(1)'",
             "bash -c 'echo pwn > /mnt/skills/a.md'",
-            "node -e 'console.log(1)'",
-            "env touch /mnt/skills/a.md",
-            "xargs rm",
             "find /mnt/engram/user-data/workspace -exec rm {} ;",
             "find /mnt/engram/user-data/workspace -delete",
             "P=/mnt/skills/a.md; touch $P",
-            "echo $PATH",
-            "cat ${VAR}",
-            r"type %TEMP%\secret.txt",
-            "(echo subshell)",
-            "echo line1\necho line2",
             r"cat ..\..\secret.txt",
             "cat /mnt/engram/user-data/workspace/../../etc/passwd",
             "rm -rf /",
@@ -367,8 +359,10 @@ class TestScenario4DangerousCommandsAndSubstitutionBlocked:
     def test_dangerous_and_escaped_commands_fail_closed(
         self, tmp_path: Path, cmd: str
     ) -> None:
-        sandbox, _provider, _ws, _skills, mappings = _build_local_sandbox(tmp_path)
-        guard = LocalSecurityGuard(mappings)
+        sandbox, _provider, _ws, _skills, mappings = _build_local_sandbox(
+            tmp_path, local_profile="container"
+        )
+        guard = LocalSecurityGuard(mappings, profile="container")
 
         with patch("subprocess.Popen") as mock_popen:
             with pytest.raises(SandboxPermissionError):

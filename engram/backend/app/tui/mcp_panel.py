@@ -20,7 +20,7 @@ import shlex
 import shutil
 from typing import Any
 
-from rich.cells import cell_len
+from rich.table import Table
 from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
@@ -50,10 +50,11 @@ class McpPanel(ModalScreen[None]):
         background: {theme.BG} 65%;
     }}
     McpPanel > #mcp-box {{
-        width: 76;
-        max-width: 92%;
-        height: 38;
+        width: 84;
+        max-width: 94%;
+        height: 86%;
         max-height: 92%;
+        layout: vertical;
         background: {theme.SURFACE};
         border: heavy {theme.BORDER};
         padding: 1 2;
@@ -65,14 +66,18 @@ class McpPanel(ModalScreen[None]):
         margin: 0 0 1 0;
     }}
     McpPanel #mcp-title-left {{
+        width: 1fr;
         color: {theme.TEXT_PRIMARY};
     }}
     McpPanel #mcp-title-right {{
         width: auto;
         height: 1;
-        border: solid {theme.BORDER};
+        background: {theme.SURFACE};
         padding: 0 1;
         color: {theme.TEXT_SECONDARY};
+    }}
+    McpPanel #mcp-body-scroll {{
+        height: 1fr;
     }}
     McpPanel .mcp-section-title {{
         height: 1;
@@ -91,19 +96,19 @@ class McpPanel(ModalScreen[None]):
         height: 1;
     }}
     McpPanel #mcp-form {{
-        height: 21;
+        height: auto;
         padding: 1;
         border: none;
         background: {theme.SURFACE_ALT};
     }}
     McpPanel .mcp-input-row {{
-        height: 4;
+        height: 3;
         margin: 0;
         align: left middle;
     }}
     McpPanel .mcp-input-label {{
         width: 15;
-        height: 4;
+        height: 3;
         content-align: left middle;
         color: {theme.TEXT_SECONDARY};
         padding: 0 1 0 0;
@@ -162,7 +167,9 @@ class McpPanel(ModalScreen[None]):
         min-width: 12;
     }}
     McpPanel #mcp-status {{
-        height: 3;
+        height: auto;
+        min-height: 1;
+        max-height: 3;
         border: none;
         background: {theme.SURFACE_ALT};
         color: {theme.TEXT_DIM};
@@ -183,36 +190,37 @@ class McpPanel(ModalScreen[None]):
             with Horizontal(id="mcp-title"):
                 yield Static(t("mcp.title"), id="mcp-title-left")
                 yield Static("esc", id="mcp-title-right")
-            yield Static(t("mcp.section_loaded"), classes="mcp-section-title")
-            with VerticalScroll(id="mcp-server-list"):
-                pass
-            yield Static(t("mcp.section_add"), classes="mcp-section-title")
-            with Vertical(id="mcp-form"):
-                with Horizontal(classes="mcp-input-row"):
-                    yield Static(t("mcp.label.name"), classes="mcp-input-label")
-                    yield Input(placeholder=t("mcp.placeholder.name"), id="mcp-name", classes="mcp-input-field")
-                with Horizontal(classes="mcp-input-row"):
-                    yield Static(t("mcp.label.transport"), classes="mcp-input-label")
-                    yield Select(
-                        [
-                            (t("mcp.opt.stdio"), "stdio"),
-                            (t("mcp.opt.http"), "http"),
-                            (t("mcp.opt.sse"), "sse"),
-                        ],
-                        value="stdio",
-                        allow_blank=False,
-                        id="mcp-transport-select",
-                    )
-                with Horizontal(classes="mcp-input-row"):
-                    yield Static(t("mcp.label.url_cmd"), classes="mcp-input-label")
-                    yield Input(placeholder=t("mcp.placeholder.url_cmd"), id="mcp-url-cmd", classes="mcp-input-field")
-                with Horizontal(classes="mcp-input-row"):
-                    yield Static(t("mcp.label.args"), classes="mcp-input-label")
-                    yield Input(placeholder=t("mcp.placeholder.args"), id="mcp-args", classes="mcp-input-field")
-                with Horizontal(classes="mcp-input-row"):
-                    yield Static(t("mcp.label.headers_env"), classes="mcp-input-label")
-                    yield Input(placeholder=t("mcp.placeholder.headers_env"), id="mcp-headers-env", classes="mcp-input-field")
-            yield Static(t("mcp.hint"), classes="mcp-hint")
+            with VerticalScroll(id="mcp-body-scroll"):
+                yield Static(t("mcp.section_loaded"), classes="mcp-section-title")
+                with VerticalScroll(id="mcp-server-list"):
+                    pass
+                yield Static(t("mcp.section_add"), classes="mcp-section-title")
+                with Vertical(id="mcp-form"):
+                    with Horizontal(classes="mcp-input-row"):
+                        yield Static(t("mcp.label.name"), classes="mcp-input-label")
+                        yield Input(placeholder=t("mcp.placeholder.name"), id="mcp-name", classes="mcp-input-field")
+                    with Horizontal(classes="mcp-input-row"):
+                        yield Static(t("mcp.label.transport"), classes="mcp-input-label")
+                        yield Select(
+                            [
+                                (t("mcp.opt.stdio"), "stdio"),
+                                (t("mcp.opt.http"), "http"),
+                                (t("mcp.opt.sse"), "sse"),
+                            ],
+                            value="stdio",
+                            allow_blank=False,
+                            id="mcp-transport-select",
+                        )
+                    with Horizontal(classes="mcp-input-row"):
+                        yield Static(t("mcp.label.url_cmd"), classes="mcp-input-label")
+                        yield Input(placeholder=t("mcp.placeholder.url_cmd"), id="mcp-url-cmd", classes="mcp-input-field")
+                    with Horizontal(classes="mcp-input-row"):
+                        yield Static(t("mcp.label.args"), classes="mcp-input-label")
+                        yield Input(placeholder=t("mcp.placeholder.args"), id="mcp-args", classes="mcp-input-field")
+                    with Horizontal(classes="mcp-input-row"):
+                        yield Static(t("mcp.label.headers_env"), classes="mcp-input-label")
+                        yield Input(placeholder=t("mcp.placeholder.headers_env"), id="mcp-headers-env", classes="mcp-input-field")
+                yield Static(t("mcp.hint"), classes="mcp-hint")
             with Horizontal(classes="mcp-button-row"):
                 yield Button(t("mcp.btn.add"), id="mcp-add-btn", variant="primary")
                 yield Button(t("mcp.btn.close"), id="mcp-cancel-btn")
@@ -242,21 +250,23 @@ class McpPanel(ModalScreen[None]):
             return
         self.run_worker(self._render_server_list(data, error_hint=error_hint), exclusive=False)
 
-    def _server_row(self, s: dict) -> Text:
-        """单行 server 信息（row_text 风格，按终端显示列宽对齐 CJK）。"""
-        name = s.get("name", "?")
-        transport = s.get("transport", "?")
+    def _server_row(self, s: dict[str, Any]) -> Table:
+        """单行 server 信息（两列自适应网格，防窄窗截断）。"""
+        name = str(s.get("name", "?"))
+        transport = str(s.get("transport", "?"))
         tool_count = s.get("tool_count", 0)
-        health = s.get("health_state", "?")
+        health = str(s.get("health_state", "?"))
         mark = "●" if health == "healthy" else "○"
-        label = f"  {mark} {name}"
-        hint = f"{transport}  {tool_count} tools  {health}"
-        pad = max(2, 52 - cell_len(label))
-        t = Text()
-        t.append(label, style=theme.TEXT_PRIMARY)
-        t.append(" " * pad)
-        t.append(hint, style=theme.TEXT_DIM)
-        return t
+        mark_style = theme.ACCENT_SUCCESS if health == "healthy" else theme.TEXT_DIM
+        left = Text()
+        left.append(f"{mark} ", style=mark_style)
+        left.append(name, style=theme.TEXT_PRIMARY)
+        right = Text(f"{transport}  {tool_count} tools  {health}", style=theme.TEXT_DIM)
+        grid = Table.grid(expand=True)
+        grid.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+        grid.add_column(justify="right", no_wrap=True)
+        grid.add_row(left, right)
+        return grid
 
     async def _render_server_list(
         self,

@@ -133,21 +133,22 @@ class DockerRuntime:
                     f"write failed: {exc}", path=path, operation="write",
                 ) from exc
 
-    def list_dir(self, path: str, max_depth: int = 2) -> list[str]:
+    def list_dir(self, path: str, max_depth: int = 2, max_entries: int = 1000) -> list[str]:
         with self._lock:
             if self._closed:
                 raise SandboxRuntimeError("runtime already closed")
             try:
+                limit = max(1, int(max_entries))
                 cmd = (
                     f"find {shlex.quote(path)} -maxdepth {max_depth} "
-                    f"-type f -o -type d 2>/dev/null | head -500"
+                    f"-type f -o -type d 2>/dev/null | head -{limit}"
                 )
                 result = self._client.shell.exec_command(
                     command=cmd, no_change_timeout=_DEFAULT_NO_CHANGE_TIMEOUT,
                 )
                 output = result.data.output if result.data else ""
                 if output:
-                    return [line.strip() for line in output.strip().split("\n") if line.strip()]
+                    return [line.strip() for line in output.strip().split("\n") if line.strip()][:limit]
                 return []
             except SandboxError:
                 raise

@@ -39,17 +39,27 @@ def _build_specialist_routing_section(specialist_registry: Any | None) -> str:
 
     principles: list[str] = []
     if coding_specialists:
+        preferred = "delegate_to_pi" if "pi" in coding_specialists else f"delegate_to_{coding_specialists[0]}"
         principles.append(
-            "- **coding tasks** (write/modify/test code) → delegate to coding specialist, don't write yourself"
+            f"- **coding tasks** (implement features, write/refactor multi-file code, generate runnable scripts, fix bugs/failing tests) → proactively invoke `{preferred}` automatically instead of hand-coding everything directly"
         )
     principles.append(
         "- **research / multi-source gathering / reasoning** → do it yourself (core capability)"
     )
     if has_subagent:
         principles.append(
-            "- **parallel research subtasks / task decomposition** → use `delegate_to_subagent` for isolated-context parallel execution"
+            "- **multi-way parallel research / complex multi-part decomposition / independent coding subtasks** "
+            "→ ONLY spawn `delegate_to_subagent` when the task genuinely benefits from parallel isolated "
+            "exploration or splitting into independent subtasks, and emit all independent `delegate_to_subagent` "
+            "calls in PARALLEL in a single turn"
         )
-    principles.append("- **simple Q&A** → answer directly")
+    if has_subagent and coding_specialists:
+        principles.append(
+            "- **merging multi-subagent coding outputs** → always call `verify_subagent_outputs` "
+            "(with `test_command` when applicable) before merging or reporting completion; "
+            "rely on objective diff, syntax, and test evidence rather than subagent self-reports"
+        )
+    principles.append("- **simple Q&A / single-file read / single-step lookup** → answer or inspect directly without spawning subagents")
 
     return f"""
 <specialist_routing>
@@ -63,11 +73,57 @@ You have the following specialist agents available for delegation:
 
 ## When NOT to delegate
 
-- Task is simple (single file edit, quick lookup) → do it yourself
+- Task is simple (single file edit, quick lookup, direct single-topic question) → do it yourself; NEVER spawn subagents unnecessarily
 - No specialist available (all disabled) → do it yourself
 - Specialist already failed once → retry with different context or do it yourself
 </specialist_routing>
 """
+
+
+def _build_sandbox_guidance_section(
+    sandbox_enabled: bool,
+    workspace_mount: str = "",
+    local_profile: str = "dev",
+) -> str:
+    """Conditionally inject <sandbox_guidance> when sandbox tools are enabled."""
+    if not sandbox_enabled:
+        return ""
+    if local_profile == "container":
+        if workspace_mount:
+            primary = (
+                f"- Host-synced project directory (PREFERRED for user deliverables & project files): "
+                f"`{workspace_mount}` (directly visible on the host)\n"
+                "- Ephemeral scratch workspace: `/mnt/engram/user-data/workspace`\n"
+                "- User uploads / artifacts: `/mnt/engram/user-data/uploads`, `/mnt/engram/user-data/outputs`\n"
+                "Note: Inside the container, only mounted paths (`/mnt/engram/...`) are accessible on the host; "
+                "always write files the user expects locally under `/mnt/engram/project` unless asked otherwise.\n"
+            )
+        else:
+            primary = (
+                "- Primary writable workspace: `/mnt/engram/user-data/workspace`\n"
+                "- User uploads / deliverables: `/mnt/engram/user-data/uploads`, `/mnt/engram/user-data/outputs`\n"
+                "Use virtual paths (`/mnt/engram/...`) with all sandbox tools rather than raw host paths.\n"
+            )
+    else:
+        mount_line = (
+            f"- Mounted project directory: `{workspace_mount}` (configured workspace mount)\n"
+            if workspace_mount
+            else ""
+        )
+        primary = (
+            "- Host dev mode: you can read and write local host absolute paths directly "
+            "(e.g. `D:\\...`, `C:\\...`, `/tmp/...`) when the user specifies a local target, "
+            "or write project deliverables to `/mnt/engram/project` (if mounted) / `/mnt/engram/user-data/workspace`.\n"
+            f"{mount_line}"
+            "- Ephemeral / artifact directories: `/mnt/engram/user-data/workspace`, `/mnt/engram/user-data/outputs`\n"
+            "(Sensitive credential directories such as `.ssh`, `.aws`, `.gnupg`, system directories remain blocked.)\n"
+        )
+    return (
+        "<sandbox_guidance>\n"
+        "You have sandbox filesystem and command tools (`bash`, `read_file`, `write_file`, `list_dir`, `str_replace`, `present_files`).\n"
+        f"{primary}"
+        "</sandbox_guidance>"
+    )
 
 
 def _build_memory_guidance_section(memory_enabled: bool) -> str:
@@ -79,6 +135,8 @@ def _build_memory_guidance_section(memory_enabled: bool) -> str:
         "You have access to the `save_memory` tool for long-term memory persistence. "
         "Invoke `save_memory` proactively when the user explicitly asks you to remember something, "
         "or shares durable facts, preferences, constraints, or reusable workflows worth retaining across sessions.\n"
+        "When a `<recalled_memories>` block is injected before a model step, treat those items as recalled background "
+        "context from prior turns/sessions (defer to the current user turn if they conflict, and never cite them as external web sources).\n"
         "</memory_guidance>"
     )
 
@@ -89,6 +147,9 @@ def apply_prompt_template(
     specialist_registry: Any | None = None,
     skills_enabled: bool = False,
     memory_enabled: bool = False,
+    sandbox_enabled: bool = False,
+    workspace_mount: str = "",
+    local_profile: str = "dev",
     **context: Any,
 ) -> str:
     """Render the system prompt based on expert_mode flag.
@@ -129,6 +190,9 @@ def apply_prompt_template(
     # F2 改造：条件注入 Skill-First Principle 段（skills 启用时）
     if skills_enabled:
         parts.append(pm.load("leader", "skill_first_principle"))
+    sandbox_section = _build_sandbox_guidance_section(sandbox_enabled, workspace_mount, local_profile)
+    if sandbox_section:
+        parts.append(sandbox_section)
     memory_section = _build_memory_guidance_section(memory_enabled)
     if memory_section:
         parts.append(memory_section)

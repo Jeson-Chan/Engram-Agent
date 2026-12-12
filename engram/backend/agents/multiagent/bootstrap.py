@@ -23,10 +23,12 @@ from engram.backend.agents.multiagent.middleware import OrchestrationMiddleware
 from engram.backend.agents.multiagent.metrics import MultiAgentMetricsStore
 from engram.backend.agents.multiagent.registry import SpecialistRegistry
 from engram.backend.agents.multiagent.runtimes.subagent_runtime import SubagentRuntime
+from engram.backend.agents.multiagent.sandbox_binder import PerSubagentBinder, SandboxBinder
 from engram.backend.agents.multiagent.tools import (
     make_specialist_tool,
     make_subagent_tool,
 )
+from engram.backend.agents.multiagent.verifier import make_verify_subagent_outputs_tool
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +108,8 @@ def _load_specialist(
     name: str,
     config: MultiAgentConfig,
     agent_factory: Callable[[], Any] | None = None,
+    sandbox_binder: SandboxBinder | None = None,
+    sandbox_provider: Any = None,
 ) -> tuple[Any, Any, Any] | None:
     """反射加载 specialist + 凭证检测 + 匹配 summarizer。
 
@@ -126,10 +130,12 @@ def _load_specialist(
         if not installer.ensure_installed():
             return None  # pi 不可用，disabled（后台安装中或不可装）
 
-        # 决策 3：双轨凭证解析（config 优先 + env 兜底）
+        # 决策 3：双轨凭证解析（独立 config 优先 + env 兜底 + 主模型零配置复用）
         cred_provider = PiCredentialProvider(
             config_provider=config.specialists_pi_provider or None,
             config_api_key=config.specialists_pi_api_key or None,
+            config_base_url=config.specialists_pi_base_url or None,
+            config_model=config.specialists_pi_model or None,
         )
         cred = cred_provider.get_credential()
         if cred is None:
@@ -152,11 +158,21 @@ def _load_specialist(
 
         runtime_config = PiRuntimeConfig(
             provider=cred.provider,
-            model=config.specialists_pi_model or None,
+            model=cred.model or config.specialists_pi_model or None,
             thinking_level=config.specialists_pi_thinking_level,
+            base_url=cred.base_url,
+            api_key=cred.api_key,
+            api=cred.api or "openai-completions",
+            is_custom_endpoint=cred.is_custom_endpoint,
         )
         return (
-            PiSpecialist(runtime=PiRuntime(config=runtime_config), credential=cred),
+            PiSpecialist(
+                runtime=PiRuntime(
+                    config=runtime_config,
+                    sandbox_provider=sandbox_provider,
+                ),
+                credential=cred,
+            ),
             PiContextSummarizer(),
             PiResultSummarizer(),
         )
@@ -217,10 +233,14 @@ def _load_specialist(
         runtime = (
             SubagentRuntime(
                 agent_factory=agent_factory,
+                sandbox_binder=sandbox_binder,
                 max_concurrent=config.max_concurrent,
             )
             if agent_factory
-            else SubagentRuntime(max_concurrent=config.max_concurrent)
+            else SubagentRuntime(
+                sandbox_binder=sandbox_binder,
+                max_concurrent=config.max_concurrent,
+            )
         )
         return (
             SubagentSpecialist(runtime=runtime),
@@ -234,6 +254,7 @@ def _load_specialist(
 def setup_multiagent(
     config: MultiAgentConfig,
     agent_factory: Callable[[], Any] | None = None,
+    sandbox_provider: Any = None,
 ) -> MultiAgentSetup:
     """装配 multi-agent orchestration。
 
@@ -243,11 +264,21 @@ def setup_multiagent(
     if not config.enabled:
         return _EMPTY_SETUP
 
+    sandbox_binder: SandboxBinder | None = (
+        PerSubagentBinder(sandbox_provider=sandbox_provider)
+        if sandbox_provider is not None
+        else None
+    )
+
     metrics = MultiAgentMetricsStore(config.metrics_db_path)
 
-    # L2 evolution layer assembly (enabled=false -> l2_setup=None, L1 behavior unchanged)
-    from engram.backend.agents.multiagent.evolution.bootstrap import setup_l2
-    l2_setup = setup_l2(config, metrics)
+    # L2 evolution layer assembly (lazy-loaded only when enabled=true)
+    l2_setup = None
+    l2_cfg = getattr(config, "l2", None)
+    if getattr(l2_cfg, "enabled", False):
+        from engram.backend.agents.multiagent.evolution.bootstrap import setup_l2
+
+        l2_setup = setup_l2(config, metrics)
 
     orch_mw = OrchestrationMiddleware(
         metrics_store=metrics,
@@ -258,7 +289,13 @@ def setup_multiagent(
     tools: list[BaseTool] = []
 
     for name in config.specialists_use:
-        loaded = _load_specialist(name, config, agent_factory=agent_factory)
+        loaded = _load_specialist(
+            name,
+            config,
+            agent_factory=agent_factory,
+            sandbox_binder=sandbox_binder,
+            sandbox_provider=sandbox_provider,
+        )
         if loaded is None:
             _warn_specialist_disabled(name, "credential missing or load failed")
             continue
@@ -274,6 +311,7 @@ def setup_multiagent(
                 timeout_seconds=config.timeout_seconds,
                 version_dag=l2_setup.version_dag if l2_setup else None,
                 budget_guard=l2_setup.budget_guard if l2_setup else None,
+                allow_from_subagent=(name == "pi"),
             )
         )
 
@@ -282,6 +320,7 @@ def setup_multiagent(
         # Only create standalone delegate_to_subagent tool if "subagent" not already a specialist
         subagent_provider = SubagentRuntime(
             agent_factory=agent_factory,
+            sandbox_binder=sandbox_binder,
             max_concurrent=config.max_concurrent,
         )
         from engram.backend.agents.multiagent.summarizers.context.self_copy_context_summarizer import (
@@ -299,6 +338,13 @@ def setup_multiagent(
                 timeout_seconds=config.subagent_timeout_seconds,
             )
         )
+
+    if sandbox_provider is not None and (
+        "pi" in specialist_registry
+        or "subagent" in specialist_registry
+        or subagent_provider is not None
+    ):
+        tools.append(make_verify_subagent_outputs_tool(sandbox_provider))
 
     # Start L2 daemon thread if L2 enabled
     if l2_setup is not None:

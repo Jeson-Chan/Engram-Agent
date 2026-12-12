@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
+import shutil
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 from engram.backend.agents.config.defaults import DEFAULT_CONFIG, EXPERT_PROFILE
@@ -77,12 +79,44 @@ def _validate(raw: dict[str, Any]) -> None:
         raise ConfigError("logs_root is required")
 
 
+def _parse_cmd_list_env(key: str) -> tuple[str, ...]:
+    raw = os.environ.get(key, "").strip()
+    if not raw:
+        return ()
+    seen: list[str] = []
+    for item in raw.split(","):
+        cleaned = item.strip().lower()
+        if cleaned and cleaned not in seen:
+            seen.append(cleaned)
+    return tuple(seen)
+
+
 def _build_sandbox_config() -> SandboxConfig:
     """从 ENGRAM_SANDBOX_* 环境变量构造 SandboxConfig（懒加载，use 为空=禁用）。"""
+    raw_profile = os.environ.get("ENGRAM_SANDBOX_LOCAL_PROFILE", "").strip().lower()
+    in_docker = Path("/.dockerenv").exists() or os.environ.get("ENGRAM_DOCKER", "").strip() == "1"
+    raw_use = os.environ.get("ENGRAM_SANDBOX_USE", "").strip()
+    sandbox_url = os.environ.get("ENGRAM_SANDBOX_URL", "").strip()
+    if (
+        in_docker
+        and "DockerSandboxProvider" in raw_use
+        and not sandbox_url
+        and shutil.which("docker") is None
+    ):
+        # 容器内无 docker CLI 且未配置 sidecar URL 时，回退为容器内置 LocalSandboxProvider
+        raw_use = "engram.backend.agents.sandbox.local.local_sandbox_provider:LocalSandboxProvider"
+        local_profile = "container"
+    elif raw_profile in ("dev", "container"):
+        local_profile = raw_profile
+    elif in_docker:
+        local_profile = "container"
+    else:
+        local_profile = "dev"
+
     return SandboxConfig(
-        use=os.environ.get("ENGRAM_SANDBOX_USE", ""),
+        use=raw_use,
         allow_host_bash=os.environ.get("ENGRAM_SANDBOX_ALLOW_HOST_BASH", "true").lower() != "false",
-        image=os.environ.get("ENGRAM_SANDBOX_IMAGE", "all-in-one-sandbox:latest"),
+        image=os.environ.get("ENGRAM_SANDBOX_IMAGE", "ghcr.io/agent-infra/sandbox:latest"),
         port=int(os.environ.get("ENGRAM_SANDBOX_PORT", "18000") or "18000"),
         container_prefix=os.environ.get("ENGRAM_SANDBOX_CONTAINER_PREFIX", "engram-sandbox"),
         executor=os.environ.get("ENGRAM_SANDBOX_EXECUTOR", "local") or "local",  # type: ignore[arg-type]
@@ -90,6 +124,18 @@ def _build_sandbox_config() -> SandboxConfig:
         wsl_user=os.environ.get("ENGRAM_SANDBOX_WSL_USER") or None,
         idle_timeout=int(os.environ.get("ENGRAM_SANDBOX_IDLE_TIMEOUT", "600") or "600"),
         replicas=int(os.environ.get("ENGRAM_SANDBOX_REPLICAS", "3") or "3"),
+        local_profile=local_profile,  # type: ignore[arg-type]
+        workspace_mount=os.environ.get("ENGRAM_SANDBOX_WORKSPACE_MOUNT", "").strip(),
+        workspace_mount_target=(
+            os.environ.get("ENGRAM_SANDBOX_WORKSPACE_MOUNT_TARGET", "/mnt/engram/project").strip()
+            or "/mnt/engram/project"
+        ),
+        workspace_mount_read_only=(
+            os.environ.get("ENGRAM_SANDBOX_WORKSPACE_MOUNT_RO", "false").strip().lower() == "true"
+        ),
+        sandbox_url=sandbox_url,
+        allowed_commands=_parse_cmd_list_env("ENGRAM_SANDBOX_ALLOWED_COMMANDS"),
+        blocked_commands=_parse_cmd_list_env("ENGRAM_SANDBOX_BLOCKED_COMMANDS"),
     )
 
 

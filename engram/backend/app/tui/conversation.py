@@ -47,21 +47,14 @@ _LEFT_BAR = Box(
 
 
 def _tool_style(tool_name: str) -> str:
-    """Industrial Brutalism tool color mapping (zero blue/cyan/purple)."""
-    name = (tool_name or "").lower()
-    if name.startswith(("web_search", "tavily", "search")):
-        return theme.TEXT_PRIMARY
-    if name.startswith(("fetch", "browse", "scrape")):
-        return theme.TEXT_SECONDARY
-    if name.startswith(("write", "save", "store", "persist")):
-        return theme.ACCENT_WARN
-    return theme.TEXT_DIM
+    """Industrial Brutalism uniform amber highlight for all runtime tools."""
+    return theme.ACCENT_WARN
 
 
 class ConversationLog(RichLog):
     """对话区——接收 StreamEvent 并渲染为 rich renderable，自动滚动。
 
-    state 字段与 ``StreamRenderer.state`` 对齐，供 /expand 等命令读取。
+    state 字段与 ``StreamRenderer.state`` 对齐，供 Ctrl+E 详情抽屉读取。
     """
 
     can_focus = False
@@ -89,7 +82,7 @@ class ConversationLog(RichLog):
         self.state: dict[str, Any] = {
             "full_answer": "",
             "tool_results": [],
-            "thinking_enabled": True,
+            "recalled_memories": [],
             "thinking_log": [],
             "_thinking_t0": None,
             "_thinking_buffer": "",
@@ -157,6 +150,7 @@ class ConversationLog(RichLog):
         if not self.state["_round_active"]:
             self.state["full_answer"] = ""
             self.state["tool_results"] = []
+            self.state["recalled_memories"] = []
             self.state["thinking_log"] = []
             self.state["_round_active"] = True
 
@@ -174,6 +168,8 @@ class ConversationLog(RichLog):
             self._render_tool_end(event)
         elif etype == "skill_active":
             self._render_skill_active(event)
+        elif etype == "memory_recall":
+            self._render_memory_recall(event)
         elif etype == "steer_injected":
             # real-steer：插话已注入下一模型步
             self.write(Text(
@@ -204,10 +200,8 @@ class ConversationLog(RichLog):
 
     def _render_thinking(self, event: StreamEvent | dict[str, Any]) -> None:
         """thinking——仅累积 buffer，不实时输出。与 CLI StreamRenderer 一致：
-        段落结束（_flush_thinking）才打一行 ``+ Thought: Xms`` 摘要，原文供 /expand。
+        段落结束（_flush_thinking）才打一行 ``+ Thought: Xms`` 摘要，原文供 Ctrl+E 抽屉查看。
         """
-        if not self.state["thinking_enabled"]:
-            return
         content = event["content"]
         if not content:
             return
@@ -254,10 +248,28 @@ class ConversationLog(RichLog):
             label.append("\n  " + str(skill), style=theme.TEXT_SECONDARY)
         self.write(label)
 
+    def _render_memory_recall(self, event: StreamEvent | dict[str, Any]) -> None:
+        """Render compact colored memory recall indicator and record items for Ctrl+E drawer."""
+        memories = event.get("memories") or []
+        if not memories:
+            return
+        self.state["recalled_memories"] = list(memories)
+        top = memories[0]
+        top_score = float(top.get("score", 0.0) or 0.0)
+        preview = str(top.get("content", "")).replace("\n", " ").strip()[:36]
+        line = Text()
+        line.append("◈ ", style=theme.ACCENT_BRAND)
+        line.append(f"{t('conv.memory_recall')} ({len(memories)})", style=f"bold {theme.ACCENT_BRAND}")
+        line.append(f" · top {top_score:.2f}", style=theme.ACCENT_SUCCESS)
+        if preview:
+            line.append(f" · {preview}", style=theme.TEXT_SECONDARY)
+        line.append("  (Ctrl+E)", style=theme.TEXT_DIM)
+        self.write(line)
+
     def _render_tool_end(self, event: StreamEvent | dict[str, Any]) -> None:
         """工具结果行——与 CLI 一致：``✓ tool_name → result_summary``。
 
-        结果全文仍存入 state["tool_results"] 供 /expand 查看；此处仅展示 80 字摘要，
+        结果全文仍存入 state["tool_results"] 供 Ctrl+E 抽屉查看；此处仅展示 80 字摘要，
         让用户实时看到工具是否成功、大致返回了什么，而不是完全静默。
         """
         tool_name = event["tool_name"] or "unknown"
@@ -299,20 +311,28 @@ class ConversationLog(RichLog):
         self.write(Text(f"✗ {event['content']}", style=theme.ACCENT_ERROR))
 
     def _render_subagent_start(self, event: StreamEvent | dict[str, Any]) -> None:
-        """Render compact left-bar notice when a subagent is dispatched."""
+        """Render compact left-bar notice when a subagent or Pi specialist is dispatched."""
         sid = str(event.get("subagent_id") or "sub")
+        is_pi = (event.get("specialist") == "pi") or sid.startswith("pi-")
+        parent_sid = str(event.get("parent_subagent_id") or "").strip()
+        badge = f"{parent_sid} → {sid}" if parent_sid else sid
         goal = str(event.get("goal") or "").strip()
         preview = f"{goal[:87]}…" if len(goal) > 90 else goal
+        start_label = t("conv.pi_start") if is_pi else t("conv.subagent_start")
+        accent = theme.ACCENT_WARN if is_pi else theme.ACCENT_BRAND
         line = Text()
-        line.append("┃ ", style=theme.ACCENT_BRAND)
-        line.append(f"{t('conv.subagent_start')} [{sid}]", style=f"bold {theme.ACCENT_BRAND}")
+        line.append("┃ ", style=accent)
+        line.append(f"{start_label} [{badge}]", style=f"bold {accent}")
         if preview:
             line.append(f" · {preview}", style=theme.TEXT_SECONDARY)
         self.write(line)
 
     def _render_subagent_end(self, event: StreamEvent | dict[str, Any]) -> None:
-        """Render compact subagent completion line and store full output for /expand."""
+        """Render compact subagent/Pi completion line and store full output for Ctrl+E drawer."""
         sid = str(event.get("subagent_id") or "sub")
+        is_pi = (event.get("specialist") == "pi") or sid.startswith("pi-")
+        parent_sid = str(event.get("parent_subagent_id") or "").strip()
+        badge = f"{parent_sid} → {sid}" if parent_sid else sid
         status = str(event.get("status") or "completed").lower()
         try:
             duration = float(event.get("duration_seconds") or 0.0)
@@ -323,40 +343,24 @@ class ConversationLog(RichLog):
         preview = f"{compact[:117]}…" if len(compact) > 120 else compact
 
         if status == "completed":
-            mark, style, label = "✓", theme.ACCENT_SUCCESS, t("conv.subagent_done")
+            mark, style = "✓", theme.ACCENT_SUCCESS
+            label = t("conv.pi_done") if is_pi else t("conv.subagent_done")
         elif status == "cancelled":
-            mark, style, label = "■", theme.ACCENT_WARN, t("conv.subagent_cancelled")
+            mark, style = "■", theme.ACCENT_WARN
+            label = t("conv.pi_cancelled") if is_pi else t("conv.subagent_cancelled")
         else:
-            mark, style, label = "✗", theme.ACCENT_ERROR, t("conv.subagent_failed")
+            mark, style = "✗", theme.ACCENT_ERROR
+            label = t("conv.pi_failed") if is_pi else t("conv.subagent_failed")
 
         line = Text()
         line.append("┃ ", style=style)
-        line.append(f"{mark} {label} [{sid}] · {duration:.1f}s", style=style)
+        line.append(f"{mark} {label} [{badge}] · {duration:.1f}s", style=style)
         if preview:
             line.append(f" — {preview}", style=theme.TEXT_DIM)
         self.write(line)
         if full_content:
-            self.state["tool_results"].append({"tool": f"subagent:{sid}", "result": full_content})
-
-    def expand_last_round(self) -> None:
-        """展开上一轮 Thought + 工具结果全文。"""
-        thinking_log = self.state.get("thinking_log", [])
-        results = self.state.get("tool_results", [])
-        if not results and not thinking_log:
-            self.write(Text(t("conv.no_expand_data"), style=theme.TEXT_DIM))
-            return
-        for entry in thinking_log:
-            self.write(Panel(
-                Text(entry["text"], style=theme.TEXT_SECONDARY),
-                title=Text(f"{t('conv.thought')} ({entry['ms']}ms)", style=theme.ACCENT_THOUGHT),
-                border_style=theme.BORDER,
-            ))
-        for r in results:
-            self.write(Panel(
-                Text(r["result"], style=theme.TEXT_SECONDARY),
-                title=Text(str(r["tool"]), style=theme.TOOL_BLUE),
-                border_style=theme.BORDER,
-            ))
+            tool_key = f"pi:{sid}" if is_pi else f"subagent:{sid}"
+            self.state["tool_results"].append({"tool": tool_key, "result": full_content})
 
     def get_selection(self, selection: Selection) -> tuple[str, str] | None:
         """Extract selected text from rendered Strip lines (CJK cell-width safe)."""

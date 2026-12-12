@@ -16,4 +16,4 @@ class SelfCopyResultSummarizer(BaseResultSummarizer):
     """Engram self-copy subagent 输出端转换器（基类，无特定扩展）。"""
 
     def __init__(self) -> None:
-        super().__init__(specialist_name="subagent")
+        super().__init__(specialist_name="subagent", require_artifacts=False)

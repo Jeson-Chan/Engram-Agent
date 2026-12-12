@@ -242,9 +242,11 @@ def create_app(
         else build_default_session_store()
     )
     app.state.session_registry = SessionRegistry(store=initial_store)
+    from engram.backend.app.gateway.config_api import mount_config_routes
     from engram.backend.app.gateway.mcp_api import mount_mcp_routes
     from engram.backend.app.gateway.skill_api import mount_skill_routes
 
+    mount_config_routes(app)
     mount_memory_routes(app)
     mount_status_routes(app)
     mount_execution_routes(app)

@@ -78,15 +78,19 @@ class SimpleNamespace:
 
 
 class SimpleProvider:
-    def __init__(self, store, manager=None) -> None:
+    def __init__(self, store, manager=None, retriever=None) -> None:
         self._store = store
         self._manager = manager
+        self._retriever = retriever
 
     def store(self):
         return self._store
 
     def manager(self):
         return self._manager
+
+    def retriever(self):
+        return self._retriever
 
 
 class _JournalingManager:
@@ -408,3 +412,96 @@ def test_memory_stats_and_traces_return_503_when_backend_raises():
         traces_resp = c.get("/memory/traces", params={"user_id": "alice"})
     assert stats_resp.status_code == 503
     assert traces_resp.status_code == 503
+
+
+def test_memory_status_lifecycle_stats_and_filter():
+    from engram.backend.app.gateway.views import derive_memory_status
+
+    store = _build_store()
+    t_active = _trace("st-active", "fresh episodic fact", user_id="alice", strength=0.82)
+    t_fading = _trace("st-fading", "old weak fact", user_id="alice", strength=0.20)
+    t_cons = _trace(
+        "st-cons",
+        "consolidated rule",
+        user_id="alice",
+        type_=MemoryType.SEMANTIC,
+        strength=0.75,
+        metadata={"consolidated_from": ["st-active"]},
+    )
+    t_forg = _trace(
+        "st-forg",
+        "forgotten note",
+        user_id="alice",
+        strength=0.10,
+        metadata={"forgotten": True},
+    )
+    for t in (t_active, t_fading, t_cons, t_forg):
+        store.add(t)
+
+    assert derive_memory_status(t_active) == "active"
+    assert derive_memory_status(t_fading) == "fading"
+    assert derive_memory_status(t_cons) == "consolidated"
+    assert derive_memory_status(t_forg) == "forgotten"
+
+    client, _ = _client(_make_runtime(store))
+    with client as c:
+        stats = c.get("/memory/stats", params={"user_id": "alice"}).json()
+        fading_rows = c.get("/memory/traces", params={"user_id": "alice", "status": "fading"}).json()
+        cons_rows = c.get("/memory/traces", params={"user_id": "alice", "status": "consolidated"}).json()
+        all_rows = c.get("/memory/traces", params={"user_id": "alice"}).json()
+
+    assert stats["active"] == 1
+    assert stats["fading"] == 1
+    assert stats["consolidation"] == 1
+    assert stats["forgotten"] == 1
+    assert stats["by_type"]["episodic"] == 3
+    assert stats["by_type"]["semantic"] == 1
+    assert [r["id"] for r in fading_rows] == ["st-fading"]
+    assert [r["id"] for r in cons_rows] == ["st-cons"]
+    by_id = {r["id"]: r for r in all_rows}
+    assert by_id["st-cons"]["status"] == "consolidated"
+    assert by_id["st-cons"]["consolidated"] is True
+    assert by_id["st-cons"]["consolidated_from_count"] == 1
+
+
+def test_recall_endpoint_cjk_and_readonly():
+    from engram.backend.agents.memory.strategies.default.decay import EbbinghausDecayPolicy
+    from engram.backend.agents.memory.strategies.default.retriever import HybridRetriever
+
+    store = _build_store()
+    store.add(_trace("zh-1", "用户偏好深色工业风界面", user_id="alice", strength=0.8))
+    store.add(_trace("zh-2", "今天天气晴朗适合散步", user_id="alice", strength=0.9))
+    retriever = HybridRetriever(store, EbbinghausDecayPolicy())
+
+    runtime = SimpleNamespace(
+        capability_registry=SimpleNamespace(
+            memory_provider=SimpleProvider(store, retriever=retriever)
+        ),
+        run_manager=SimpleNamespace(),
+        researcher_model_name="fake",
+    )
+    client, _ = _client(runtime)
+    with client as c:
+        resp = c.get("/memory/recall", params={"q": "深色界面", "user_id": "alice", "top_k": 5})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["count"] >= 1
+    assert body["items"][0]["id"] == "zh-1"
+    assert body["items"][0]["access_count"] == 0
+    assert store.get("zh-1").access_count == 0
+
+
+def test_is_ui_visible_message_filters_internal_human_messages():
+    from langchain_core.messages import AIMessage, HumanMessage
+    from engram.backend.app.gateway.views import is_ui_visible_message
+
+    assert is_ui_visible_message(HumanMessage(content="hello")) is True
+    assert is_ui_visible_message(AIMessage(content="world")) is True
+    assert is_ui_visible_message(HumanMessage(content="<recalled>", name="memory_recall")) is False
+    assert (
+        is_ui_visible_message(
+            HumanMessage(content="hidden", additional_kwargs={"hide_from_ui": True})
+        )
+        is False
+    )
+

@@ -13,9 +13,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
+import posixpath
+from pathlib import Path
 from typing import Any
 
-from engram.backend.agents.sandbox.exceptions import SandboxError, SandboxRuntimeError
+from engram.backend.agents.sandbox.exceptions import (
+    SandboxError,
+    SandboxPermissionError,
+    SandboxRuntimeError,
+)
 from engram.backend.agents.sandbox.sandbox import Sandbox
 
 
@@ -132,10 +139,41 @@ class SpecialistMcpServer:
 
     不重新实现沙箱逻辑——调用既有 Sandbox 类方法（经过 PathTranslator + SecurityGuard）。
     生命周期 per-specialist-call（每次启动 + 完成关闭）。
+
+    Write-root isolation: when ``write_root`` (``--write-root``) is configured,
+    ``write_file`` and ``str_replace`` enforce that target paths reside inside
+    ``write_root``; ``bash`` relies on the prompt-level workspace rule and the
+    underlying sandbox SecurityGuard.
     """
 
-    def __init__(self, sandbox: Sandbox) -> None:
+    def __init__(self, sandbox: Sandbox, *, write_root: str | None = None) -> None:
         self._sandbox = sandbox
+        if write_root:
+            norm = posixpath.normpath(write_root.replace("\\", "/"))
+            self._write_root: str | None = norm if norm == "/" else norm.rstrip("/")
+        else:
+            self._write_root = None
+
+    def _enforce_write_root(self, path: str) -> None:
+        if not self._write_root:
+            return
+        raw = str(path or "").replace("\\", "/")
+        if not raw.startswith("/") or ".." in raw.split("/"):
+            raise SandboxPermissionError(
+                f"write path outside allowed subagent workspace {self._write_root}: {path}",
+                path=path,
+                operation="write",
+            )
+        norm_path = posixpath.normpath(raw)
+        if norm_path != "/":
+            norm_path = norm_path.rstrip("/")
+        root = self._write_root
+        if root != "/" and not (norm_path == root or norm_path.startswith(root + "/")):
+            raise SandboxPermissionError(
+                f"write path outside allowed subagent workspace {self._write_root}: {path}",
+                path=path,
+                operation="write",
+            )
 
     @property
     def sandbox_id(self) -> str:
@@ -158,6 +196,7 @@ class SpecialistMcpServer:
             return self._sandbox.read_file(arguments["path"])
 
         if name == "write_file":
+            self._enforce_write_root(arguments["path"])
             self._sandbox.write_file(
                 arguments["path"],
                 arguments["content"],
@@ -173,6 +212,7 @@ class SpecialistMcpServer:
             return "\n".join(entries) if entries else "(empty)"
 
         if name == "str_replace":
+            self._enforce_write_root(arguments["path"])
             return self._str_replace(
                 arguments["path"],
                 arguments["old_str"],
@@ -294,9 +334,35 @@ def _create_sandbox(args: argparse.Namespace) -> Sandbox:
         from engram.backend.agents.sandbox.translators.local_path_translator import (
             LocalPathTranslator,
         )
-        runtime = LocalRuntime(allow_host_bash=True)
-        translator = LocalPathTranslator([])
-        guard = AuditGuard(LocalSecurityGuard([]))
+        from engram.backend.agents.sandbox.types import PathMapping
+
+        mappings: list[PathMapping] = []
+        raw_json = getattr(args, "path_mappings_json", None)
+        if raw_json:
+            raw_items = json.loads(raw_json)
+            if isinstance(raw_items, list):
+                for item in raw_items:
+                    if (
+                        isinstance(item, dict)
+                        and isinstance(item.get("container_path"), str)
+                        and isinstance(item.get("local_path"), str)
+                    ):
+                        mappings.append(
+                            PathMapping(
+                                container_path=item["container_path"],
+                                local_path=item["local_path"],
+                                read_only=bool(item.get("read_only", False)),
+                            )
+                        )
+        writable_root = next(
+            (m.local_path for m in mappings if not m.read_only),
+            None,
+        ) or (mappings[0].local_path if mappings else None)
+        if writable_root:
+            Path(writable_root).mkdir(parents=True, exist_ok=True)
+        runtime = LocalRuntime(allow_host_bash=True, working_dir=writable_root)
+        translator = LocalPathTranslator(mappings)
+        guard = AuditGuard(LocalSecurityGuard(mappings))
     return Sandbox(args.sandbox_id, runtime, translator, guard)
 
 
@@ -312,10 +378,20 @@ def main(argv: list[str] | None = None) -> None:
         default=None,
         help="Docker sandbox host root (for reverse_translate)",
     )
+    parser.add_argument(
+        "--write-root",
+        default=None,
+        help="Restrict write_file/str_replace paths to this subagent workspace root",
+    )
+    parser.add_argument(
+        "--path-mappings-json",
+        default=None,
+        help="JSON-encoded PathMapping list for local sandbox fallback",
+    )
     args = parser.parse_args(argv)
 
     sandbox = _create_sandbox(args)
-    server = SpecialistMcpServer(sandbox)
+    server = SpecialistMcpServer(sandbox, write_root=args.write_root)
     asyncio.run(server.run())
 
 

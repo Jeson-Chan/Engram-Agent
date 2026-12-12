@@ -170,14 +170,19 @@ def _resolve_memory_worker(runtime: Any, manager: Any) -> Any:
 
 
 def _compute_memory_stats(store: Any, user_id: str | None) -> dict[str, Any]:
-    """统计指定 user_id（或全量）的 hot/cold/forgotten/consolidation 计数。"""
+    """统计指定 user_id（或全量）的 hot/cold/active/fading/forgotten/consolidation 与类型计数。"""
+    from engram.backend.app.gateway.views import derive_memory_status
+
     stats: dict[str, Any] = {
         "hot": 0,
         "cold": 0,
+        "active": 0,
+        "fading": 0,
         "forgotten": 0,
         "consolidation": 0,
         "total": 0,
         "tiered": hasattr(store, "layer_of") and callable(getattr(store, "layer_of", None)),
+        "by_type": {"episodic": 0, "semantic": 0, "procedural": 0},
     }
     views = _all_views(store)
     for trace, layer in views:
@@ -193,6 +198,15 @@ def _compute_memory_stats(store: Any, user_id: str | None) -> dict[str, Any]:
             stats["forgotten"] += 1
         if metadata.get("consolidated_from") is not None:
             stats["consolidation"] += 1
+        st = derive_memory_status(trace)
+        if st == "active":
+            stats["active"] += 1
+        elif st == "fading":
+            stats["fading"] += 1
+        t = getattr(trace, "type", None)
+        t_val = getattr(t, "value", str(t))
+        if t_val in stats["by_type"]:
+            stats["by_type"][t_val] += 1
     return stats
 
 
@@ -363,6 +377,65 @@ def mount_memory_routes(app: FastAPI) -> None:
                 status_code=503,
                 detail=f"memory backend unavailable: {type(exc).__name__}",
             ) from exc
+
+    @app.get("/memory/recall")
+    def recall_memory(
+        q: str = Query(..., min_length=1),
+        user_id: str | None = Query(default=None),
+        top_k: int = Query(default=5, ge=1, le=50),
+        type_: Literal["episodic", "semantic", "procedural"] | None = Query(default=None, alias="type"),
+        min_strength: float = Query(default=0.0, ge=0.0, le=1.0),
+    ) -> dict[str, Any]:
+        """只读模拟召回诊断端点（reinforce=False，不修改访问计数/强度）。"""
+        provider = _memory_provider(app)
+        store = _memory_store(app)
+        if provider is None or store is None:
+            raise HTTPException(
+                status_code=503,
+                detail="memory not configured (set ENGRAM_MEMORY_USE and Redis/PG)",
+            )
+        retriever_factory = getattr(provider, "retriever", None)
+        if not callable(retriever_factory):
+            raise HTTPException(status_code=503, detail="memory retriever unavailable")
+        try:
+            retriever = retriever_factory()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"memory retriever unavailable: {type(exc).__name__}",
+            ) from exc
+
+        from engram.backend.agents.memory.types import MemoryQuery
+
+        query_text = q.strip()
+        if not query_text:
+            raise HTTPException(status_code=400, detail="q must not be empty")
+        try:
+            results = retriever.retrieve(
+                MemoryQuery(
+                    text=query_text,
+                    top_k=top_k,
+                    type_filter=MemoryType(type_) if type_ is not None else None,
+                    min_strength=min_strength,
+                    user_id=user_id,
+                    reinforce=False,
+                )
+            )
+        except Exception as exc:
+            logger.exception("memory recall query failed")
+            raise HTTPException(
+                status_code=503,
+                detail=f"memory backend unavailable: {type(exc).__name__}",
+            ) from exc
+
+        items: list[dict[str, Any]] = []
+        for r in results:
+            view = _view_of(store, r.trace).model_dump()
+            view["score"] = round(float(r.score), 4)
+            view["similarity"] = round(float(r.similarity), 4)
+            view["strength"] = round(float(r.strength), 4)
+            items.append(view)
+        return {"query": query_text, "count": len(items), "items": items}
 
     @app.post("/memory/traces", response_model=MemoryTraceView)
     def create_memory_trace(payload: MemoryTraceCreateRequest) -> MemoryTraceView:
@@ -567,11 +640,14 @@ def mount_memory_routes(app: FastAPI) -> None:
         user_id: str | None = Query(default=None),
         q: str | None = Query(default=None),
         type: str | None = Query(default=None),
+        status: str | None = Query(default=None),
         min_strength: float = Query(default=0.0, ge=0.0, le=1.0),
         forgotten: bool | None = Query(default=None),
         layer: str | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=500),
     ) -> list[MemoryTraceView]:
+        from engram.backend.app.gateway.views import derive_memory_status
+
         store = _memory_store(app)
         if store is None:
             raise HTTPException(
@@ -592,6 +668,8 @@ def mount_memory_routes(app: FastAPI) -> None:
                 trace, user_id=user_id, q=q, type_filter=type,
                 min_strength=min_strength, forgotten=forgotten,
             ):
+                continue
+            if status is not None and derive_memory_status(trace) != status:
                 continue
             if layer is not None and (trace_layer or "") != layer:
                 continue

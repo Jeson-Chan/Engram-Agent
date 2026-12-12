@@ -184,3 +184,17 @@ def test_doctor_multiagent_reports_specialists_and_concurrency(monkeypatch, tmp_
     report_off = doctor.build_report(tmp_path, probes=_probes())
     ma_off = next(c for c in report_off.capabilities if c.key == "multiagent")
     assert ma_off.state == "off"
+
+
+def test_docker_sandbox_in_container_without_cli_auto_falls_back(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("ENGRAM_DOCKER", "1")
+    monkeypatch.setenv("ENGRAM_SANDBOX_USE", DOCKER_SANDBOX)
+    monkeypatch.delenv("ENGRAM_SANDBOX_URL", raising=False)
+    monkeypatch.setattr("shutil.which", lambda _cmd: None)
+
+    report = doctor.build_report(tmp_path, probes=_probes(docker=False))
+    sandbox = next(c for c in report.capabilities if c.key == "sandbox")
+    docker_conn = next(c for c in report.connectivity if c.key == "docker")
+    assert sandbox.state == "on"
+    assert "LocalSandboxProvider" in sandbox.detail
+    assert docker_conn.state == "skipped"

@@ -31,6 +31,7 @@ dependencies = [
     # psycopg[binary]: pure-python psycopg needs system libpq (absent on slim images)
     "psycopg[binary]>=3.3",
     "psutil>=5.9.0",
+    "agent-sandbox>=0.0.19",
 ]
 
 [project.scripts]
@@ -131,6 +132,7 @@ name = "Gateway route modules must not directly import Redis or Postgres drivers
 type = "forbidden"
 allow_indirect_imports = true
 source_modules = [
+    "engram.backend.app.gateway.config_api",
     "engram.backend.app.gateway.memory_api",
     "engram.backend.app.gateway.execution_api",
     "engram.backend.app.gateway.status_api",

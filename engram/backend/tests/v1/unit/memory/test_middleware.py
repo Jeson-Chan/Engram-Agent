@@ -21,8 +21,10 @@ def _make_result(trace: MemoryTrace, similarity: float = 0.8, strength: float = 
 class _MockRetriever:
     def __init__(self, results=None):
         self._results = results or []
+        self.queries = []
 
     def retrieve(self, query):
+        self.queries.append(query)
         return self._results
 
 
@@ -156,13 +158,23 @@ class TestTokenBudget:
         traces = [_make_trace(id=f"{i:04x}0000000000000"[:16], content=f"content {i}") for i in range(10)]
         results = [_make_result(t) for t in traces]
         provider = _MockProvider(_MockRetriever(results))
-        mw = MemoryMiddleware(provider, token_budget=1)  # 极小预算
+        mw = MemoryMiddleware(provider, token_budget=60)  # 小预算，能容纳前几条但不足 10 条
         state = _make_state("query")
 
         patch = asyncio.run(mw.abefore_model(state, runtime=None))
+        assert patch is not None
         recalled = patch["recalled_memories"]
-        # token budget 极小，截断（不超过全部）
-        assert len(recalled) <= 10
+        assert 0 < len(recalled) < 10
+
+    def test_zero_fit_budget_skips_injection(self) -> None:
+        traces = [_make_trace(id="0001000000000000", content="long content item")]
+        results = [_make_result(traces[0])]
+        provider = _MockProvider(_MockRetriever(results))
+        mw = MemoryMiddleware(provider, token_budget=1)
+        state = _make_state("query")
+
+        patch = asyncio.run(mw.abefore_model(state, runtime=None))
+        assert patch is None
 
 
 class TestPromptCaching:
@@ -189,3 +201,60 @@ class TestEnableExtract:
         patch = asyncio.run(mw.aafter_model(state, runtime=None))
         # enable_extract=False，aafter_model 仅清除 turn_id，返 None
         assert patch is None
+
+
+class TestRecallSafetyAndStream:
+    def test_extract_query_skips_injected_human_messages(self) -> None:
+        retriever = _MockRetriever([_make_result(_make_trace())])
+        mw = MemoryMiddleware(_MockProvider(retriever))
+        state = {
+            "messages": [
+                HumanMessage(content="real user question"),
+                HumanMessage(
+                    content="internal stall nudge",
+                    name="stall_detection",
+                    additional_kwargs={"hide_from_ui": True},
+                ),
+            ]
+        }
+
+        asyncio.run(mw.abefore_model(state, runtime=None))
+        assert len(retriever.queries) == 1
+        assert retriever.queries[0].text == "real user question"
+
+    def test_per_turn_dedup_skips_second_model_step(self) -> None:
+        from langchain_core.messages import ToolMessage
+
+        retriever = _MockRetriever([_make_result(_make_trace())])
+        mw = MemoryMiddleware(_MockProvider(retriever))
+        state = {
+            "messages": [
+                HumanMessage(content="tokyo travel"),
+                HumanMessage(
+                    content='<recalled_memories count="1">\n- foo\n</recalled_memories>',
+                    name="memory_recall",
+                    additional_kwargs={"hide_from_ui": True},
+                ),
+                ToolMessage(content="ok", tool_call_id="call_1", name="search"),
+            ]
+        }
+
+        patch = asyncio.run(mw.abefore_model(state, runtime=None))
+        assert patch is None
+        assert retriever.queries == []
+
+    def test_xml_format_and_custom_stream_event(self, monkeypatch) -> None:
+        emitted: list[dict] = []
+        monkeypatch.setattr("langgraph.config.get_stream_writer", lambda: emitted.append)
+        tr = _make_trace(id="xml11111xml11111", content="use dark industrial palette")
+        mw = MemoryMiddleware(_MockProvider(_MockRetriever([_make_result(tr, similarity=0.85, strength=0.8)])))
+
+        patch = asyncio.run(mw.abefore_model(_make_state("palette"), runtime=None))
+        assert patch is not None
+        content = patch["messages"][0].content
+        assert content.startswith('<recalled_memories count="1">')
+        assert content.endswith("</recalled_memories>")
+        assert "use dark industrial palette" in content
+        assert len(emitted) == 1
+        assert emitted[0]["type"] == "memory_recall"
+        assert emitted[0]["memories"][0]["id"] == "xml11111xml11111"

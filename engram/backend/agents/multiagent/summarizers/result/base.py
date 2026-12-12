@@ -35,8 +35,14 @@ class BaseResultSummarizer:
     子类 override _evaluate_success / _extract_special_checks 加特定校验。
     """
 
-    def __init__(self, specialist_name: str = "base") -> None:
+    def __init__(
+        self,
+        specialist_name: str = "base",
+        *,
+        require_artifacts: bool = True,
+    ) -> None:
         self._specialist_name = specialist_name
+        self._require_artifacts = require_artifacts
 
     def summarize(
         self,
@@ -98,7 +104,7 @@ class BaseResultSummarizer:
             return False
         if self._has_sensitive_changes(raw_output):
             return False
-        if artifacts is not None and len(artifacts) == 0:
+        if self._require_artifacts and artifacts is not None and len(artifacts) == 0:
             return False
         return True
 

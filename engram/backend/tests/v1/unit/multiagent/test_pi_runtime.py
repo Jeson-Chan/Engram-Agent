@@ -410,3 +410,213 @@ def test_custom_extra_args():
     rt = PiRuntime(PiRuntimeConfig(extra_args=("--verbose",)))
     cmd = rt._build_command(_make_request())
     assert "--verbose" in cmd
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 Workstream D: Windows .ps1/.cmd, isolation, models.json, binary JSONL, progress & cancel
+# ---------------------------------------------------------------------------
+
+
+def test_build_command_windows_cmd_and_ps1_wrapping(monkeypatch):
+    monkeypatch.setattr(
+        "engram.backend.agents.multiagent.runtimes.pi_runtime.resolve_executable",
+        lambda name: "C:\\npm\\pi.cmd",
+    )
+    rt = PiRuntime()
+    cmd = rt._build_command(_make_request())
+    assert cmd[0] == "C:\\npm\\pi.cmd"
+
+    monkeypatch.setattr(
+        "engram.backend.agents.multiagent.runtimes.pi_runtime.resolve_executable",
+        lambda name: "C:\\npm\\pi.ps1",
+    )
+    cmd_ps1 = rt._build_command(_make_request())
+    assert cmd_ps1[:6] == [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "C:\\npm\\pi.ps1",
+    ]
+
+
+def test_build_command_strict_isolation_and_provider_model_pairing():
+    rt_pair = PiRuntime(PiRuntimeConfig(provider="deepseek", model="deepseek-chat"))
+    cmd_pair = rt_pair._build_command(_make_request())
+    for flag in (
+        "--no-builtin-tools",
+        "--no-extensions",
+        "--no-skills",
+        "--no-context-files",
+        "--no-mcp",
+    ):
+        assert flag in cmd_pair
+    assert "--provider" in cmd_pair
+    assert "--model" in cmd_pair
+
+    # pi 1.5.2 约束：无 model 时不得单独传 --provider
+    rt_no_model = PiRuntime(PiRuntimeConfig(provider="deepseek", model=None))
+    cmd_no_model = rt_no_model._build_command(_make_request())
+    assert "--provider" not in cmd_no_model
+
+
+def test_managed_models_json_has_zero_plaintext_api_keys(tmp_path, monkeypatch):
+    agent_dir = tmp_path / "pi-agent"
+    secret = "sk-super-secret-plaintext-12345"
+    rt = PiRuntime(
+        PiRuntimeConfig(
+            provider="engram-custom",
+            model="qwen3-coder",
+            base_url="https://relay.example.com/v1",
+            api_key=secret,
+            is_custom_endpoint=True,
+            managed_agent_dir=str(agent_dir),
+        )
+    )
+    env = rt._build_env(_make_request(sandbox_id="sb-custom"))
+    assert env is not None
+    assert env["ENGRAM_PI_RESOLVED_API_KEY"] == secret
+    assert env["PI_CODING_AGENT_DIR"] == str(agent_dir)
+    assert "ENGRAM_SANDBOX_MCP_CMD_JSON" in env
+    assert "ENGRAM_SANDBOX_MCP_ENDPOINT" in env
+
+    cmd_json = json.loads(env["ENGRAM_SANDBOX_MCP_CMD_JSON"])
+    assert "engram.backend.agents.multiagent.mcp.specialist_mcp_server" in cmd_json
+    assert "--sandbox-id" in cmd_json
+
+    models_file = agent_dir / "models.json"
+    assert models_file.exists()
+    raw_text = models_file.read_text(encoding="utf-8")
+    assert secret not in raw_text
+    parsed = json.loads(raw_text)
+    custom_cfg = parsed["providers"]["engram-custom"]
+    assert custom_cfg["baseUrl"] == "https://relay.example.com/v1"
+    assert custom_cfg["apiKey"] == "$ENGRAM_PI_RESOLVED_API_KEY"
+    assert custom_cfg["models"][0]["id"] == "qwen3-coder"
+
+
+def test_invoke_binary_utf8_jsonl_and_agent_settled():
+    import io
+
+    rt = PiRuntime()
+    events = [
+        _make_event_line({"type": "agent_start"}),
+        _make_event_line({
+            "type": "message_update",
+            "assistantMessageEvent": {"type": "text_delta", "delta": "完成："},
+        }),
+        _make_event_line({
+            "type": "message_update",
+            "assistantMessageEvent": {"type": "text_delta", "delta": "中文UTF-8"},
+        }),
+        _make_event_line({"type": "agent_end", "messages": []}),
+        _make_event_line({"type": "agent_settled"}),
+    ]
+    stdout_bytes = ("\n".join(events) + "\n").encode("utf-8")
+
+    written_chunks: list[bytes] = []
+
+    class _StdinCapture:
+        def write(self, data: bytes) -> int:
+            written_chunks.append(data)
+            return len(data)
+
+        def flush(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    proc = MagicMock()
+    proc.stdout = io.BytesIO(stdout_bytes)
+    proc.stderr = io.BytesIO(b"")
+    proc.stdin = _StdinCapture()
+    proc.poll.return_value = 0
+    proc.wait.return_value = 0
+
+    with patch("subprocess.Popen", return_value=proc):
+        result = rt.invoke(_make_request())
+
+    assert result.raw_output == "完成：中文UTF-8"
+    assert b'"type": "prompt"' in b"".join(written_chunks)
+
+
+def test_invoke_response_error_raises_crash():
+    rt = PiRuntime()
+    stdout_lines = [
+        _make_event_line({
+            "type": "response",
+            "id": "req-1",
+            "success": False,
+            "error": "invalid model selected",
+        })
+    ]
+    mock_proc = _mock_proc(stdout_lines)
+    with patch("subprocess.Popen", return_value=mock_proc):
+        with pytest.raises(SpecialistCrashError, match="invalid model selected"):
+            rt.invoke(_make_request())
+
+
+def test_invoke_emits_progress_and_start_end_events():
+    from engram.backend.agents.multiagent.runtimes.subagent_runtime import (
+        subagent_execution_context,
+    )
+
+    rt = PiRuntime()
+    stdout_lines = [
+        _make_event_line({"type": "tool_execution_start", "toolName": "engram_read_file"}),
+        _make_event_line({
+            "type": "message_update",
+            "assistantMessageEvent": {"type": "text_delta", "delta": "done"},
+        }),
+        _make_event_line({"type": "agent_end", "messages": []}),
+    ]
+    mock_proc = _mock_proc(stdout_lines)
+    emitted: list[dict] = []
+
+    with subagent_execution_context(emit_progress=emitted.append):
+        with patch("subprocess.Popen", return_value=mock_proc):
+            res = rt.invoke(_make_request(goal="fix bug"))
+
+    assert res.raw_output == "done"
+    types = [e["type"] for e in emitted]
+    assert types[0] == "subagent_start"
+    assert "subagent_progress" in types
+    assert types[-1] == "subagent_end"
+    progress_ev = next(e for e in emitted if e["type"] == "subagent_progress")
+    assert progress_ev["tool_name"] == "engram_read_file"
+    assert progress_ev["step"] == 1
+    assert emitted[-1]["status"] == "completed"
+
+
+def test_invoke_parent_cancel_sends_abort_and_raises_cancelled():
+    import threading
+    from engram.backend.agents.multiagent.exceptions import SubagentCancelledError
+    from engram.backend.agents.multiagent.runtimes.subagent_runtime import (
+        subagent_execution_context,
+    )
+
+    rt = PiRuntime()
+    cancel_ev = threading.Event()
+    cancel_ev.set()
+    emitted: list[dict] = []
+
+    proc = MagicMock()
+    proc.stdout = iter([])
+    proc.stderr = iter([])
+    proc.stdin = MagicMock()
+    proc.poll.return_value = None
+    proc.wait.return_value = 0
+
+    with subagent_execution_context(cancel_event=cancel_ev, emit_progress=emitted.append):
+        with patch("subprocess.Popen", return_value=proc):
+            with pytest.raises(SubagentCancelledError):
+                rt.invoke(_make_request(goal="cancelled task"))
+
+    assert any(
+        e.get("type") == "subagent_end" and e.get("status") == "cancelled"
+        for e in emitted
+    )
+    written_calls = [str(c) for c in proc.stdin.write.call_args_list]
+    assert any("abort" in c for c in written_calls)

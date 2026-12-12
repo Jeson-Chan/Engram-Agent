@@ -3,6 +3,8 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+import pytest
+
 
 from engram.backend.agents.memory.schema import MemoryTrace, MemoryType
 from engram.backend.agents.memory.strategies.default.decay import EbbinghausDecayPolicy
@@ -211,3 +213,63 @@ class TestNoVectorGraph:
         assert "chroma" not in names
         assert "faiss" not in names
         assert "neo4j" not in names
+
+
+class TestChineseAndNormalizedScoring:
+    def test_chinese_recall_unigram_and_bigram(self, tmp_path: Path) -> None:
+        """中文记忆与中文查询可通过 unigram/bigram 分词命中。"""
+        store, retriever = _make_retriever(tmp_path)
+        t_zh = _make_trace(id="zhzh1111zhzh1111", content="用户偏好深色工业风终端主题")
+        t_other = _make_trace(id="other222other222", content="周末计划去海边骑行")
+        store.add(t_zh)
+        store.add(t_other)
+        retriever.on_trace_added(t_zh)
+        retriever.on_trace_added(t_other)
+
+        results = retriever.retrieve(MemoryQuery(text="深色主题", top_k=5))
+        assert [r.trace.id for r in results] == ["zhzh1111zhzh1111"]
+
+    def test_score_normalized_without_double_compositing(self, tmp_path: Path) -> None:
+        """similarity 归一化到 (0,1)，且仅与 strength 复合计算一次。"""
+        store, retriever = _make_retriever(tmp_path)
+        tr = _make_trace(id="norm1111norm1111", content="tokyo travel plan")
+        store.add(tr)
+        retriever.on_trace_added(tr)
+
+        results = retriever.retrieve(MemoryQuery(text="tokyo travel", top_k=5))
+        assert len(results) == 1
+        r = results[0]
+        assert 0.0 < r.similarity < 1.0
+        assert 0.0 < r.score <= 1.0
+        assert r.score == pytest.approx(r.similarity * 0.7 + r.strength * 0.3)
+
+    def test_reinforce_false_is_read_only(self, tmp_path: Path) -> None:
+        """reinforce=False 只读检索不触发 1A 强化写回。"""
+        store, retriever = _make_retriever(tmp_path)
+        tr = _make_trace(id="ro111111ro111111", content="tokyo travel")
+        store.add(tr)
+        retriever.on_trace_added(tr)
+
+        results = retriever.retrieve(MemoryQuery(text="tokyo", top_k=5, reinforce=False))
+        assert len(results) == 1
+        assert store.get("ro111111ro111111").access_count == 0
+
+    def test_on_trace_updated_skips_rehash_when_content_unchanged(self, tmp_path: Path) -> None:
+        """仅更新强度等元数据时跳过重建倒排索引。"""
+        store, retriever = _make_retriever(tmp_path)
+        tr = _make_trace(id="unchanged1111111", content="tokyo travel")
+        store.add(tr)
+        retriever.on_trace_added(tr)
+
+        calls = 0
+        orig = retriever._index_trace
+
+        def _spy(trace):
+            nonlocal calls
+            calls += 1
+            return orig(trace)
+
+        retriever._index_trace = _spy  # type: ignore[method-assign]
+        retriever.on_trace_updated(tr.with_strength(0.9, time.time()))
+        assert calls == 0
+

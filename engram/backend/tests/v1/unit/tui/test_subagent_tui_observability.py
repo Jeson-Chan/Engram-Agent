@@ -9,13 +9,14 @@ from typing import Any
 import pytest
 from textual.app import App
 from textual.containers import Container
-from textual.widgets import Input, Static, Switch
+from textual.widgets import Input, RichLog, Static, Switch
 
 from engram.backend.app.client.gateway_client import SSEFrame
 from engram.backend.app.i18n import get_locale, set_locale
 from engram.backend.app.tui.app import EngramTUI
 from engram.backend.app.tui.cockpit import GatewayClient, InspectorPanel
 from engram.backend.app.tui.conversation import ConversationLog
+from engram.backend.app.tui.expand_drawer import ExpandDrawer
 from engram.backend.app.tui.settings_screen import SettingsScreen
 
 
@@ -42,6 +43,7 @@ class _Host(App):
 class _ConvHost(App):
     def compose(self):
         yield ConversationLog()
+        yield ExpandDrawer(id="expand-drawer")
 
 
 class _StatusGw:
@@ -73,7 +75,7 @@ class _StatusGw:
 
 
 def test_conversation_log_subagent_events_and_expand() -> None:
-    """ConversationLog ignores subagent_progress, renders start/end cards, and populates /expand."""
+    """ConversationLog ignores subagent_progress, renders start/end cards, and populates ExpandDrawer."""
     set_locale("en")
 
     async def check() -> None:
@@ -148,7 +150,7 @@ def test_conversation_log_subagent_events_and_expand() -> None:
             assert "┃ ■ Subagent cancelled [sub-2] · 1.0s — Cancelled by user" in rendered
             assert "┃ ✗ Subagent failed [sub-3] · 0.5s — Timeout error" in rendered
 
-            # Full results captured for /expand
+            # Full results captured for Ctrl+E ExpandDrawer
             assert conv.state["tool_results"][0] == {
                 "tool": "subagent:sub-1",
                 "result": full_report.strip(),
@@ -159,9 +161,16 @@ def test_conversation_log_subagent_events_and_expand() -> None:
                 "result": "Timeout error",
             }
 
-            conv.expand_last_round()
-            await pilot.pause()
-            expanded = "\n".join(line.text for line in conv.lines)
+            drawer = app.query_one("#expand-drawer", ExpandDrawer)
+            drawer.open_smart(conv.state, {})
+            drawer_log = drawer.query_one("#expand-drawer-log", RichLog)
+            for _ in range(25):
+                await pilot.pause(0.02)
+                if drawer_log.lines:
+                    break
+            assert drawer.is_open is True
+            assert drawer.active_tab == "tools"
+            expanded = "\n".join(line.text for line in drawer_log.lines)
             assert "subagent:sub-1" in expanded
             assert "Line1" in expanded
             assert "Line2 detail" in expanded
@@ -218,29 +227,58 @@ def test_exec_panel_live_subagent_telemetry_and_sse_stream() -> None:
             await pilot.pause(0.1)
             app._enter_conversation_mode()
             exec_panel = app.query_one("#exec-panel", Static)
+            strip = app.query_one("#subagent-strip", Static)
 
-            # Direct _active_subagents rendering checks (single -> progress -> multi -> clear)
+            # Idle / no active subagents -> #subagent-strip hidden (0 rows)
+            assert not strip.has_class("visible")
+            assert str(strip.render()) == ""
+
+            # Single subagent -> #subagent-strip renders SUB row; #exec-panel keeps Lead focus
             app._start_activity_telemetry(label="Round 1/10 · running", phase="round_start")
-            app._active_subagents["s1"] = {"goal": "G1", "tool_name": "", "step": 0}
+            app._active_subagents["s1"] = {
+                "goal": "Research Topic 1",
+                "tool_name": "",
+                "step": 0,
+                "specialist": "subagent",
+                "status": "running",
+                "started_at": 0.0,
+            }
+            app._render_subagent_strip()
             app._render_exec_panel()
-            assert "Subagent [running]" in str(exec_panel.render())
+            assert strip.has_class("visible")
+            assert "SUB s1" in str(strip.render())
+            assert "Round 1/10 · running" in str(exec_panel.render())
 
             app._active_subagents["s1"]["step"] = 2
-            app._render_exec_panel()
-            assert "Subagent [step 2]" in str(exec_panel.render())
+            app._render_subagent_strip()
+            assert "step 2" in str(strip.render())
 
             app._active_subagents["s1"]["tool_name"] = "bash"
-            app._render_exec_panel()
-            assert "Subagent [bash]" in str(exec_panel.render())
+            app._render_subagent_strip()
+            assert "bash (step 2)" in str(strip.render())
 
-            app._active_subagents["s2"] = {"goal": "G2", "tool_name": "", "step": 1}
-            app._render_exec_panel()
-            assert "2 subagents active" in str(exec_panel.render())
+            # Multi subagent + Pi -> each active row shown distinctly
+            app._active_subagents["pi-2"] = {
+                "goal": "Write tests",
+                "tool_name": "waiting sandbox lock",
+                "step": 0,
+                "specialist": "pi",
+                "parent_subagent_id": "s1",
+                "status": "queued",
+                "started_at": 0.0,
+            }
+            app._render_subagent_strip()
+            strip_text = str(strip.render())
+            assert "SUB s1" in strip_text
+            assert "↳PI s1→pi-2" in strip_text
+            assert "waiting sandbox lock" in strip_text
 
             app._active_subagents.pop("s1")
-            app._active_subagents.pop("s2")
+            app._active_subagents.pop("pi-2")
             app._stop_activity_telemetry()
             assert app._active_subagents == {}
+            assert not strip.has_class("visible")
+            assert str(strip.render()) == ""
             assert str(exec_panel.render()) == ""
 
             # End-to-end SSE frame handling in _run_research
@@ -397,3 +435,69 @@ def test_settings_screen_section5_multiagent_controls_and_persistence(
             )
 
     asyncio.run(check_reload())
+
+
+def test_tui_pi_parent_subagent_attribution_rendering() -> None:
+    """ConversationLog and #exec-panel render [sub-xxxx -> pi-yyyy] when parent_subagent_id is set."""
+    set_locale("en")
+
+    async def check_conv() -> None:
+        app = _ConvHost()
+        async with app.run_test(size=(120, 30)) as pilot:
+            conv = app.query_one(ConversationLog)
+            conv.clear()
+            conv.render_event({
+                "type": "subagent_start",
+                "subagent_id": "pi-2",
+                "parent_subagent_id": "sub-1",
+                "goal": "Implement module",
+            })
+            conv.render_event({
+                "type": "subagent_end",
+                "subagent_id": "pi-2",
+                "parent_subagent_id": "sub-1",
+                "status": "completed",
+                "duration_seconds": 1.5,
+                "content": "Implemented",
+            })
+            await pilot.pause()
+            rendered = "\n".join(line.text for line in conv.lines)
+            assert "┃ Pi dispatch [sub-1 → pi-2]" in rendered
+            assert "┃ ✓ Pi done [sub-1 → pi-2] · 1.5s" in rendered
+
+    asyncio.run(check_conv())
+
+    async def check_subagent_strip_and_direct_pi() -> None:
+        app = EngramTUI(gateway_client=_StatusGw())
+        async with app.run_test(size=(110, 32)) as pilot:
+            await pilot.pause(0.05)
+            app._enter_conversation_mode()
+            strip = app.query_one("#subagent-strip", Static)
+            app._start_activity_telemetry(label="Round 1/10 · running", phase="round_start")
+            app._active_subagents["pi-5678"] = {
+                "goal": "edit",
+                "tool_name": "waiting sandbox lock",
+                "step": 0,
+                "status": "queued",
+                "specialist": "pi",
+                "parent_subagent_id": "sub-1234",
+                "started_at": 0.0,
+            }
+            app._active_subagents["pi-solo"] = {
+                "goal": "direct pi",
+                "tool_name": "read",
+                "step": 1,
+                "status": "running",
+                "specialist": "pi",
+                "started_at": 0.0,
+            }
+            app._render_subagent_strip()
+            rendered = str(strip.render())
+            assert "↳PI sub-1234→pi-5678" in rendered
+            assert "waiting sandbox lock" in rendered
+            assert "PI pi-solo" in rendered
+            assert "read (step 1)" in rendered
+            app._stop_activity_telemetry()
+            assert not strip.has_class("visible")
+
+    asyncio.run(check_subagent_strip_and_direct_pi())

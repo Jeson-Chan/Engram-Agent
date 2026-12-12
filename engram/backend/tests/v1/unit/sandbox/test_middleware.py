@@ -268,3 +268,116 @@ class TestBeforeModelSandboxRestore:
         result = await middleware.abefore_model(state, MagicMock())
 
         assert result is None
+
+
+class TestMultiagentSandboxAcquire:
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        "tool_name",
+        ["delegate_to_subagent", "delegate_to_pi", "verify_subagent_outputs"],
+    )
+    async def test_delegate_and_verify_acquire_on_first_use(self, tool_name: str) -> None:
+        from engram.backend.agents.sandbox.integration.context import get_sandbox_id
+
+        provider = _make_provider("sb-multi-1")
+        middleware = SandboxMiddleware(provider)
+        request = _make_request(tool_name=tool_name)
+        tool_msg = ToolMessage(content="ok", tool_call_id="call-1")
+
+        result = await middleware.awrap_tool_call(request, _async_handler(tool_msg))
+
+        provider.acquire.assert_called_once_with("thread-1")
+        assert get_sandbox_id() == "sb-multi-1"
+        assert isinstance(result, Command)
+        assert result.update["sandbox"] == {"sandbox_id": "sb-multi-1"}
+        assert result.update["messages"] == [tool_msg]
+
+    @pytest.mark.anyio
+    async def test_first_acquire_preserves_command_orchestration_update(self) -> None:
+        provider = _make_provider("sb-cmd-1")
+        middleware = SandboxMiddleware(provider)
+        request = _make_request(tool_name="delegate_to_pi")
+        tool_msg = ToolMessage(content="ok", tool_call_id="call-1")
+        orch_payload = {
+            "active_specialists": ["pi"],
+            "specialist_artifacts": [],
+        }
+        cmd_result = Command(
+            update={"messages": [tool_msg], "orchestration": orch_payload}
+        )
+
+        result = await middleware.awrap_tool_call(request, _async_handler(cmd_result))
+
+        provider.acquire.assert_called_once_with("thread-1")
+        assert isinstance(result, Command)
+        assert result.update["sandbox"] == {"sandbox_id": "sb-cmd-1"}
+        assert result.update["orchestration"] == orch_payload
+        assert result.update["messages"] == [tool_msg]
+
+    @pytest.mark.anyio
+    async def test_reuse_sandbox_id_from_request_state_without_acquire(self) -> None:
+        from engram.backend.agents.sandbox.integration.context import get_sandbox_id
+
+        provider = _make_provider("sb-new")
+        middleware = SandboxMiddleware(provider)
+        request = _make_request(
+            tool_name="delegate_to_subagent",
+            sandbox_state={"sandbox_id": "sb-existing"},
+        )
+        tool_msg = ToolMessage(content="ok", tool_call_id="call-1")
+
+        result = await middleware.awrap_tool_call(request, _async_handler(tool_msg))
+
+        provider.acquire.assert_not_called()
+        assert get_sandbox_id() == "sb-existing"
+        assert result is tool_msg
+
+    @pytest.mark.anyio
+    async def test_verify_missing_thread_id_raises_sandbox_runtime_error(self) -> None:
+        provider = _make_provider("sb-1")
+        middleware = SandboxMiddleware(provider)
+        request = _make_request(tool_name="verify_subagent_outputs")
+        request.runtime.config = {"configurable": {}}
+
+        with pytest.raises(SandboxRuntimeError, match="thread_id missing"):
+            await middleware.awrap_tool_call(request, _async_handler())
+
+    @pytest.mark.anyio
+    async def test_non_owning_middleware_skips_release(self) -> None:
+        provider = _make_provider("sb-shared")
+        middleware = SandboxMiddleware(provider, owns_sandbox=False)
+        await middleware.aafter_agent({"sandbox": {"sandbox_id": "sb-shared"}}, MagicMock())
+        provider.release.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_acquire_exception_returns_error_tool_message(self) -> None:
+        provider = _make_provider()
+        provider.acquire.side_effect = RuntimeError("docker unavailable")
+        middleware = SandboxMiddleware(provider)
+        request = _make_request(tool_name="bash")
+
+        res = await middleware.awrap_tool_call(request, _async_handler())
+        assert isinstance(res, ToolMessage)
+        assert res.status == "error"
+        assert "docker unavailable" in str(res.content)
+
+    @pytest.mark.anyio
+    async def test_stale_persisted_sandbox_id_reacquired_when_not_in_provider(self) -> None:
+        from engram.backend.agents.sandbox.integration.context import get_sandbox_id
+
+        provider = _make_provider("sb-fresh")
+        provider.get.side_effect = lambda sid: None if sid == "sb-dead" else object()
+        middleware = SandboxMiddleware(provider)
+        request = _make_request(
+            tool_name="read_file",
+            sandbox_state={"sandbox_id": "sb-dead"},
+        )
+        tool_msg = ToolMessage(content="file content", tool_call_id="call-stale")
+
+        result = await middleware.awrap_tool_call(request, _async_handler(tool_msg))
+
+        provider.acquire.assert_called_once_with("thread-1")
+        assert get_sandbox_id() == "sb-fresh"
+        assert isinstance(result, Command)
+        assert result.update["sandbox"] == {"sandbox_id": "sb-fresh"}
+        assert result.update["messages"] == [tool_msg]

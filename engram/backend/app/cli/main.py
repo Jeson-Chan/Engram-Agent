@@ -316,6 +316,7 @@ async def _run_chat_async(
             "reasoning_effort": None,
             "context_window": None,
             "default_max_loop_steps": int(status_data.get("default_max_loop_steps") or 20),
+            "subagent_policy": "auto",
             "mode": active_mode,
             "model": active_model,
             "provider": active_provider,
@@ -351,6 +352,7 @@ async def _run_chat_async(
                     get_registry(),
                     skill_provider=_skill_names_provider,
                     provider_provider=_provider_names_provider,
+                    mode_provider=lambda: str(cli_state.get("mode", "default")),
                 ),
                 complete_while_typing=True,
                 complete_style=CompleteStyle.COLUMN,
@@ -415,102 +417,39 @@ async def _run_chat_async(
 
         intent_tree = default_intent_tree(report_handler=_handle_report_intent)
 
-        con.print(render_banner("ENGRAM"))
-        mcp_count = int(status_data.get("mcp_tool_count") or 0)
-        con.print(f"[green]●[/green] {mcp_count} MCP tools loaded (gateway: {gateway_url})\n")
-        _print_welcome()
-        for warn in status_data.get("startup_warnings") or []:
-            con.print(f"[yellow]⚠ {warn}[/yellow]")
-        con.print()
-
-        while True:
-            try:
-                if input_fn is not None:
-                    user_input = await input_fn()
-                else:
-                    assert prompt_session is not None
-                    with patch_stdout():
-                        user_input = await prompt_session.prompt_async("> ")
-            except (EOFError, KeyboardInterrupt):
-                con.print()
-                return 0
-
-            prompt = user_input.strip()
-            if prompt in {"/exit", "/quit"}:
-                return 0
-            if not prompt:
-                continue
-
-            if prompt.startswith("/"):
-                should_exit = await asyncio.to_thread(
-                    handle_command,
-                    prompt,
-                    con,
-                    renderer,
-                    cli_state,
-                    sync_client,
-                    session_id=session_id,
-                    thread_id=thread_id,
-                    is_remote_gateway=is_remote,
-                )
-                if should_exit:
-                    return 0
-
-                pending = cli_state.get("pending_expert_mode")
-                if pending is not None:
-                    cli_state["pending_expert_mode"] = None
-                    cli_state["mode"] = "expert" if pending else "default"
-                    _print_status()
-                    con.print(f"[green]Switched to {cli_state['mode']} mode[/green]\n")
-
-                pending_report = cli_state.get("pending_report")
-                if pending_report is not None:
-                    cli_state["pending_report"] = None
-                    await _trigger_report(pending_report)
-
-                if cli_state.get("pending_mcp_reload"):
-                    cli_state["pending_mcp_reload"] = None
-                    try:
-                        rel = await async_client.reload_mcp()
-                        con.print(
-                            f"[green]MCP tools reloaded ({rel.get('mcp_tool_count', 0)} MCP tools)[/green]\n"
-                        )
-                    except Exception as exc:
-                        con.print(f"[red]MCP reload failed: {exc}[/red]\n")
-
-                pending_model = cli_state.get("pending_model_switch")
-                if pending_model is not None:
-                    cli_state["pending_model_switch"] = None
-                    new_prov, new_mod = pending_model
-                    provider = new_prov
-                    model = new_mod
-                    cli_state["provider"] = new_prov or ""
-                    if new_mod:
-                        cli_state["model"] = new_mod
-                    _print_status()
-                    con.print(f"[green]Switched to {new_prov}/{new_mod or 'default'}[/green]\n")
-                continue
-
-            renderer.render_user_input(prompt)
-
-            if intent_tree.detect_and_dispatch(prompt, None):
-                pending_report = cli_state.get("pending_report")
-                if pending_report is not None:
-                    cli_state["pending_report"] = None
-                    await _trigger_report(pending_report)
-                continue
+        async def _execute_turn(
+            prompt_text: str,
+            *,
+            subagent_dispatch: dict[str, Any] | None = None,
+            specialist_override: str | None = None,
+            expert_mode_override: bool | None = None,
+        ) -> None:
+            renderer.render_user_input(prompt_text)
 
             run_id: str | None = None
             events_path: str | None = None
             try:
                 renderer.state["round_t0"] = time.monotonic()
                 renderer.state["model"] = cli_state["model"]
-                is_expert = cli_state["mode"] == "expert"
+                is_expert = (
+                    bool(expert_mode_override)
+                    if expert_mode_override is not None
+                    else (cli_state["mode"] == "expert")
+                )
                 endpoint = "research" if is_expert else "chat"
+                effective_dispatch = subagent_dispatch
+                if effective_dispatch is None and is_expert and not specialist_override:
+                    policy = cli_state.get("subagent_policy", "auto")
+                    if isinstance(policy, int) and not isinstance(policy, bool):
+                        effective_dispatch = {
+                            "mode": "count",
+                            "count": policy,
+                            "explicit": False,
+                        }
 
                 async for frame in async_client.stream_execution(
                     session_id,
-                    message=prompt,
+                    message=prompt_text,
                     endpoint=endpoint,
                     expert_mode=is_expert,
                     provider=provider,
@@ -519,6 +458,8 @@ async def _run_chat_async(
                     max_loop_steps=cli_state.get("max_loop_steps"),
                     reasoning_effort=cli_state.get("reasoning_effort"),
                     context_window=cli_state.get("context_window"),
+                    subagent_dispatch=effective_dispatch,
+                    specialist_override=specialist_override,
                 ):
                     if frame.event == "run_started":
                         run_id = str(frame.data.get("run_id") or run_id or "")
@@ -571,15 +512,109 @@ async def _run_chat_async(
                 except Exception:
                     pass
                 con.print("\n[yellow]⚠ Interrupted[/yellow]\n")
-                continue
             except GatewayStreamIncompleteError as exc:
                 renderer._stop_spinner()
                 con.print(f"\n[yellow]⚠ Stream incomplete: {exc}[/yellow]\n")
-                continue
             except Exception as exc:
                 renderer._stop_spinner()
                 con.print(f"\n[red]✗ Error: {exc}[/red]\n")
+
+        con.print(render_banner("ENGRAM"))
+        mcp_count = int(status_data.get("mcp_tool_count") or 0)
+        con.print(f"[green]●[/green] {mcp_count} MCP tools loaded (gateway: {gateway_url})\n")
+        _print_welcome()
+        for warn in status_data.get("startup_warnings") or []:
+            con.print(f"[yellow]⚠ {warn}[/yellow]")
+        con.print()
+
+        while True:
+            try:
+                if input_fn is not None:
+                    user_input = await input_fn()
+                else:
+                    assert prompt_session is not None
+                    with patch_stdout():
+                        user_input = await prompt_session.prompt_async("> ")
+            except (EOFError, KeyboardInterrupt):
+                con.print()
+                return 0
+
+            prompt = user_input.strip()
+            if prompt in {"/exit", "/quit"}:
+                return 0
+            if not prompt:
                 continue
+
+            if prompt.startswith("/"):
+                should_exit = await asyncio.to_thread(
+                    handle_command,
+                    prompt,
+                    con,
+                    renderer,
+                    cli_state,
+                    sync_client,
+                    session_id=session_id,
+                    thread_id=thread_id,
+                    is_remote_gateway=is_remote,
+                )
+                if should_exit:
+                    return 0
+
+                pending = cli_state.get("pending_expert_mode")
+                if pending is not None:
+                    cli_state["pending_expert_mode"] = None
+                    cli_state["mode"] = "expert" if pending else "default"
+                    if not pending:
+                        cli_state["subagent_policy"] = "auto"
+                    _print_status()
+                    con.print(f"[green]Switched to {cli_state['mode']} mode[/green]\n")
+
+                pending_report = cli_state.get("pending_report")
+                if pending_report is not None:
+                    cli_state["pending_report"] = None
+                    await _trigger_report(pending_report)
+
+                if cli_state.get("pending_mcp_reload"):
+                    cli_state["pending_mcp_reload"] = None
+                    try:
+                        rel = await async_client.reload_mcp()
+                        con.print(
+                            f"[green]MCP tools reloaded ({rel.get('mcp_tool_count', 0)} MCP tools)[/green]\n"
+                        )
+                    except Exception as exc:
+                        con.print(f"[red]MCP reload failed: {exc}[/red]\n")
+
+                pending_model = cli_state.get("pending_model_switch")
+                if pending_model is not None:
+                    cli_state["pending_model_switch"] = None
+                    new_prov, new_mod = pending_model
+                    provider = new_prov
+                    model = new_mod
+                    cli_state["provider"] = new_prov or ""
+                    if new_mod:
+                        cli_state["model"] = new_mod
+                    _print_status()
+                    con.print(f"[green]Switched to {new_prov}/{new_mod or 'default'}[/green]\n")
+
+                pending_dispatch = cli_state.pop("pending_dispatch", None)
+                if isinstance(pending_dispatch, dict) and pending_dispatch.get("query"):
+                    await _execute_turn(
+                        str(pending_dispatch["query"]),
+                        subagent_dispatch=pending_dispatch.get("subagent_dispatch"),
+                        specialist_override=pending_dispatch.get("specialist_override"),
+                        expert_mode_override=pending_dispatch.get("expert_mode"),
+                    )
+                continue
+
+            if intent_tree.detect_and_dispatch(prompt, None):
+                renderer.render_user_input(prompt)
+                pending_report = cli_state.get("pending_report")
+                if pending_report is not None:
+                    cli_state["pending_report"] = None
+                    await _trigger_report(pending_report)
+                continue
+
+            await _execute_turn(prompt)
     finally:
         try:
             sync_client.close()

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -13,7 +15,7 @@ from langgraph.types import Command
 from engram.backend.agents.agent_tools.available import SANDBOX_TOOL_NAMES
 from engram.backend.agents.artifacts.server import ArtifactServer
 from engram.backend.agents.sandbox.contracts import SandboxProvider
-from engram.backend.agents.sandbox.exceptions import SandboxRuntimeError
+from engram.backend.agents.sandbox.exceptions import SandboxError, SandboxRuntimeError
 from engram.backend.agents.sandbox.integration.context import (
     get_sandbox_id,
     set_sandbox_id,
@@ -22,6 +24,15 @@ from engram.backend.agents.sandbox.integration.context import (
 logger = logging.getLogger(__name__)
 
 _VIRTUAL_PREFIX = "/mnt/engram/user-data/"
+
+
+def _needs_sandbox(tool_name: str) -> bool:
+    """Return True if the tool requires an active sandbox context."""
+    return (
+        tool_name in SANDBOX_TOOL_NAMES
+        or tool_name == "verify_subagent_outputs"
+        or tool_name.startswith("delegate_to_")
+    )
 
 
 class SandboxMiddleware(AgentMiddleware):
@@ -42,10 +53,25 @@ class SandboxMiddleware(AgentMiddleware):
         provider: SandboxProvider,
         artifact_server: ArtifactServer | None = None,
         sandbox_root: str | None = None,
+        *,
+        owns_sandbox: bool = True,
     ) -> None:
         self._provider = provider
         self._artifact_server = artifact_server
         self._sandbox_root = sandbox_root
+        self._owns_sandbox = owns_sandbox
+
+    def _is_sandbox_live(self, sandbox_id: str | None) -> bool:
+        """Check whether sandbox_id still resolves in the current provider."""
+        if not sandbox_id:
+            return False
+        get_fn = getattr(self._provider, "get", None)
+        if not callable(get_fn):
+            return True
+        try:
+            return get_fn(sandbox_id) is not None
+        except Exception:
+            return False
 
     async def abefore_model(
         self, state: Any, runtime: Runtime
@@ -55,12 +81,18 @@ class SandboxMiddleware(AgentMiddleware):
         lead 首次调用时 state["sandbox"] 为 None，不恢复，走 awrap_tool_call acquire 流程。
         subagent 继承父 sandbox_id（state["sandbox"] 已设），此处恢复 ContextVar，
         awrap_tool_call 看到 ContextVar 已设 → 跳过 acquire → 复用父 Sandbox。
+        若旧会话恢复的 sandbox_id 在当前进程中已失效（例如重启/驱逐），则清理等待重获取。
         """
-        if get_sandbox_id() is not None:
-            return None  # ContextVar 已设（lead 同进程多轮），不覆盖
+        current_id = get_sandbox_id()
+        if current_id is not None:
+            if self._is_sandbox_live(current_id):
+                return None  # ContextVar 已设且存活，不覆盖
+            set_sandbox_id(None)
         sandbox_state = state.get("sandbox")
         if isinstance(sandbox_state, dict) and sandbox_state.get("sandbox_id"):
-            set_sandbox_id(sandbox_state["sandbox_id"])
+            candidate_id = str(sandbox_state["sandbox_id"])
+            if self._is_sandbox_live(candidate_id):
+                set_sandbox_id(candidate_id)
         return None
 
     @staticmethod
@@ -83,13 +115,35 @@ class SandboxMiddleware(AgentMiddleware):
     ) -> Any:
         tool_name = request.tool_call.get("name", "")
 
-        if tool_name not in SANDBOX_TOOL_NAMES:
+        if not _needs_sandbox(tool_name):
             return await handler(request)
 
         sandbox_id = get_sandbox_id()
-        first_acquire = sandbox_id is None
+        if sandbox_id is not None and not self._is_sandbox_live(sandbox_id):
+            logger.info("Stale ContextVar sandbox_id %s cleared; will re-acquire", sandbox_id)
+            set_sandbox_id(None)
+            sandbox_id = None
+        first_acquire = False
 
-        if first_acquire:
+        if sandbox_id is None:
+            raw_state = getattr(request, "state", None)
+            if (
+                isinstance(raw_state, dict)
+                and isinstance(raw_state.get("sandbox"), dict)
+                and raw_state["sandbox"].get("sandbox_id")
+            ):
+                candidate_id = str(raw_state["sandbox"]["sandbox_id"])
+                if self._is_sandbox_live(candidate_id):
+                    sandbox_id = candidate_id
+                    set_sandbox_id(sandbox_id)
+                else:
+                    logger.info(
+                        "Stale persisted sandbox_id %s not found in provider; will re-acquire",
+                        candidate_id,
+                    )
+
+        if sandbox_id is None:
+            first_acquire = True
             config = getattr(request.runtime, "config", None) or {}
             configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
             thread_id = configurable.get("thread_id")
@@ -97,7 +151,24 @@ class SandboxMiddleware(AgentMiddleware):
                 raise SandboxRuntimeError(
                     "thread_id missing in runtime config (sandbox acquire requires thread_id)"
                 )
-            sandbox_id = self._provider.acquire(thread_id)
+            try:
+                acquire_async = getattr(self._provider, "acquire_async", None)
+                if (
+                    inspect.iscoroutinefunction(acquire_async)
+                    and type(acquire_async).__name__ not in ("MagicMock", "NonCallableMagicMock", "AsyncMock")
+                ):
+                    sandbox_id = await acquire_async(thread_id)
+                else:
+                    sandbox_id = await asyncio.to_thread(self._provider.acquire, thread_id)
+            except (SandboxError, RuntimeError, ModuleNotFoundError, OSError) as exc:
+                logger.warning("Sandbox acquire failed for thread %s: %s", thread_id, exc)
+                tool_call_id = str(request.tool_call.get("id") or "sandbox-acquire-err")
+                return ToolMessage(
+                    content=f"Sandbox initialization failed: {exc}",
+                    tool_call_id=tool_call_id,
+                    name=tool_name or "sandbox",
+                    status="error",
+                )
             set_sandbox_id(sandbox_id)
             self._emit_sandbox_acquired(sandbox_id)
         assert sandbox_id is not None
@@ -116,13 +187,18 @@ class SandboxMiddleware(AgentMiddleware):
                     name=result.name,
                 )
 
-        if first_acquire and isinstance(result, ToolMessage):
-            return Command(
-                update={
-                    "sandbox": {"sandbox_id": sandbox_id},
-                    "messages": [result],
-                }
-            )
+        if first_acquire:
+            if isinstance(result, Command):
+                merged = dict(result.update or {})
+                merged.setdefault("sandbox", {"sandbox_id": sandbox_id})
+                return Command(update=merged)
+            if isinstance(result, ToolMessage):
+                return Command(
+                    update={
+                        "sandbox": {"sandbox_id": sandbox_id},
+                        "messages": [result],
+                    }
+                )
         return result
 
     def _register_artifacts(self, request: ToolCallRequest, sandbox_id: str) -> list[str]:
@@ -199,6 +275,8 @@ class SandboxMiddleware(AgentMiddleware):
     async def aafter_agent(
         self, state: Any, runtime: Runtime
     ) -> None:
+        if not self._owns_sandbox:
+            return
         sandbox_state = state.get("sandbox")
         if sandbox_state and sandbox_state.get("sandbox_id"):
             self._provider.release(sandbox_state["sandbox_id"])

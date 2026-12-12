@@ -20,11 +20,36 @@ SANDBOX_OPTIONS: tuple[tuple[str, str], ...] = (
     ("Docker 隔离沙箱", DOCKER_SANDBOX),
 )
 
+LOCAL_SANDBOX_PROFILE_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("开发模式 (dev — 本机路径直写，拦截敏感目录)", "dev"),
+    ("容器模式 (container — 仅限挂载目录)", "container"),
+)
+DEFAULT_WORKSPACE_MOUNT_TARGET = "/mnt/engram/project"
+
 DEFAULT_PHASE2_TURNS = "3"
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
 DEFAULT_PG_DSN = "postgresql://engram:engram@localhost:5432/engram"
 DEFAULT_MULTIAGENT_MAX_CONCURRENT = "3"
 DEFAULT_MULTIAGENT_TOOL_GROUPS = "core"
+
+PI_PROVIDER_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("自动复用主模型 (auto)", ""),
+    ("deepseek", "deepseek"),
+    ("openai", "openai"),
+    ("anthropic", "anthropic"),
+    ("google", "google"),
+    ("kimi-coding", "kimi-coding"),
+    ("minimax", "minimax"),
+    ("openrouter", "openrouter"),
+    ("custom", "custom"),
+)
+
+PI_THINKING_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("off", "off"),
+    ("low", "low"),
+    ("medium", "medium"),
+    ("high", "high"),
+)
 
 
 def editable_provider_profiles() -> list[ProviderProfile]:

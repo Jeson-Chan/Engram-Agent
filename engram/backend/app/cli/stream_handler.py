@@ -42,15 +42,8 @@ def _result_summary(result: str | None) -> str:
 
 
 def _tool_color(tool_name: str) -> str:
-    """按工具名前缀分色（D8）：search=cyan / fetch=blue / write=yellow / 其他=dim。"""
-    name = (tool_name or "").lower()
-    if name.startswith(("web_search", "tavily", "search")):
-        return "cyan"
-    if name.startswith(("fetch", "browse", "scrape")):
-        return "blue"
-    if name.startswith(("write", "save", "store", "persist")):
-        return "yellow"
-    return "dim"
+    """Uniform amber-yellow highlight matching TUI ConversationLog."""
+    return "#EAB308"
 
 
 class StreamRenderer:
@@ -58,8 +51,7 @@ class StreamRenderer:
 
     state dict 存：
     - full_answer：累积 answer 文本（done 后 Markdown 渲染）
-    - tool_results：上一轮工具结果全文（供 /expand）
-    - thinking_enabled：是否展示 thinking（/thinking off 关闭）
+    - tool_results：上一轮工具结果全文（供 Ctrl+E 详情抽屉读取）
     - current_spinner：当前 Live spinner（tool_start 时开，tool_end 时停）
     """
 
@@ -69,10 +61,10 @@ class StreamRenderer:
         self.state: dict[str, Any] = {
             "full_answer": "",
             "tool_results": [],
-            "thinking_enabled": True,
+            "recalled_memories": [],
             "_live": None,
             # Thought 折叠+计时：_thinking_t0 为 None 表示当前无活跃 thinking 段
-            "thinking_log": [],          # [{"ms": int, "text": str}] 供 /expand
+            "thinking_log": [],          # [{"ms": int, "text": str}] 供详情抽屉读取
             "_thinking_t0": None,        # monotonic 起始时间
             "_thinking_buffer": "",      # 累计的 thinking 原文
             # 回答耗时尾行：main.py 在 round 开始时注入
@@ -88,10 +80,11 @@ class StreamRenderer:
             self._update_budget(event)
             return
 
-        # 新轮首个事件时清上一轮 state（保留 tool_results 供 /expand）
+        # 新轮首个事件时清上一轮 state（保留 tool_results 供详情查看）
         if not self.state.get("_round_active"):
             self.state["full_answer"] = ""
             self.state["tool_results"] = []
+            self.state["recalled_memories"] = []
             self.state["thinking_log"] = []
             self.state["_round_active"] = True
 
@@ -125,11 +118,10 @@ class StreamRenderer:
             self._render_compaction_progress(event)
         elif etype == "compaction_end":
             self._render_compaction_end(event)
+        elif etype == "memory_recall":
+            self._render_memory_recall(event)
 
     def _render_thinking(self, event: StreamEvent) -> None:
-        # /thinking off：完全跳过（不计时、不累计 buffer、不输出折叠行）
-        if not self.state["thinking_enabled"]:
-            return
         content = event["content"]
         if not content:
             return
@@ -183,7 +175,7 @@ class StreamRenderer:
         color = _tool_color(tool_name)
         self.console.print(f"  [{color}]✓ {tool_name}[/{color}] [dim]→ {summary}[/dim]", highlight=False)
 
-        # 存全文供 /expand
+        # 存全文供详情查看
         if event["tool_result"]:
             self.state["tool_results"].append({
                 "tool": tool_name,
@@ -233,6 +225,20 @@ class StreamRenderer:
         saved = event.get("tool_result") or ""
         self.console.print(f"[dim][compaction] 完成 {event['content']} (saved={saved})[/dim]")
 
+    def _render_memory_recall(self, event: StreamEvent) -> None:
+        memories = event.get("memories") or []
+        if not memories:
+            return
+        self.state["recalled_memories"] = list(memories)
+        top = memories[0]
+        top_score = float(top.get("score", 0.0) or 0.0)
+        preview = str(top.get("content", "")).replace("\n", " ").strip()[:40]
+        self.console.print(
+            f"[#F97316]◈ Recall ({len(memories)})[/#F97316] "
+            f"[#22C55E]top {top_score:.2f}[/#22C55E] [dim]{preview}[/dim]",
+            highlight=False,
+        )
+
     def _stop_spinner(self) -> None:
         live = self.state.get("_live")
         if live is not None:
@@ -253,27 +259,3 @@ class StreamRenderer:
         self._cli_state["current_tokens"] = budget.get("total", 0)
         self._cli_state["current_fraction"] = budget.get("fraction", 0.0)
         self._cli_state["current_window"] = budget.get("window", 0)
-
-    def expand_last_round(self) -> None:
-        """展开上一轮工具结果 + Thought 段原文（/expand 命令调用）。"""
-        from rich.panel import Panel
-        from rich.text import Text
-
-        thinking_log = self.state.get("thinking_log", [])
-        results = self.state.get("tool_results", [])
-
-        if not results and not thinking_log:
-            self.console.print("[dim]无上一轮工具结果或 Thought[/dim]")
-            return
-
-        # Thought 段在前（按时间顺序）
-        for entry in thinking_log:
-            body = Text(entry["text"], style="dim")
-            self.console.print(
-                Panel(body, title=f"[#FF8C42]Thought ({entry['ms']}ms)[/#FF8C42]", border_style="dim")
-            )
-
-        # 工具结果在后
-        for r in results:
-            body = Text(r["result"], style="dim")
-            self.console.print(Panel(body, title=f"[cyan]{r['tool']}[/cyan]", border_style="dim"))

@@ -214,6 +214,64 @@ def mount_status_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=503, detail="agent runtime not ready")
         return runtime_status_from_runtime(runtime)
 
+    @app.post("/multiagent/pi/install")
+    def install_pi_cli() -> dict:
+        """Install Pi CLI inside the Gateway environment and reload Pi specialist."""
+        runtime = getattr(app.state, "runtime", None)
+        if runtime is None:
+            raise HTTPException(status_code=503, detail="agent runtime not ready")
+
+        from engram.backend.agents.multiagent.installer.pi_installer import (
+            PiInstaller,
+        )
+
+        res = PiInstaller(auto_install=False).install_sync(timeout=300)
+        enabled = False
+        reason = ""
+        if res.ok:
+            ma_setup = getattr(runtime, "multiagent_setup", None)
+            ma_cfg = getattr(runtime, "multiagent_config", None)
+            reg = getattr(ma_setup, "specialist_registry", None) if ma_setup is not None else None
+            if ma_setup is not None and reg is not None and "pi" not in reg and ma_cfg is not None:
+                try:
+                    from engram.backend.agents.multiagent.bootstrap import _load_specialist
+                    from engram.backend.agents.multiagent.tools import make_specialist_tool
+
+                    cap_reg = getattr(runtime, "capability_registry", None)
+                    sb_provider = getattr(cap_reg, "sandbox_provider", None) if cap_reg else None
+                    loaded = _load_specialist("pi", ma_cfg, sandbox_provider=sb_provider)
+                    if loaded is not None:
+                        spec, cs, rs = loaded
+                        reg.register(spec)
+                        pi_tool = make_specialist_tool(
+                            "pi",
+                            spec,
+                            cs,
+                            rs,
+                            max_steps=ma_cfg.max_steps,
+                            timeout_seconds=ma_cfg.timeout_seconds,
+                            allow_from_subagent=True,
+                        )
+                        new_tools = (*ma_setup.specialist_tools, pi_tool)
+                        object.__setattr__(ma_setup, "specialist_tools", new_tools)
+                        if hasattr(runtime, "rebuild_leader_agent"):
+                            app.state.runtime = runtime.rebuild_leader_agent()
+                        enabled = True
+                    else:
+                        reason = "pi_credential_missing"
+                except Exception as exc:
+                    reason = str(exc)
+            elif reg is not None and "pi" in reg:
+                enabled = True
+        return {
+            "ok": res.ok,
+            "executable": res.executable,
+            "version": res.version,
+            "error": res.error,
+            "enabled": enabled,
+            "reason": reason,
+        }
+
     @app.get("/capabilities")
     def read_capabilities(refresh: bool = Query(default=False)) -> dict:
         """能力三态矩阵 + 连通性（engram doctor 同源，只读、无密钥）。

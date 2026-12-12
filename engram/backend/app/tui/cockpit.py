@@ -297,12 +297,48 @@ class GatewayClient:
         return self._call(lambda c: c.memory_stats(user_id=user_id), None)
 
     def memory_traces(
-        self, user_id: str | None = None, q: str | None = None
+        self,
+        user_id: str | None = None,
+        q: str | None = None,
+        *,
+        type: str | None = None,
+        status: str | None = None,
+        layer: str | None = None,
     ) -> list[dict] | None:
-        return self._call(lambda c: c.memory_traces(user_id=user_id, q=q, limit=50), None)
+        def _invoke(c: Any) -> Any:
+            fn = c.memory_traces
+            try:
+                params = inspect.signature(fn).parameters
+                accepts_filters = "type" in params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                )
+            except (TypeError, ValueError):
+                accepts_filters = False
+            if accepts_filters:
+                return fn(user_id=user_id, q=q, type=type, status=status, layer=layer, limit=50)
+            return fn(user_id=user_id, q=q, limit=50)
+
+        return self._call(_invoke, None)
+
+    def recall_memory(
+        self,
+        q: str,
+        user_id: str | None = None,
+        top_k: int = 5,
+    ) -> dict | None:
+        return self._call(lambda c: c.recall_memory(q=q, user_id=user_id, top_k=top_k), None)
 
     def status(self) -> dict | None:
         return self._call(lambda c: c.status(), None)
+
+    def install_pi_cli(self) -> dict[str, Any]:
+        return self._get_core(timeout=max(float(self.timeout), 310.0)).install_pi_cli()
+
+    def get_config(self) -> dict[str, Any] | None:
+        return self._call(lambda c: c.get_config(), None)
+
+    def update_config(self, updates: dict[str, str]) -> dict[str, Any]:
+        return self._get_core(timeout=max(float(self.timeout), 30.0)).update_config(updates)
 
     def delete_session(self, session_id: str) -> bool:
         return bool(self._call(lambda c: c.delete_session(session_id), False))
@@ -935,10 +971,123 @@ class AddMemoryPrompt(ModalScreen[tuple[str, str] | None]):
         self.dismiss(None)
 
 
-class MemoryPanel(CockpitPanel):
-    """Memory 面板（Ctrl+G）：统计 + 记忆列表。
+class MemorySearchPrompt(ModalScreen):
+    """记忆搜索输入弹层（/ 快捷搜索）。"""
 
-    surface-parity：↑↓ 选择 · a 添加 · s 巩固 · d 删除选中 · c 清空当前用户分区 · Esc 关闭。
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False, priority=True)]
+
+    DEFAULT_CSS = f"""
+    MemorySearchPrompt {{ align: center middle; background: {theme.BG} 65%; }}
+    MemorySearchPrompt > #mem-search-box {{
+        width: 60%; height: auto; background: {theme.SURFACE};
+        border: heavy {theme.BORDER_FOCUS}; padding: 1 2;
+    }}
+    """
+
+    def __init__(self, current: str = "") -> None:
+        super().__init__()
+        self._current = current
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="mem-search-box"):
+            yield Static(t("cockpit.memory.search_title"), id="mem-search-title")
+            yield Input(
+                value=self._current,
+                placeholder=t("cockpit.memory.search_placeholder"),
+                id="mem-search-input",
+            )
+
+    def on_mount(self) -> None:
+        self.query_one("#mem-search-input", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.dismiss(event.value.strip())
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+def _trace_status(tr: dict[str, Any]) -> str:
+    if tr.get("forgotten"):
+        return "forgotten"
+    explicit = tr.get("status")
+    if explicit in ("active", "consolidated", "fading", "forgotten"):
+        return str(explicit)
+    if tr.get("consolidated"):
+        return "consolidated"
+    raw_strength = tr.get("strength")
+    if raw_strength is not None:
+        try:
+            if float(raw_strength) < 0.35:
+                return "fading"
+        except (TypeError, ValueError):
+            pass
+    return "active"
+
+
+def _strength_bar_text(strength: Any, status: str) -> Text:
+    out = Text()
+    if strength is None:
+        return out
+    try:
+        val = max(0.0, min(1.0, float(strength)))
+    except (TypeError, ValueError):
+        return out
+    filled = round(val * 5)
+    bar = "█" * filled + "░" * (5 - filled)
+    if status == "forgotten":
+        color = theme.MEM_STATUS_FORGOTTEN
+    elif val >= 0.65:
+        color = theme.ACCENT_SUCCESS
+    elif val >= 0.35:
+        color = theme.ACCENT_WARN
+    else:
+        color = theme.ACCENT_ERROR
+    out.append(f" {bar} {val:.2f}", style=color)
+    return out
+
+
+_STATUS_BADGE_MAP: dict[str, tuple[str, str, str]] = {
+    "active": ("●", "cockpit.memory.status_active", theme.MEM_STATUS_ACTIVE),
+    "consolidated": ("◆", "cockpit.memory.status_consolidated", theme.MEM_STATUS_CONSOLIDATED),
+    "fading": ("◐", "cockpit.memory.status_fading", theme.MEM_STATUS_FADING),
+    "forgotten": ("✕", "cockpit.memory.status_forgotten", theme.MEM_STATUS_FORGOTTEN),
+}
+
+_TYPE_COLOR_MAP: dict[str, str] = {
+    "episodic": theme.MEM_TYPE_EPISODIC,
+    "semantic": theme.MEM_TYPE_SEMANTIC,
+    "procedural": theme.MEM_TYPE_PROCEDURAL,
+}
+
+
+class MemoryPanel(CockpitPanel):
+    """Memory 面板（Ctrl+G）：彩色生命周期状态 + 分层 + 筛选 + 详情预览。"""
+
+    DEFAULT_CSS = f"""
+    {CockpitPanel.DEFAULT_CSS}
+    MemoryPanel #memory-filter {{
+        color: {theme.TEXT_SECONDARY};
+        margin-bottom: 1;
+    }}
+    MemoryPanel #memory-list {{
+        height: 1fr;
+        min-height: 6;
+    }}
+    MemoryPanel #memory-list:focus > ListItem.-highlight {{
+        background: {theme.SURFACE_ELEVATED};
+        border-left: thick {theme.ACCENT_BRAND};
+        color: {theme.TEXT_PRIMARY};
+    }}
+    MemoryPanel #memory-detail {{
+        height: auto;
+        max-height: 7;
+        border-top: solid {theme.BORDER};
+        background: {theme.SURFACE};
+        color: {theme.TEXT_PRIMARY};
+        padding: 0 1;
+        margin-top: 1;
+    }}
     """
 
     def __init__(
@@ -953,20 +1102,60 @@ class MemoryPanel(CockpitPanel):
         self._session_id = session_id
         self._traces: list[dict] = []
         self._pending: str | None = None  # "delete" | "clear"
+        self._filter_type: str | None = None
+        self._filter_status: str | None = None
+        self._filter_layer: str | None = None
+        self._filter_query: str = ""
         self.rendered_text = ""  # worker 完成前测试可读（空态）
 
     def panel_content(self) -> ComposeResult:
         yield Static(
-            t("cockpit.memory.title"),
+            Text(t("cockpit.memory.title"), style=f"bold {theme.TEXT_PRIMARY}"),
             id="memory-title",
         )
         yield Static(t("cockpit.common.loading"), id="memory-content")
+        yield Static("", id="memory-filter")
         yield Static("", id="memory-note")
         yield ListView(id="memory-list")
+        yield Static(Text(t("cockpit.memory.detail_empty"), style=theme.TEXT_DIM), id="memory-detail")
 
     def on_mount(self) -> None:
         # review medium：阻塞 HTTP 挪 thread worker
         self.run_worker(self._fetch_memory, thread=True, exclusive=True)
+
+    def _call_gateway_traces(self) -> list[dict] | None:
+        fn = self._gateway.memory_traces
+        try:
+            params = inspect.signature(fn).parameters
+            supports_filters = "type" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            supports_filters = False
+        q_arg = self._filter_query or None
+        if supports_filters:
+            return fn(
+                self._user_id,
+                q=q_arg,
+                type=self._filter_type,
+                status=self._filter_status,
+                layer=self._filter_layer,
+            )
+        raw = fn(self._user_id, q=q_arg) if "q" in getattr(inspect.signature(fn), "parameters", {}) else fn(self._user_id)
+        if raw is None:
+            return None
+        filtered: list[dict] = []
+        for tr in raw:
+            if q_arg and q_arg.lower() not in str(tr.get("content", "")).lower():
+                continue
+            if self._filter_type and tr.get("type") != self._filter_type:
+                continue
+            if self._filter_status and _trace_status(tr) != self._filter_status:
+                continue
+            if self._filter_layer and (tr.get("layer") or "") != self._filter_layer:
+                continue
+            filtered.append(tr)
+        return filtered
 
     def _fetch_memory(self) -> None:
         stats = self._gateway.memory_stats(self._user_id)
@@ -976,7 +1165,7 @@ class MemoryPanel(CockpitPanel):
             if stats is None and hasattr(self._gateway, "error_hint")
             else offline_msg
         )
-        traces = self._gateway.memory_traces(self._user_id)
+        traces = self._call_gateway_traces()
         traces_error = (
             self._gateway.error_hint(offline_msg)
             if traces is None and hasattr(self._gateway, "error_hint")
@@ -1013,6 +1202,145 @@ class MemoryPanel(CockpitPanel):
             exclusive=False,
         )
 
+    def _format_stats_line(self, stats: dict, traces: list[dict] | None) -> tuple[Text, str]:
+        total = int(stats.get("total", 0) or 0)
+        hot = int(stats.get("hot", 0) or 0)
+        cold = int(stats.get("cold", 0) or 0)
+        forgotten = int(stats.get("forgotten", 0) or 0)
+        consolidation = int(stats.get("consolidation", 0) or 0)
+        active = stats.get("active")
+        fading = stats.get("fading")
+        has_layer_in_traces = any(
+            isinstance(tr, dict) and bool(tr.get("layer")) for tr in (traces or [])
+        )
+        is_single_tier = (
+            stats.get("tiered") is False
+            or (total > 0 and hot == 0 and cold == 0 and not has_layer_in_traces)
+        )
+        plain = (
+            t(
+                "cockpit.memory.stats_single",
+                total=total,
+                forgotten=forgotten,
+                consolidation=consolidation,
+            )
+            if is_single_tier
+            else t(
+                "cockpit.memory.stats_tiered",
+                total=total,
+                hot=hot,
+                cold=cold,
+                forgotten=forgotten,
+                consolidation=consolidation,
+            )
+        )
+        rich_line = Text()
+        if is_single_tier:
+            rich_line.append(f"全部 {total}（单层存储）", style=f"bold {theme.TEXT_PRIMARY}")
+        else:
+            rich_line.append(f"全部 {total}", style=f"bold {theme.TEXT_PRIMARY}")
+            rich_line.append(" · ", style=theme.TEXT_DIM)
+            rich_line.append(f"热 {hot}", style=f"bold {theme.MEM_LAYER_HOT}")
+            rich_line.append(" · ", style=theme.TEXT_DIM)
+            rich_line.append(f"冷 {cold}", style=f"bold {theme.MEM_LAYER_COLD}")
+        if active is not None:
+            rich_line.append(" · ", style=theme.TEXT_DIM)
+            rich_line.append(f"● {t('cockpit.memory.status_active')} {active}", style=theme.MEM_STATUS_ACTIVE)
+        rich_line.append(" · ", style=theme.TEXT_DIM)
+        rich_line.append(f"◆ 巩固 {consolidation}", style=theme.MEM_STATUS_CONSOLIDATED)
+        if fading is not None:
+            rich_line.append(" · ", style=theme.TEXT_DIM)
+            rich_line.append(f"◐ {t('cockpit.memory.status_fading')} {fading}", style=theme.MEM_STATUS_FADING)
+        rich_line.append(" · ", style=theme.TEXT_DIM)
+        rich_line.append(f"✕ 遗忘 {forgotten}", style=theme.MEM_STATUS_FORGOTTEN)
+        return rich_line, plain
+
+    def _render_filter_bar(self) -> None:
+        all_lbl = t("cockpit.memory.filter_all")
+        txt = Text()
+        txt.append(
+            t(
+                "cockpit.memory.filter_bar",
+                type_f=self._filter_type or all_lbl,
+                status_f=self._filter_status or all_lbl,
+                layer_f=(self._filter_layer or all_lbl).upper() if self._filter_layer else all_lbl,
+                query_f=self._filter_query or "—",
+            ),
+            style=theme.TEXT_SECONDARY,
+        )
+        try:
+            self.query_one("#memory-filter", Static).update(txt)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _format_trace_row(tr: dict[str, Any]) -> Text:
+        status = _trace_status(tr)
+        icon, label_key, status_color = _STATUS_BADGE_MAP.get(
+            status, ("●", "cockpit.memory.status_active", theme.MEM_STATUS_ACTIVE)
+        )
+        mtype = str(tr.get("type", "?"))
+        type_color = _TYPE_COLOR_MAP.get(mtype, theme.TEXT_SECONDARY)
+        layer = tr.get("layer")
+
+        row = Text()
+        row.append(f"{icon} {t(label_key)}", style=f"bold {status_color}")
+        row.append(" ")
+        row.append("[", style=theme.TEXT_DIM)
+        row.append(mtype, style=f"bold {type_color}")
+        if layer:
+            layer_color = theme.MEM_LAYER_HOT if layer == "hot" else theme.MEM_LAYER_COLD
+            row.append("/", style=theme.TEXT_DIM)
+            row.append(str(layer), style=f"bold {layer_color}")
+        row.append("]", style=theme.TEXT_DIM)
+        row.append_text(_strength_bar_text(tr.get("strength"), status))
+        row.append(" ")
+        snippet = str(tr.get("content", "")).replace("\n", " ")[:60]
+        content_style = f"dim strike {theme.TEXT_DIM}" if status == "forgotten" else theme.TEXT_PRIMARY
+        row.append(snippet, style=content_style)
+        if tr.get("forgotten"):
+            row.append(t("cockpit.memory.forgotten_tag"), style=theme.MEM_STATUS_FORGOTTEN)
+        return row
+
+    def _update_detail(self, index: int | None) -> None:
+        try:
+            detail_widget = self.query_one("#memory-detail", Static)
+        except Exception:
+            return
+        if index is None or not (0 <= index < len(self._traces)):
+            detail_widget.update(Text(t("cockpit.memory.detail_empty"), style=theme.TEXT_DIM))
+            return
+        tr = self._traces[index]
+        status = _trace_status(tr)
+        icon, label_key, status_color = _STATUS_BADGE_MAP.get(
+            status, ("●", "cockpit.memory.status_active", theme.MEM_STATUS_ACTIVE)
+        )
+        mtype = str(tr.get("type", "?"))
+        layer = tr.get("layer") or "single"
+        header = Text()
+        header.append(f"{icon} {t(label_key)}", style=f"bold {status_color}")
+        header.append(f"  [{mtype} / {layer}]", style=theme.TEXT_SECONDARY)
+        if tr.get("strength") is not None:
+            header.append_text(_strength_bar_text(tr.get("strength"), status))
+        meta_parts: list[str] = []
+        if tr.get("id"):
+            meta_parts.append(f"id={str(tr['id'])[:12]}")
+        if tr.get("access_count") is not None:
+            meta_parts.append(f"hits={tr['access_count']}")
+        if tr.get("source"):
+            meta_parts.append(f"src={tr['source']}")
+        if tr.get("created_at"):
+            meta_parts.append(f"created={str(tr['created_at'])[:19]}")
+        if meta_parts:
+            header.append(f"  ({' · '.join(meta_parts)})", style=theme.TEXT_DIM)
+
+        body = Text(str(tr.get("content", "")), style=theme.TEXT_PRIMARY)
+        detail_widget.update(Text("\n").join([header, body]))
+
+    def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
+        if getattr(event.list_view, "id", "") == "memory-list":
+            self._update_detail(event.list_view.index)
+
     async def _render_data(
         self,
         stats: dict | None,
@@ -1021,47 +1349,24 @@ class MemoryPanel(CockpitPanel):
         stats_error: str | None = None,
         traces_error: str | None = None,
     ) -> None:
-        lines = [Text(t("cockpit.memory.heading"), style="bold")]
+        heading = Text(t("cockpit.memory.heading"), style=f"bold {theme.ACCENT_BRAND}")
+        lines = [heading]
+        plain_lines = [t("cockpit.memory.heading")]
         if stats is None:
             hint = stats_error or (
                 self._gateway.error_hint(t("err.offline"))
                 if hasattr(self._gateway, "error_hint")
                 else t("err.offline")
             )
-            lines.append(Text(hint, style="dim"))
+            lines.append(Text(hint, style=theme.TEXT_DIM))
+            plain_lines.append(hint)
         else:
-            total = int(stats.get("total", 0) or 0)
-            hot = int(stats.get("hot", 0) or 0)
-            cold = int(stats.get("cold", 0) or 0)
-            has_layer_in_traces = any(
-                isinstance(tr, dict) and bool(tr.get("layer")) for tr in (traces or [])
-            )
-            is_single_tier = (
-                stats.get("tiered") is False
-                or (total > 0 and hot == 0 and cold == 0 and not has_layer_in_traces)
-            )
-            if is_single_tier:
-                lines.append(Text(
-                    t(
-                        "cockpit.memory.stats_single",
-                        total=total,
-                        forgotten=stats.get("forgotten", 0),
-                        consolidation=stats.get("consolidation", 0),
-                    ),
-                ))
-            else:
-                lines.append(Text(
-                    t(
-                        "cockpit.memory.stats_tiered",
-                        total=total,
-                        hot=hot,
-                        cold=cold,
-                        forgotten=stats.get("forgotten", 0),
-                        consolidation=stats.get("consolidation", 0),
-                    ),
-                ))
-        self.rendered_text = "\n".join(str(line) for line in lines)
+            rich_stats, plain_stats = self._format_stats_line(stats, traces)
+            lines.append(rich_stats)
+            plain_lines.append(plain_stats)
+        self.rendered_text = "\n".join(plain_lines)
         self.query_one("#memory-content", Static).update(Text("\n").join(lines))
+        self._render_filter_bar()
 
         lv = self.query_one("#memory-list", ListView)
         await lv.clear()
@@ -1069,29 +1374,25 @@ class MemoryPanel(CockpitPanel):
             self._traces = []
             if stats is not None:
                 err_hint = traces_error or t("err.offline")
-                await lv.append(ListItem(Label(Text(t("cockpit.memory.traces_failed", err=err_hint)))))
+                await lv.append(ListItem(Label(Text(t("cockpit.memory.traces_failed", err=err_hint), style=theme.ACCENT_ERROR))))
             else:
-                await lv.append(ListItem(Label(t("cockpit.memory.empty"))))
+                await lv.append(ListItem(Label(Text(t("cockpit.memory.empty"), style=theme.TEXT_DIM))))
         elif not traces:
             self._traces = []
-            await lv.append(ListItem(Label(t("cockpit.memory.empty"))))
+            await lv.append(ListItem(Label(Text(t("cockpit.memory.empty"), style=theme.TEXT_DIM))))
         else:
             self._traces = list(traces)[:50]
             for tr in self._traces:
-                layer = tr.get("layer")
-                prefix = f"[{tr.get('type', '?')}/{layer}]" if layer else f"[{tr.get('type', '?')}]"
-                flag = t("cockpit.memory.forgotten_tag") if tr.get("forgotten") else ""
-                await lv.append(ListItem(Label(Text(
-                    f"{prefix} {str(tr.get('content', ''))[:60]}{flag}",
-                ))))
+                await lv.append(ListItem(Label(self._format_trace_row(tr))))
         try:
             if self._traces and lv.index is None:
                 lv.index = 0  # 聚焦不自动高亮——d 需要 index
+            self._update_detail(lv.index if self._traces else None)
             lv.focus()
         except Exception:
             pass
 
-    # ---- 删除 / 清空（surface-parity）----
+    # ---- 删除 / 清空 / 筛选（surface-parity）----
 
     def _note(self, text: Text) -> None:
         try:
@@ -1118,10 +1419,34 @@ class MemoryPanel(CockpitPanel):
                 else:
                     self._do_clear()
             else:
-                self._note(Text(t("cockpit.common.cancelled"), style="dim"))
+                self._note(Text(t("cockpit.common.cancelled"), style=theme.TEXT_DIM))
             event.stop()
             return
-        if event.key == "a":
+        if event.key == "t":
+            cycle = [None, "episodic", "semantic", "procedural"]
+            idx = cycle.index(self._filter_type) if self._filter_type in cycle else 0
+            self._filter_type = cycle[(idx + 1) % len(cycle)]
+            self.run_worker(self._fetch_memory, thread=True, exclusive=True)
+            event.stop()
+        elif event.key == "f":
+            cycle = [None, "active", "consolidated", "fading", "forgotten"]
+            idx = cycle.index(self._filter_status) if self._filter_status in cycle else 0
+            self._filter_status = cycle[(idx + 1) % len(cycle)]
+            self.run_worker(self._fetch_memory, thread=True, exclusive=True)
+            event.stop()
+        elif event.key == "l":
+            cycle = [None, "hot", "cold"]
+            idx = cycle.index(self._filter_layer) if self._filter_layer in cycle else 0
+            self._filter_layer = cycle[(idx + 1) % len(cycle)]
+            self.run_worker(self._fetch_memory, thread=True, exclusive=True)
+            event.stop()
+        elif event.key == "slash":
+            self.app.push_screen(MemorySearchPrompt(self._filter_query), self._on_search_query)
+            event.stop()
+        elif event.key == "r":
+            self.run_worker(self._fetch_memory, thread=True, exclusive=True)
+            event.stop()
+        elif event.key == "a":
             self.app.push_screen(AddMemoryPrompt(), self._on_add_memory)
             event.stop()
         elif event.key == "s":
@@ -1131,16 +1456,22 @@ class MemoryPanel(CockpitPanel):
             index = self._current_index()
             if index is not None and 0 <= index < len(self._traces):
                 self._pending = "delete"
-                self._note(Text(t("cockpit.memory.confirm_delete"), style="yellow"))
+                self._note(Text(t("cockpit.memory.confirm_delete"), style=theme.ACCENT_WARN))
             event.stop()
         elif event.key == "c":
             self._pending = "clear"
             self._note(Text(
                 t("cockpit.memory.confirm_clear", user_id=self._user_id),
-                style="yellow",
+                style=theme.ACCENT_WARN,
             ))
             self.run_worker(self._preview_clear, thread=True, exclusive=True)
             event.stop()
+
+    def _on_search_query(self, query: str | None) -> None:
+        if query is None:
+            return
+        self._filter_query = query
+        self.run_worker(self._fetch_memory, thread=True, exclusive=True)
 
     def _on_add_memory(self, payload: tuple[str, str] | None) -> None:
         if payload is None:
@@ -1165,9 +1496,9 @@ class MemoryPanel(CockpitPanel):
                 if hasattr(self._gateway, "error_hint")
                 else t("cockpit.memory.add_failed")
             )
-            self._note(Text(hint, style="red"))
+            self._note(Text(hint, style=theme.ACCENT_ERROR))
             return
-        self._note(Text(t("cockpit.memory.added"), style="green"))
+        self._note(Text(t("cockpit.memory.added"), style=theme.ACCENT_SUCCESS))
         self.run_worker(self._fetch_memory, thread=True, exclusive=True)
 
     def _do_consolidate(self) -> None:
@@ -1190,13 +1521,13 @@ class MemoryPanel(CockpitPanel):
                 if hasattr(self._gateway, "error_hint")
                 else t("cockpit.memory.consolidate_failed")
             )
-            self._note(Text(hint, style="red"))
+            self._note(Text(hint, style=theme.ACCENT_ERROR))
             return
         encoded = int(res.get("encoded_count", 0) or 0)
         consolidated = int(res.get("consolidated", 0) or 0)
         self._note(Text(
             t("cockpit.memory.consolidated", encoded=encoded, consolidated=consolidated),
-            style="green",
+            style=theme.ACCENT_SUCCESS,
         ))
         self.run_worker(self._fetch_memory, thread=True, exclusive=True)
 
@@ -1205,7 +1536,7 @@ class MemoryPanel(CockpitPanel):
         count = (preview or {}).get("count", "?")
         self.app.call_from_thread(
             self._note,
-            Text(t("cockpit.memory.clear_preview", count=count), style="yellow"),
+            Text(t("cockpit.memory.clear_preview", count=count), style=theme.ACCENT_WARN),
         )
 
     def _do_delete(self) -> None:
@@ -1229,12 +1560,12 @@ class MemoryPanel(CockpitPanel):
 
     def _after_mutation(self, result: dict | None) -> None:
         if result is None:
-            self._note(Text(t("cockpit.memory.mutation_failed"), style="red"))
+            self._note(Text(t("cockpit.memory.mutation_failed"), style=theme.ACCENT_ERROR))
             return
         deleted = result.get("deleted")
         if deleted is None:
             deleted = result.get("count", "?")
-        self._note(Text(t("cockpit.memory.deleted", count=deleted), style="green"))
+        self._note(Text(t("cockpit.memory.deleted", count=deleted), style=theme.ACCENT_SUCCESS))
         self.run_worker(self._fetch_memory, thread=True, exclusive=True)
 
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import NotRequired, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 
 class _StreamEventBase(TypedDict):
@@ -25,10 +25,13 @@ class StreamEvent(_StreamEventBase, total=False):
     round: NotRequired[int | None]
     max_rounds: NotRequired[int | None]
     subagent_id: NotRequired[str | None]
+    specialist: NotRequired[str | None]
+    parent_subagent_id: NotRequired[str | None]
     goal: NotRequired[str | None]
     status: NotRequired[str | None]
     step: NotRequired[int | None]
     duration_seconds: NotRequired[float | None]
+    memories: NotRequired[list[dict[str, Any]] | None]
 
 
 def _strip_skills_leak(text: str) -> str:

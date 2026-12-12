@@ -167,17 +167,21 @@ def test_tui_memory_save_turns_async_validation_and_cancel() -> None:
 
 def test_per_command_completion_isolation_and_scrollable_popup() -> None:
     reg = get_registry()
-    all_cmds = [c.text for c in completion_candidates("/", reg, limit=50)]
+    all_cmds = [c.text for c in completion_candidates("/", reg, limit=50, expert_mode=False)]
     assert len(all_cmds) > SuggestionPopup.WINDOW_SIZE
     assert "/remember" not in all_cmds
+    assert "/subagent" not in all_cmds
+    assert "/pi" not in all_cmds
     assert "/lang" in all_cmds
+    expert_cmds = [c.text for c in completion_candidates("/", reg, limit=50, expert_mode=True)]
+    assert "/subagent" in expert_cmds
+    assert "/pi" in expert_cmds
 
     assert [c.text for c in completion_candidates("/memory ", reg)] == [
-        "save", "consolidate", "stats",
+        "save", "consolidate", "stats", "recall",
     ]
     assert [c.text for c in completion_candidates("/memory save ", reg)] == ["[n]"]
     assert [c.text for c in completion_candidates("/mcp ", reg)] == ["list", "reload"]
-    assert [c.text for c in completion_candidates("/thinking ", reg)] == ["on", "off"]
     assert [c.text for c in completion_candidates("/lang ", reg)] == ["zh", "en"]
     assert [c.text for c in completion_candidates("/report ", reg)] == ["--full", "[topic]"]
     help_cands = completion_candidates("/help ", reg)

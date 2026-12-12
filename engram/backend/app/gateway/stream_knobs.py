@@ -20,6 +20,8 @@ def knobs_from_cli_state(cli_state: dict[str, Any] | None) -> dict[str, Any]:
         "reasoning_effort": cli_state.get("reasoning_effort"),
         "context_window": cli_state.get("context_window"),
         "max_loop_steps": cli_state.get("max_loop_steps"),
+        "subagent_dispatch": cli_state.get("subagent_dispatch"),
+        "specialist_override": cli_state.get("specialist_override"),
     }
 
 
@@ -30,6 +32,7 @@ def apply_stream_knobs(configurable: dict[str, Any], knobs: dict[str, Any]) -> i
     - reasoning_effort：off/缺省不写键（provider 默认）
     - context_window：缺省不写键（策略查表自动推导）
     - max_loop_steps：写入 configurable 并作为 recursion_limit 基数返回
+    - subagent_dispatch / specialist_override：写入 configurable 供 OrchestrationMiddleware 读取
     """
     configurable["skill_override"] = list(knobs.get("skill_override") or [])
     effort = knobs.get("reasoning_effort")
@@ -38,6 +41,12 @@ def apply_stream_knobs(configurable: dict[str, Any], knobs: dict[str, Any]) -> i
     window = knobs.get("context_window")
     if window:
         configurable["context_window"] = window
+    subagent_dispatch = knobs.get("subagent_dispatch")
+    if isinstance(subagent_dispatch, dict):
+        configurable["subagent_dispatch"] = dict(subagent_dispatch)
+    specialist_override = knobs.get("specialist_override")
+    if specialist_override:
+        configurable["specialist_override"] = str(specialist_override)
     loop = knobs.get("max_loop_steps")
     if loop:
         configurable["max_loop_steps"] = int(loop)

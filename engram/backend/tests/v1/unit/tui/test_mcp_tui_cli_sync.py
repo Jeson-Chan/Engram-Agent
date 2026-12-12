@@ -8,6 +8,9 @@ from typing import Any
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.tools import tool
 from rich.console import Console
+from rich.table import Table
+from textual.containers import VerticalScroll
+from textual.widgets import Button, Static
 
 from engram.backend.agents.agent_tools.mcp_metadata import count_mcp_tools, tag_mcp_tool
 from engram.backend.agents.capabilities.registry import CapabilityRegistry
@@ -181,5 +184,39 @@ def test_mcp_panel_no_legacy_radioset_and_syncs_app_runtime() -> None:
             assert app.cli_state["mcp_count"] == 1
             assert len(app.cli_state["mcp_servers"]) == 1
             assert app.cli_state["mcp_servers"][0]["name"] == "added_http"
+
+    asyncio.run(_check())
+
+
+def test_mcp_panel_scroll_and_footer_visibility_at_100x32() -> None:
+    """McpPanel 在 100x32 终端下不截断底部按钮与状态栏，#mcp-body-scroll 存在且 _server_row 返回 Table。"""
+    sync_gw = _StubGateway(
+        initial_servers=[
+            {"name": "very-long-mcp-server-alpha", "transport": "stdio", "tool_count": 3, "health_state": "healthy"},
+            {"name": "srv2", "transport": "http", "tool_count": 2, "health_state": "healthy"},
+            {"name": "srv3", "transport": "sse", "tool_count": 0, "health_state": "degraded"},
+        ],
+        initial_count=5,
+    )
+
+    async def _check() -> None:
+        app = EngramTUI(gateway_client=sync_gw, async_gateway_client=_StubAsyncGateway(sync_gw))
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.pause(0.1)
+            app.action_toggle_mcp_panel()
+            await pilot.pause(0.15)
+            panel = app.screen
+            assert isinstance(panel, McpPanel)
+
+            scroll = panel.query_one("#mcp-body-scroll", VerticalScroll)
+            assert scroll is not None
+            assert isinstance(panel._server_row(sync_gw.servers[0]), Table)
+
+            for wid in ("#mcp-add-btn", "#mcp-cancel-btn", "#mcp-status"):
+                widget = panel.query_one(wid, Button if wid.endswith("-btn") else Static)
+                region = widget.region
+                assert region.width > 0 and region.height > 0, f"{wid} region empty: {region}"
+                assert region.x >= 0 and region.y >= 0, f"{wid} clipped top/left: {region}"
+                assert region.right <= 100 and region.bottom <= 32, f"{wid} clipped outside 100x32: {region}"
 
     asyncio.run(_check())

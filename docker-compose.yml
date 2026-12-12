@@ -49,13 +49,18 @@ services:
       # Gateway-First 执行面连接（容器内直连 gateway 服务，遵循 Fail-closed Bearer 鉴权；
       # ENGRAM_GATEWAY_AUTH_TOKEN 由 .env env_file 透传，不用 ${...:-} 覆盖为空串）
       - ENGRAM_GATEWAY_URL=http://gateway:8000
-      # 宿主机 .env 中的 DockerSandboxProvider 无法在 slim 容器内（无 docker.sock/CLI）运行，
-      # 容器默认关闭沙箱（off），除非显式设置 ENGRAM_GATEWAY_SANDBOX_USE
-      - ENGRAM_SANDBOX_USE=${ENGRAM_GATEWAY_SANDBOX_USE:-}
+      # 容器内默认启用安全隔离的容器级 LocalSandboxProvider（无需 docker.sock）；
+      # 如启用 sandbox-sidecar profile，可通过 ENGRAM_GATEWAY_SANDBOX_USE + ENGRAM_SANDBOX_URL 切换
+      - ENGRAM_DOCKER=1
+      - ENGRAM_SANDBOX_USE=${ENGRAM_SANDBOX_USE:-engram.backend.agents.sandbox.local.local_sandbox_provider:LocalSandboxProvider}
+      - ENGRAM_SANDBOX_LOCAL_PROFILE=${ENGRAM_SANDBOX_LOCAL_PROFILE:-container}
+      - ENGRAM_SANDBOX_URL=${ENGRAM_SANDBOX_URL:-}
+      - ENGRAM_SANDBOX_WORKSPACE_MOUNT=${ENGRAM_SANDBOX_WORKSPACE_MOUNT:-/app/project}
+      - ENGRAM_SANDBOX_WORKSPACE_MOUNT_TARGET=${ENGRAM_SANDBOX_WORKSPACE_MOUNT_TARGET:-/mnt/engram/project}
       # 容器内默认开启 memory + multiagent（可被 .env 覆盖）
-      - ENGRAM_MEMORY_USE=default
-      - ENGRAM_MEMORY_PHASE2_ENABLED=true
-      - ENGRAM_MULTIAGENT_ENABLED=true
+      - ENGRAM_MEMORY_USE=${ENGRAM_MEMORY_USE:-default}
+      - ENGRAM_MEMORY_PHASE2_ENABLED=${ENGRAM_MEMORY_PHASE2_ENABLED:-true}
+      - ENGRAM_MULTIAGENT_ENABLED=${ENGRAM_MULTIAGENT_ENABLED:-true}
       # LangGraph 会话状态持久层（issue 05）——指向 compose 内 postgres
       - ENGRAM_CHECKPOINT_DSN=postgresql://engram:engram@postgres:5432/engram
       # 记忆热层（issue 06）——指向 compose 内 redis；不设则回退 Markdown 存储
@@ -73,6 +78,7 @@ services:
       - ./.engram:/app/.engram   # 运行时数据持久化（DB/logs/memory/artifacts）
       - ./skills:/app/skills     # 用户 skill 持久化
       - ./.env:/app/.env         # .env 持久化（Ctrl+B 面板可写回）
+      - ${ENGRAM_HOST_WORKSPACE:-.}:/app/project   # 宿主机工作区映射（默认当前项目目录）
       # Docker sandbox 模式：挂载宿主机 docker.sock（Linux/Mac）
       # - /var/run/docker.sock:/var/run/docker.sock
     # 默认无 command，走 ENTRYPOINT 的 engram（TUI 模式）
@@ -98,12 +104,17 @@ services:
       - ENGRAM_GATEWAY_HOST=0.0.0.0
       - ENGRAM_GATEWAY_PORT=8000
       # ENGRAM_GATEWAY_AUTH_TOKEN 由 .env env_file 注入，不用 ${...:-} 覆写为空串
-      # 宿主机 .env 中的 DockerSandboxProvider 无法在 slim 容器内（无 docker.sock/CLI）运行，
-      # 容器默认关闭沙箱（off），除非显式设置 ENGRAM_GATEWAY_SANDBOX_USE
-      - ENGRAM_SANDBOX_USE=${ENGRAM_GATEWAY_SANDBOX_USE:-}
-      - ENGRAM_MEMORY_USE=default
-      - ENGRAM_MEMORY_PHASE2_ENABLED=true
-      - ENGRAM_MULTIAGENT_ENABLED=true
+      # 容器内默认启用安全隔离的容器级 LocalSandboxProvider（无需 docker.sock）；
+      # 如启用 sandbox-sidecar profile，可通过 ENGRAM_GATEWAY_SANDBOX_USE + ENGRAM_SANDBOX_URL 切换
+      - ENGRAM_DOCKER=1
+      - ENGRAM_SANDBOX_USE=${ENGRAM_SANDBOX_USE:-engram.backend.agents.sandbox.local.local_sandbox_provider:LocalSandboxProvider}
+      - ENGRAM_SANDBOX_LOCAL_PROFILE=${ENGRAM_SANDBOX_LOCAL_PROFILE:-container}
+      - ENGRAM_SANDBOX_URL=${ENGRAM_SANDBOX_URL:-}
+      - ENGRAM_SANDBOX_WORKSPACE_MOUNT=${ENGRAM_SANDBOX_WORKSPACE_MOUNT:-/app/project}
+      - ENGRAM_SANDBOX_WORKSPACE_MOUNT_TARGET=${ENGRAM_SANDBOX_WORKSPACE_MOUNT_TARGET:-/mnt/engram/project}
+      - ENGRAM_MEMORY_USE=${ENGRAM_MEMORY_USE:-default}
+      - ENGRAM_MEMORY_PHASE2_ENABLED=${ENGRAM_MEMORY_PHASE2_ENABLED:-true}
+      - ENGRAM_MULTIAGENT_ENABLED=${ENGRAM_MULTIAGENT_ENABLED:-true}
       # 会话状态持久层（issue 05）
       - ENGRAM_CHECKPOINT_DSN=postgresql://engram:engram@postgres:5432/engram
       # 记忆热层（issue 06）
@@ -118,6 +129,8 @@ services:
     volumes:
       - ./.engram:/app/.engram   # 运行时数据（checkpointer 外的 journal/artifacts/memory）
       - ./skills:/app/skills
+      - ./.env:/app/.env         # 宿主机 .env 持久化（PUT /config 热生效直写落盘）
+      - ${ENGRAM_HOST_WORKSPACE:-.}:/app/project   # 宿主机工作区映射（容器 /mnt/engram/project 直通宿主机）
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
       interval: 10s
@@ -172,8 +185,24 @@ services:
         required: false
     environment:
       - ENGRAM_REDIS_URL=redis://redis:6379/0
-      - ENGRAM_MEMORY_USE=default
+      - ENGRAM_MEMORY_USE=${ENGRAM_MEMORY_USE:-default}
       - ENGRAM_MEMORY_PG_DSN=postgresql://engram:engram@postgres:5432/engram
+    volumes:
+      - ./.env:/app/.env
     depends_on:
       redis:
         condition: service_healthy
+
+  # 可选独立 Sandbox Sidecar（无需 docker.sock）：
+  # docker compose --profile sandbox-sidecar up -d
+  # 并配合 ENGRAM_GATEWAY_SANDBOX_USE=engram.backend.agents.sandbox.docker.docker_sandbox_provider:DockerSandboxProvider
+  # 与 ENGRAM_SANDBOX_URL=http://sandbox:8080
+  sandbox:
+    image: ${ENGRAM_SANDBOX_IMAGE:-ghcr.io/agent-infra/sandbox:latest}
+    container_name: engram-sandbox
+    profiles: ["sandbox-sidecar"]
+    security_opt:
+      - seccomp:unconfined
+    shm_size: "2gb"
+    volumes:
+      - ./.engram/sandbox/aio_docker:/mnt/engram/user-data

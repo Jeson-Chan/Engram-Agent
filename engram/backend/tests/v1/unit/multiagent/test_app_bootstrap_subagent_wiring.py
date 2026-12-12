@@ -220,3 +220,69 @@ def test_bootstrap_subagent_factory_picks_up_mcp_reload_when_mcp_group_enabled(
 
         agent_factory()
         assert "reloaded_mcp_tool" in captured_create_calls[-1]["tool_names"]
+
+
+def test_bootstrap_subagent_factory_mounts_pi_but_never_subagent_or_verifier(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("ENGRAM_MCP_ENABLED", "false")
+    monkeypatch.setenv("ENGRAM_MEMORY_USE", "")
+    monkeypatch.setenv("ENGRAM_SANDBOX_USE", "")
+    monkeypatch.setenv("ENGRAM_SKILL_ENABLED", "false")
+    monkeypatch.setenv("ENGRAM_MULTIAGENT_ENABLED", "true")
+    monkeypatch.setenv("ENGRAM_MULTIAGENT_SPECIALISTS", "subagent,pi")
+    monkeypatch.setenv("ENGRAM_MULTIAGENT_DB_PATH", str(tmp_path / "ma_pi.db"))
+    monkeypatch.setenv("ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS", "core")
+    monkeypatch.setenv("ENGRAM_LOGS_ROOT", str(tmp_path / "logs"))
+
+    llm = FakeListChatModel(responses=["ok"])
+    captured_create_calls: list[dict] = []
+
+    def _fake_create_agent(*, model=None, tools=None, system_prompt="", middleware=None, **kwargs):
+        captured_create_calls.append({
+            "tool_names": [t.name for t in (tools or [])],
+            "system_prompt": system_prompt,
+            "middleware": list(middleware or []),
+        })
+        return MagicMock()
+
+    fake_cred = MagicMock(
+        provider="deepseek",
+        api_key="sk-test",
+        model="deepseek-chat",
+        base_url=None,
+        api="openai-completions",
+        is_custom_endpoint=False,
+    )
+
+    with patch(
+        "engram.backend.agents.config.model_router.ModelRouter.build_single",
+        return_value=llm,
+    ), patch(
+        "engram.backend.agents.leader.factory.create_agent",
+        side_effect=_fake_create_agent,
+    ), patch(
+        "engram.backend.app.bootstrap._load_sandbox_provider",
+        return_value=MagicMock(),
+    ), patch(
+        "engram.backend.agents.multiagent.installer.pi_installer.PiInstaller.ensure_installed",
+        return_value=True,
+    ), patch(
+        "engram.backend.agents.multiagent.credentials.pi_credential.PiCredentialProvider.get_credential",
+        return_value=fake_cred,
+    ):
+        runtime = bootstrap_runtime(expert_mode=True, provider="deepseek", model="m1")
+        lead_call = captured_create_calls[-1]
+        assert "delegate_to_subagent" in lead_call["tool_names"]
+        assert "delegate_to_pi" in lead_call["tool_names"]
+        assert "verify_subagent_outputs" in lead_call["tool_names"]
+
+        sub_spec = runtime.multiagent_setup.specialist_registry.get("subagent")
+        sub_spec._runtime._agent_factory()
+        sub_call = captured_create_calls[-1]
+        assert "delegate_to_pi" in sub_call["tool_names"]
+        assert "delegate_to_subagent" not in sub_call["tool_names"]
+        assert "verify_subagent_outputs" not in sub_call["tool_names"]
+        assert "<specialist_routing>" in sub_call["system_prompt"]
+        assert "delegate_to_pi" in sub_call["system_prompt"]
+        assert "verify_subagent_outputs" not in sub_call["system_prompt"]

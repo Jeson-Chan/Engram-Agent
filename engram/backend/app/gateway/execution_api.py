@@ -32,7 +32,7 @@ from engram.backend.app.gateway.stream_buffer import (
     format_control_sse,
     parse_last_event_id,
 )
-from engram.backend.app.gateway.views import message_view_from
+from engram.backend.app.gateway.views import is_ui_visible_message, message_view_from
 from engram.backend.app.services.stream_service import EngramStreamClient
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,8 @@ class ExecutionRequest(BaseModel):
     max_loop_steps: int | None = Field(default=None, ge=1)
     reasoning_effort: str | None = Field(default=None)
     context_window: int | None = Field(default=None, ge=1)
+    subagent_dispatch: dict[str, Any] | None = Field(default=None)
+    specialist_override: str | None = Field(default=None)
 
     def resolved_prompt(self) -> str:
         text = (self.message or self.question or "").strip()
@@ -65,6 +67,8 @@ class ExecutionRequest(BaseModel):
             "max_loop_steps": self.max_loop_steps,
             "reasoning_effort": self.reasoning_effort,
             "context_window": self.context_window,
+            "subagent_dispatch": self.subagent_dispatch,
+            "specialist_override": self.specialist_override,
         }
 
 
@@ -102,7 +106,10 @@ def _build_request_runtime(
         current_cfg = getattr(getattr(rt, "config", None), "runtime", None)
         current_mode = getattr(current_cfg, "expert_mode", None)
         if current_mode is not None and bool(current_mode) != bool(expert_mode):
-            rt = rt.switch_expert_mode(bool(expert_mode))
+            try:
+                rt = rt.switch_expert_mode(bool(expert_mode), update_holder=False)
+            except TypeError:
+                rt = rt.switch_expert_mode(bool(expert_mode))
     return rt
 
 
@@ -240,6 +247,104 @@ async def _load_thread_messages(app: FastAPI, thread_id: str) -> list[Any]:
     return []
 
 
+async def _run_direct_pi_dispatch(
+    *,
+    req_runtime: Any,
+    graph: Any,
+    graph_cfg: dict[str, Any],
+    thread_id: str,
+    prompt: str,
+    active: Any,
+) -> str:
+    """Deterministic `/pi <task>` direct dispatch bypassing LLM soft-directive guessing."""
+    import contextvars
+    import inspect
+
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from engram.backend.agents.multiagent.summarizers.result.pi_result_summarizer import (
+        PiResultSummarizer,
+    )
+    from engram.backend.agents.multiagent.types import SpecialistRequest
+    from engram.backend.agents.sandbox.integration.context import (
+        get_sandbox_id,
+        set_sandbox_id,
+    )
+
+    ma_setup = getattr(req_runtime, "multiagent_setup", None)
+    spec_reg = getattr(ma_setup, "specialist_registry", None) if ma_setup is not None else None
+    pi_spec = spec_reg.get("pi") if (spec_reg is not None and "pi" in spec_reg) else None
+    if pi_spec is None:
+        raise RuntimeError(
+            "Pi specialist is not enabled on Gateway; run `/pi` to inspect diagnostics "
+            "or install Pi CLI in Gateway / Settings (Ctrl+B)."
+        )
+
+    cap_reg = getattr(req_runtime, "capability_registry", None)
+    sb_provider = getattr(cap_reg, "sandbox_provider", None) if cap_reg is not None else None
+    sandbox_id = get_sandbox_id()
+    if sandbox_id is not None and sb_provider is not None:
+        get_fn = getattr(sb_provider, "get", None)
+        if callable(get_fn) and get_fn(sandbox_id) is None:
+            sandbox_id = None
+            set_sandbox_id(None)
+    if sandbox_id is None and sb_provider is not None:
+        acquire_async = getattr(sb_provider, "acquire_async", None)
+        if inspect.iscoroutinefunction(acquire_async):
+            sandbox_id = await acquire_async(thread_id)
+        else:
+            sandbox_id = await asyncio.to_thread(sb_provider.acquire, thread_id)
+        set_sandbox_id(sandbox_id)
+        active.buffer.append("sandbox_update", {"type": "sandbox_update", "content": sandbox_id})
+
+    ma_cfg = getattr(req_runtime, "multiagent_config", None)
+    timeout_s = int(getattr(ma_cfg, "timeout_seconds", 600) or 600)
+    max_steps = int(getattr(ma_cfg, "max_steps", 50) or 50)
+    req = SpecialistRequest(
+        goal=prompt,
+        success_criteria="Complete the task accurately and report evidence/files.",
+        context_summary="",
+        sandbox_id=sandbox_id,
+        artifacts_path=None,
+        max_steps=max_steps,
+        timeout_seconds=timeout_s,
+    )
+
+    ainvoke_fn = getattr(pi_spec, "ainvoke", None)
+    if inspect.iscoroutinefunction(ainvoke_fn):
+        raw = await ainvoke_fn(req)
+    else:
+        ctx = contextvars.copy_context()
+        raw = await asyncio.to_thread(ctx.run, pi_spec.invoke, req)
+
+    summary_res = PiResultSummarizer().summarize(
+        raw.raw_output,
+        list(raw.artifacts),
+        prompt,
+        req.success_criteria,
+    )
+    final_text = (raw.raw_output or summary_res.summary or "").strip()
+    if raw.artifacts:
+        paths = "\n".join(f"- `{a.path}`" for a in raw.artifacts)
+        if paths not in final_text:
+            final_text = f"{final_text}\n\n### Files Changed\n{paths}".strip()
+
+    if graph is not None and hasattr(graph, "aupdate_state"):
+        try:
+            await graph.aupdate_state(
+                graph_cfg,
+                {
+                    "messages": [
+                        HumanMessage(content=prompt),
+                        AIMessage(content=final_text),
+                    ]
+                },
+            )
+        except Exception:
+            logger.debug("Failed to persist direct /pi turn into graph state", exc_info=True)
+    return final_text
+
+
 def mount_execution_routes(app: FastAPI) -> None:
     """挂载 Phase 1 最小执行面、断线恢复、历史消息、报告与优雅停机端点。"""
 
@@ -316,7 +421,7 @@ def mount_execution_routes(app: FastAPI) -> None:
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"invalid request parameters: {exc}") from exc
 
-        run_manager = runtime.run_manager
+        run_manager = getattr(req_runtime, "run_manager", None) or runtime.run_manager
         run_context = await asyncio.to_thread(
             run_manager.create_run,
             thread_id=session.thread_id,
@@ -375,19 +480,49 @@ def mount_execution_routes(app: FastAPI) -> None:
                     except RuntimeError:
                         pass
 
+                max_concurrent_override: int | None = None
+                if (
+                    isinstance(payload.subagent_dispatch, dict)
+                    and payload.subagent_dispatch.get("mode") == "count"
+                ):
+                    raw_count = payload.subagent_dispatch.get("count")
+                    if isinstance(raw_count, int) and not isinstance(raw_count, bool):
+                        max_concurrent_override = max(1, min(5, raw_count))
+
                 with subagent_execution_context(
                     cancel_event=active.thread_cancel_event,
                     emit_progress=_emit_subagent_progress,
+                    max_concurrent=max_concurrent_override,
                 ):
-                    async for ev in stream_client.stream(prompt):
-                        if active.cancel_event.is_set() or not active.is_active:
-                            break
-                        ev_type = str(ev.get("type") or "message")
-                        if ev_type == "done":
-                            continue
-                        if ev_type == "answer" and ev.get("content"):
-                            answer_parts.append(str(ev["content"]))
-                        active.buffer.append(ev_type, dict(ev))
+                    if payload.specialist_override == "pi":
+                        direct_answer = await _run_direct_pi_dispatch(
+                            req_runtime=req_runtime,
+                            graph=graph,
+                            graph_cfg=graph_cfg,
+                            thread_id=session.thread_id,
+                            prompt=prompt,
+                            active=active,
+                        )
+                        if direct_answer:
+                            answer_parts.append(direct_answer)
+                            active.buffer.append("answer", {
+                                "type": "answer",
+                                "content": direct_answer,
+                                "tool_name": None,
+                                "tool_args": None,
+                                "tool_result": None,
+                                "msg_id": f"pi-{active.run_id}",
+                            })
+                    else:
+                        async for ev in stream_client.stream(prompt):
+                            if active.cancel_event.is_set() or not active.is_active:
+                                break
+                            ev_type = str(ev.get("type") or "message")
+                            if ev_type == "done":
+                                continue
+                            if ev_type == "answer" and ev.get("content"):
+                                answer_parts.append(str(ev["content"]))
+                            active.buffer.append(ev_type, dict(ev))
 
                 if active.cancel_event.is_set() or not active.is_active:
                     await exec_registry.finalize(
@@ -684,7 +819,7 @@ def mount_execution_routes(app: FastAPI) -> None:
         if session is None:
             raise HTTPException(status_code=404, detail="session not found")
         messages = await _load_thread_messages(app, session.thread_id)
-        return [message_view_from(m).model_dump() for m in messages]
+        return [message_view_from(m).model_dump() for m in messages if is_ui_visible_message(m)]
 
     @app.get("/runs/{run_id}/report")
     def read_run_report(

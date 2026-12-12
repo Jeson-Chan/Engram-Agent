@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import threading
 from collections import OrderedDict
+from pathlib import Path
 
 from engram.backend.agents.sandbox.contracts import SandboxProvider
 from engram.backend.agents.sandbox.guards.audit_guard import AuditGuard
@@ -66,6 +67,18 @@ class LocalSandboxProvider(SandboxProvider):
             self._command_timeout_seconds = getattr(
                 sandbox_config, "command_timeout_seconds", None
             )
+        raw_profile = (
+            getattr(sandbox_config, "local_profile", "dev")
+            if sandbox_config is not None
+            else "dev"
+        )
+        self._local_profile: str = "container" if raw_profile == "container" else "dev"
+        self._allowed_commands: tuple[str, ...] = tuple(
+            getattr(sandbox_config, "allowed_commands", ()) or ()
+        )
+        self._blocked_commands: tuple[str, ...] = tuple(
+            getattr(sandbox_config, "blocked_commands", ()) or ()
+        )
 
     def acquire(
         self, thread_id: str | None = None, *, user_id: str | None = None
@@ -89,20 +102,35 @@ class LocalSandboxProvider(SandboxProvider):
             working_dir = writable_root or (
                 self._path_mappings[0].local_path if self._path_mappings else None
             )
+            for m in self._path_mappings:
+                if not m.read_only:
+                    Path(m.local_path).mkdir(parents=True, exist_ok=True)
             runtime = (
                 LocalRuntime(
                     allow_host_bash=self._allow_host_bash,
                     timeout_seconds=self._command_timeout_seconds,
                     working_dir=working_dir,
+                    path_mappings=self._path_mappings,
                 )
                 if self._command_timeout_seconds is not None
                 else LocalRuntime(
                     allow_host_bash=self._allow_host_bash,
                     working_dir=working_dir,
+                    path_mappings=self._path_mappings,
                 )
             )
-            translator = LocalPathTranslator(self._path_mappings)
-            guard = AuditGuard(LocalSecurityGuard(self._path_mappings))
+            translator = LocalPathTranslator(
+                self._path_mappings,
+                allow_host_paths=(self._local_profile == "dev"),
+            )
+            guard = AuditGuard(
+                LocalSecurityGuard(
+                    self._path_mappings,
+                    profile=self._local_profile,
+                    allowed_commands=self._allowed_commands,
+                    blocked_commands=self._blocked_commands,
+                )
+            )
             sandbox = Sandbox(sandbox_id, runtime, translator, guard)
             self._sandboxes[sandbox_id] = sandbox
 

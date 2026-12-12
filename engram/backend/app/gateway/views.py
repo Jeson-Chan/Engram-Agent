@@ -20,6 +20,7 @@ INVARIANT:
 from __future__ import annotations
 
 import logging
+import shutil
 from typing import Any, Protocol
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
@@ -67,6 +68,24 @@ class MessageView(BaseModel):
     created_at: str | None = None
 
 
+FADING_STRENGTH_THRESHOLD = 0.35
+
+
+def derive_memory_status(trace: Any) -> str:
+    """Derive lifecycle status: forgotten > consolidated > fading > active."""
+    metadata: dict = getattr(trace, "metadata", None) or {}
+    if bool(metadata.get("forgotten", False)):
+        return "forgotten"
+    consolidated_from = metadata.get("consolidated_from")
+    if consolidated_from is not None and (
+        not isinstance(consolidated_from, (list, tuple, set)) or len(consolidated_from) > 0
+    ):
+        return "consolidated"
+    if float(getattr(trace, "strength", 0.0) or 0.0) < FADING_STRENGTH_THRESHOLD:
+        return "fading"
+    return "active"
+
+
 class MemoryTraceView(BaseModel):
     """记忆条目（Memory Explorer / 召回提示展开共用）。"""
 
@@ -78,8 +97,13 @@ class MemoryTraceView(BaseModel):
     access_count: int
     source: str | None = None
     created_at: str | None = None
+    last_accessed: str | None = None
     forgotten: bool = False
     layer: str | None = None  # "hot" | "cold" | None（未知）
+    status: str = "active"  # "active" | "consolidated" | "fading" | "forgotten"
+    consolidated: bool = False
+    consolidated_from_count: int = 0
+    importance: float = 0.5
 
 
 class RunEventView(BaseModel):
@@ -146,6 +170,26 @@ def session_summary_from(
     )
 
 
+_HIDDEN_MESSAGE_NAMES: frozenset[str] = frozenset({
+    "memory_recall",
+    "stall_detection",
+    "loop_detection",
+    "reflection",
+    "todo_reminder",
+    "tool_call_guidance",
+    "skill_activation",
+})
+
+
+def is_ui_visible_message(msg: BaseMessage) -> bool:
+    """Return False for internal middleware-injected HumanMessages hidden from UI."""
+    kwargs = getattr(msg, "additional_kwargs", None)
+    if isinstance(kwargs, dict) and kwargs.get("hide_from_ui"):
+        return False
+    name = getattr(msg, "name", None)
+    return not (isinstance(name, str) and name in _HIDDEN_MESSAGE_NAMES)
+
+
 def message_view_from(msg: BaseMessage) -> MessageView:
     """LangChain message → MessageView（role 取小写类名前缀）。"""
     role = msg.__class__.__name__.lower().removesuffix("chunk").removesuffix("message")
@@ -171,8 +215,11 @@ def message_view_from(msg: BaseMessage) -> MessageView:
 
 
 def memory_trace_view_from(trace: MemoryTrace, layer: str | None = None) -> MemoryTraceView:
-    """MemoryTrace → MemoryTraceView；forgotten 读 metadata（遗忘策略标记）。"""
+    """MemoryTrace → MemoryTraceView；含 forgotten 与派生生命周期 status。"""
     metadata: dict = getattr(trace, "metadata", None) or {}
+    raw_from = metadata.get("consolidated_from")
+    from_count = len(raw_from) if isinstance(raw_from, (list, tuple, set)) else (1 if raw_from else 0)
+    status = derive_memory_status(trace)
     return MemoryTraceView(
         id=trace.id,
         content=trace.content,
@@ -182,8 +229,13 @@ def memory_trace_view_from(trace: MemoryTrace, layer: str | None = None) -> Memo
         access_count=int(trace.access_count),
         source=trace.source,
         created_at=_iso_or_none(trace.created_at),
+        last_accessed=_iso_or_none(getattr(trace, "last_accessed", None)),
         forgotten=bool(metadata.get("forgotten", False)),
         layer=layer,
+        status=status,
+        consolidated=status == "consolidated",
+        consolidated_from_count=from_count,
+        importance=round(float(getattr(trace, "importance", 0.5) or 0.5), 4),
     )
 
 
@@ -264,10 +316,42 @@ def runtime_status_from_runtime(runtime: Any) -> RuntimeStatus:
     sandbox_cfg = getattr(config, "sandbox", None) if config is not None else None
     if sandbox_cfg is not None:
         use_val = getattr(sandbox_cfg, "use", None)
+        reg_sb = getattr(runtime, "capability_registry", None)
+        provider_obj = getattr(reg_sb, "sandbox_provider", None) if reg_sb is not None else None
+        healthy = bool(use_val) and provider_obj is not None
+        reason = ""
+        if use_val and "DockerSandboxProvider" in str(use_val):
+            import importlib.util
+            import sys
+
+            if "agent_sandbox" in sys.modules:
+                has_sdk = sys.modules["agent_sandbox"] is not None
+            else:
+                try:
+                    has_sdk = importlib.util.find_spec("agent_sandbox") is not None
+                except ValueError:
+                    has_sdk = False
+            if not has_sdk:
+                healthy = False
+                reason = "agent-sandbox package missing"
+            elif not getattr(sandbox_cfg, "sandbox_url", "") and shutil.which("docker") is None:
+                healthy = False
+                reason = "docker CLI not found"
+        sandbox_timeout = getattr(sandbox_cfg, "idle_timeout", None)
+        if sandbox_timeout is None:
+            sandbox_timeout = getattr(sandbox_cfg, "timeout", None)
         sandbox = {
             "use": use_val,
-            "timeout": getattr(sandbox_cfg, "timeout", None),
+            "timeout": sandbox_timeout,
             "enabled": bool(use_val),
+            "healthy": healthy,
+            "reason": reason,
+            "local_profile": getattr(sandbox_cfg, "local_profile", "dev"),
+            "workspace_mount": getattr(sandbox_cfg, "workspace_mount", ""),
+            "workspace_mount_target": getattr(
+                sandbox_cfg, "workspace_mount_target", "/mnt/engram/project"
+            ),
+            "sandbox_url": getattr(sandbox_cfg, "sandbox_url", ""),
         }
 
     from engram.backend.app.cli.probes import probe_deployment
@@ -344,12 +428,51 @@ def runtime_status_from_runtime(runtime: Any) -> RuntimeStatus:
         if ma_cfg is not None
         else []
     )
+    pi_status: dict[str, Any] = {
+        "installed": False,
+        "executable": None,
+        "version": None,
+        "npm_available": False,
+        "credential_ok": False,
+        "enabled": "pi" in specialists,
+        "reason": "" if "pi" in specialists else "disabled",
+    }
+    if ma_enabled:
+        try:
+            from engram.backend.agents.multiagent.credentials.pi_credential import (
+                PiCredentialProvider,
+            )
+            from engram.backend.agents.multiagent.installer.pi_installer import (
+                PiInstaller,
+            )
+
+            cred_provider = (
+                PiCredentialProvider(
+                    config_provider=getattr(ma_cfg, "specialists_pi_provider", "") or None,
+                    config_api_key=getattr(ma_cfg, "specialists_pi_api_key", "") or None,
+                    config_base_url=getattr(ma_cfg, "specialists_pi_base_url", "") or None,
+                    config_model=getattr(ma_cfg, "specialists_pi_model", "") or None,
+                )
+                if ma_cfg is not None
+                else PiCredentialProvider()
+            )
+            diag = PiInstaller(
+                auto_install=bool(getattr(ma_cfg, "specialists_pi_auto_install", False))
+            ).get_diagnostics(cred_provider=cred_provider)
+            pi_status.update(diag)
+            pi_status["enabled"] = "pi" in specialists
+            if "pi" in specialists:
+                pi_status["reason"] = ""
+        except Exception as exc:
+            logger.debug("pi_status diagnostics fallback: %s", type(exc).__name__)
+
     multiagent: dict[str, Any] = {
         "enabled": ma_enabled,
         "specialists": specialists,
         "max_concurrent": max_concurrent,
         "subagent_tool_groups": subagent_tool_groups,
-        "expert_only": True,
+        "expert_only": False,
+        "pi_status": pi_status,
     }
 
     tools: list[dict[str, Any]] = []

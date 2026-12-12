@@ -63,19 +63,6 @@ def _gw_status(ctx: CommandContext) -> dict[str, Any] | None:
         return None
 
 
-def _gw_runs(ctx: CommandContext, session_id: str) -> list[dict[str, Any]]:
-    if ctx.gateway is None:
-        return []
-    fn = getattr(ctx.gateway, "runs", None) or getattr(ctx.gateway, "get_runs", None)
-    if fn is None:
-        return []
-    try:
-        res = fn(session_id)
-        return list(res) if isinstance(res, list) else []
-    except Exception:
-        return []
-
-
 # ---- handler 函数（签名统一为 ctx → bool | None） ----
 
 
@@ -92,13 +79,18 @@ def _sync_registry_descriptions() -> None:
             spec.description = command_description(spec)
 
 
+MAX_SUBAGENT_COUNT = 5
+
+
 def _cmd_help(ctx: CommandContext) -> None:
     ctx.console.print(f"[bold #F2F2EE]{t('help.commands_title')}[/bold #F2F2EE]")
-    for spec in _registry.list_all():
+    expert_mode = ctx.state.get("mode") == "expert"
+    for spec in _registry.list_all(expert_mode=expert_mode):
         desc = command_description(spec)
         ctx.console.print(f"  [#F97316]{spec.name}[/#F97316]     {desc}")
     ctx.console.print(f"[bold #F2F2EE]{t('help.shortcuts_title')}[/bold #F2F2EE]")
     ctx.console.print(
+        f"  [#F97316]Ctrl+E[/#F97316]     {t('help.shortcut.expand')}\n"
         f"  [#F97316]Ctrl+K[/#F97316]     {t('help.shortcut.sessions')}\n"
         f"  [#F97316]Ctrl+O[/#F97316]     {t('help.shortcut.runs')}\n"
         f"  [#F97316]Ctrl+G[/#F97316]     {t('help.shortcut.memory')}\n"
@@ -118,7 +110,148 @@ def _cmd_expert(ctx: CommandContext) -> None:
 
 def _cmd_default(ctx: CommandContext) -> None:
     ctx.state["pending_expert_mode"] = False
+    ctx.state["subagent_policy"] = "auto"
     ctx.console.print("[green]Mode will switch to default next round[/green]")
+
+
+_INT_TOKEN_RE = re.compile(r"^[+-]?\d+$")
+
+
+def parse_subagent_arg(raw: str) -> dict[str, Any]:
+    """Parse `/subagent` argument into status / policy / dispatch instruction."""
+    arg = str(raw or "").strip()
+    if not arg:
+        return {"action": "status"}
+
+    parts = arg.split(maxsplit=1)
+    first = parts[0]
+    rest = parts[1].strip() if len(parts) > 1 else ""
+
+    if len(parts) == 1 and first.lower() == "auto":
+        return {"action": "set_policy", "policy": "auto", "valid": True}
+
+    if _INT_TOKEN_RE.match(first):
+        count = int(first)
+        valid = 1 <= count <= MAX_SUBAGENT_COUNT
+        if not rest:
+            return {"action": "set_policy", "policy": count, "valid": valid}
+        return {
+            "action": "dispatch",
+            "mode": "count",
+            "count": count,
+            "query": rest,
+            "valid": valid,
+        }
+
+    return {
+        "action": "dispatch",
+        "mode": "auto",
+        "count": None,
+        "query": arg,
+        "valid": True,
+    }
+
+
+def _cmd_subagent(ctx: CommandContext) -> None:
+    """Inspect/set subagent policy or dispatch a parallel run (auto-enables expert mode for run)."""
+    parsed = parse_subagent_arg(ctx.arg)
+    action = parsed["action"]
+
+    if action == "status":
+        policy = ctx.state.get("subagent_policy", "auto")
+        ctx.console.print(
+            f"[bold #F2F2EE]{t('subagent.policy_status', policy=policy, max=MAX_SUBAGENT_COUNT)}[/bold #F2F2EE]"
+        )
+        return
+
+    if action == "set_policy":
+        if parsed["policy"] == "auto":
+            ctx.state["subagent_policy"] = "auto"
+            ctx.console.print(f"[green]{t('subagent.policy_set_auto')}[/green]")
+            return
+        if not parsed.get("valid"):
+            ctx.console.print(f"[yellow]{t('subagent.invalid_count', max=MAX_SUBAGENT_COUNT)}[/yellow]")
+            return
+        ctx.state["subagent_policy"] = parsed["policy"]
+        ctx.console.print(
+            f"[green]{t('subagent.policy_set_count', count=parsed['policy'])}[/green]"
+        )
+        return
+
+    if not parsed.get("valid"):
+        ctx.console.print(f"[yellow]{t('subagent.invalid_count', max=MAX_SUBAGENT_COUNT)}[/yellow]")
+        return
+
+    dispatch: dict[str, Any] = {
+        "query": parsed["query"],
+        "subagent_dispatch": {
+            "mode": parsed["mode"],
+            "count": parsed["count"],
+            "explicit": True,
+        },
+    }
+    ctx.state["pending_dispatch"] = dispatch
+
+
+def parse_pi_arg(raw: str) -> dict[str, Any]:
+    """Parse ``/pi`` argument into status or dispatch instruction."""
+    arg = str(raw or "").strip()
+    if not arg:
+        return {"action": "status"}
+    return {"action": "dispatch", "query": arg}
+
+
+def _resolve_multiagent_status(ctx: CommandContext) -> tuple[list[str], dict[str, Any]]:
+    ma = ctx.state.get("multiagent")
+    if isinstance(ma, dict) and (ma.get("specialists") or ma.get("pi_status")):
+        specialists = [str(s) for s in (ma.get("specialists") or []) if s]
+        pi_status = dict(ma.get("pi_status") or {})
+        return specialists, pi_status
+    status = _gw_status(ctx)
+    if isinstance(status, dict) and isinstance(status.get("multiagent"), dict):
+        ctx.state["multiagent"] = status["multiagent"]
+        ma = status["multiagent"]
+        specialists = [str(s) for s in (ma.get("specialists") or []) if s]
+        pi_status = dict(ma.get("pi_status") or {})
+        return specialists, pi_status
+    return [], {}
+
+
+def _cmd_pi(ctx: CommandContext) -> None:
+    """Inspect Gateway-authoritative Pi status or deterministically dispatch task to Pi."""
+    parsed = parse_pi_arg(ctx.arg)
+    action = parsed["action"]
+
+    specialists, pi_status = _resolve_multiagent_status(ctx)
+    gw_installed = bool(pi_status.get("installed", False)) if pi_status else ("pi" in specialists)
+    gw_version = pi_status.get("version") or "installed"
+    gw_exe = pi_status.get("executable") or "pi"
+    gw_reason = str(pi_status.get("reason") or "")
+
+    if action == "status":
+        if "pi" in specialists:
+            ctx.console.print(
+                f"[green]{t('pi.status_ready_line', version=gw_version, path=gw_exe)}[/green]"
+            )
+        else:
+            reason = gw_reason or (t("pi.reason_missing_cli") if not gw_installed else t("pi.reason_disabled"))
+            ctx.console.print(
+                f"[yellow]{t('pi.status_disabled_line', reason=reason)}[/yellow]"
+            )
+        return
+
+    if "pi" not in specialists:
+        hint = t("pi.unavailable_hint")
+        if gw_reason:
+            hint = f"{hint} ({gw_reason})"
+        ctx.console.print(f"[yellow]{hint}[/yellow]")
+        return
+
+    dispatch: dict[str, Any] = {
+        "query": parsed["query"],
+        "specialist_override": "pi",
+    }
+    ctx.state["pending_dispatch"] = dispatch
 
 
 def parse_report_arg(raw: str | dict[str, Any] | None) -> tuple[str, bool]:
@@ -212,32 +345,6 @@ def _cmd_guide(ctx: CommandContext) -> None:
     )
 
 
-def _cmd_expand(ctx: CommandContext) -> None:
-    if ctx.state.get("_last_report_unexpanded") and ctx.state.get("_last_report_markdown"):
-        md = str(ctx.state["_last_report_markdown"])
-        ctx.state["_last_report_unexpanded"] = False
-        if ctx.renderer is not None and hasattr(ctx.renderer, "render_markdown"):
-            ctx.renderer.render_markdown(md)
-        else:
-            from rich.markdown import Markdown
-
-            ctx.console.print(Markdown(md))
-        return
-    ctx.renderer.expand_last_round()
-
-
-def _cmd_thinking(ctx: CommandContext) -> None:
-    if ctx.arg == "off":
-        ctx.renderer.state["thinking_enabled"] = False
-        ctx.console.print("[green]Thinking display off[/green]")
-    elif ctx.arg == "on":
-        ctx.renderer.state["thinking_enabled"] = True
-        ctx.console.print("[green]Thinking display on[/green]")
-    else:
-        current = "on" if ctx.renderer.state["thinking_enabled"] else "off"
-        ctx.console.print(f"[yellow]Usage: /thinking on|off (current: {current})[/yellow]")
-
-
 def _cmd_tools(ctx: CommandContext) -> None:
     status = _gw_status(ctx)
     tools: list[dict[str, Any]] = []
@@ -305,27 +412,6 @@ def _cmd_model(ctx: CommandContext) -> None:
     model_label = model or (matched.get("model") if matched else None) or "default"
     ctx.state["pending_model_switch"] = (provider, model)
     ctx.console.print(f"[green]Model will switch to {provider}/{model_label} next round[/green]")
-
-
-def _cmd_thread(ctx: CommandContext) -> None:
-    raw_sid = ctx.session_id or ctx.state.get("session_id")
-    if raw_sid:
-        sid = str(raw_sid)
-    elif ctx.state.get("gateway_state") in ("offline", "reconnecting", "auth_error"):
-        sid = "(unregistered)"
-    else:
-        sid = "(新会话——发送首条消息后自动创建)"
-    tid = ctx.thread_id or ctx.state.get("thread_id") or "(none)"
-    ctx.console.print(f"[bold #F2F2EE]Session ID:[/bold #F2F2EE] [#F97316]{sid}[/#F97316]")
-    ctx.console.print(f"[bold #F2F2EE]Thread ID:[/bold #F2F2EE] [#F97316]{tid}[/#F97316]")
-    if ctx.session_id:
-        runs = _gw_runs(ctx, ctx.session_id)
-        if runs:
-            ctx.console.print("[bold]Recent runs:[/bold]")
-            for r in runs[:5]:
-                rid = r.get("run_id", "?")
-                st = r.get("status", "?")
-                ctx.console.print(f"  [dim]{rid} ({st})[/dim]")
 
 
 def _cmd_prompt(ctx: CommandContext) -> None:
@@ -955,6 +1041,38 @@ def _cmd_memory(ctx: CommandContext) -> None:
             )
         return
 
+    if sub == "recall":
+        if not rest:
+            ctx.console.print(f"[yellow]{t('usage./memory.recall')}[/yellow]")
+            return
+        try:
+            res = ctx.gateway.recall_memory(q=rest, user_id=user_id, top_k=5)
+        except Exception as exc:
+            ctx.console.print(f"[red]{t('memory.recall_failed', err=exc)}[/red]")
+            return
+        if res is None:
+            msg = _gateway_error_msg(ctx.gateway, t("err.gateway_unreachable"))
+            ctx.console.print(f"[red]{msg}[/red]")
+            return
+        items = res.get("items") or []
+        if not items:
+            ctx.console.print(f"[dim]{t('memory.recall_empty', query=rest)}[/dim]")
+            return
+        ctx.console.print(f"[bold #F97316]{t('memory.recall_header', count=len(items))}[/bold #F97316]")
+        for item in items:
+            mtype = str(item.get("type", "episodic"))
+            score = float(item.get("score", 0.0) or 0.0)
+            sim = float(item.get("similarity", 0.0) or 0.0)
+            strength = float(item.get("strength", 0.0) or 0.0)
+            content = str(item.get("content", "")).replace("\n", " ").strip()
+            ctx.console.print(
+                f"  [#22C55E]{score:.2f}[/#22C55E] "
+                f"[dim](sim={sim:.2f} str={strength:.2f})[/dim] "
+                f"[#F97316][{mtype}][/#F97316] {content}",
+                highlight=False,
+            )
+        return
+
     ctx.console.print(f"[yellow]{t('usage./memory')}[/yellow]")
 
 
@@ -986,11 +1104,8 @@ _registry.register(CommandSpec("/expert", t("cmd./expert.desc"), _cmd_expert))
 _registry.register(CommandSpec("/default", t("cmd./default.desc"), _cmd_default))
 _registry.register(CommandSpec("/report", t("cmd./report.desc"), _cmd_report))
 _registry.register(CommandSpec("/guide", t("cmd./guide.desc"), _cmd_guide))
-_registry.register(CommandSpec("/expand", t("cmd./expand.desc"), _cmd_expand))
-_registry.register(CommandSpec("/thinking", t("cmd./thinking.desc"), _cmd_thinking))
 _registry.register(CommandSpec("/tools", t("cmd./tools.desc"), _cmd_tools))
 _registry.register(CommandSpec("/model", t("cmd./model.desc"), _cmd_model))
-_registry.register(CommandSpec("/thread", t("cmd./thread.desc"), _cmd_thread))
 _registry.register(CommandSpec("/prompt", t("cmd./prompt.desc"), _cmd_prompt))
 _registry.register(CommandSpec("/rounds", t("cmd./rounds.desc"), _cmd_rounds))
 _registry.register(CommandSpec("/effort", t("cmd./effort.desc"), _cmd_effort))
@@ -999,6 +1114,12 @@ _registry.register(CommandSpec("/skill", t("cmd./skill.desc"), _cmd_skill))
 _registry.register(CommandSpec("/mcp", t("cmd./mcp.desc"), _cmd_mcp))
 _registry.register(CommandSpec("/memory", t("cmd./memory.desc"), _cmd_memory))
 _registry.register(CommandSpec("/lang", t("cmd./lang.desc"), _cmd_lang))
+_registry.register(
+    CommandSpec("/subagent", t("cmd./subagent.desc"), _cmd_subagent, expert_only=True)
+)
+_registry.register(
+    CommandSpec("/pi", t("cmd./pi.desc"), _cmd_pi, expert_only=True)
+)
 
 
 def get_registry() -> CommandRegistry:
@@ -1026,6 +1147,9 @@ def handle_command(
     spec = _registry.get(name)
     if spec is None:
         console.print(f"[yellow]Unknown command: {cmd}[/yellow]")
+        return False
+    if spec.expert_only and state.get("mode") != "expert":
+        console.print(f"[yellow]{t('cmd.expert_only_required', cmd=spec.name)}[/yellow]")
         return False
 
     ctx = CommandContext(

@@ -4,6 +4,7 @@ import contextlib
 import fnmatch
 import os
 import re
+import shutil
 import signal
 import subprocess
 from pathlib import Path
@@ -15,7 +16,7 @@ from engram.backend.agents.sandbox.exceptions import (
     SandboxPermissionError,
     SandboxRuntimeError,
 )
-from engram.backend.agents.sandbox.types import GrepMatch
+from engram.backend.agents.sandbox.types import GrepMatch, PathMapping
 from engram.backend.agents.sandbox.utils.search import (
     DEFAULT_LINE_SUMMARY_LENGTH,
     DEFAULT_MAX_FILE_SIZE_BYTES,
@@ -105,6 +106,31 @@ def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
         proc.wait(timeout=5)
 
 
+def _find_windows_bash() -> str | None:
+    """Locate Git Bash on Windows (checking git installation & standard paths; avoiding System32 stub)."""
+    candidates: list[str] = [
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files\Git\usr\bin\bash.exe",
+        r"C:\Program Files (x86)\Git\bin\bash.exe",
+    ]
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        candidates.append(str(Path(local_app) / "Programs" / "Git" / "bin" / "bash.exe"))
+        candidates.append(str(Path(local_app) / "Programs" / "Git" / "usr" / "bin" / "bash.exe"))
+    git_exe = shutil.which("git")
+    if git_exe:
+        git_root = Path(git_exe).resolve().parent.parent
+        candidates.append(str(git_root / "bin" / "bash.exe"))
+        candidates.append(str(git_root / "usr" / "bin" / "bash.exe"))
+    for candidate in candidates:
+        if Path(candidate).is_file():
+            return candidate
+    found = shutil.which("bash")
+    if found and "system32" not in found.lower():
+        return found
+    return None
+
+
 class LocalRuntime:
     """LocalRuntime — subprocess 裸执行 + Python 标准库文件操作。
 
@@ -125,25 +151,30 @@ class LocalRuntime:
         allow_host_bash: bool = True,
         timeout_seconds: float = _EXEC_TIMEOUT_SECONDS,
         working_dir: str | Path | None = None,
+        path_mappings: list[PathMapping] | None = None,
     ) -> None:
         self._allow_host_bash = allow_host_bash
         self._timeout_seconds = timeout_seconds
         self._working_dir: Path | None = (
             Path(working_dir).resolve() if working_dir is not None else None
         )
+        self._path_mappings: list[PathMapping] = list(path_mappings or [])
 
     def exec_command(self, command: str) -> str:
         if not self._allow_host_bash:
             raise SandboxRuntimeError(
                 "host bash is disabled (ENGRAM_SANDBOX_ALLOW_HOST_BASH=false)"
             )
+        child_env = os.environ.copy()
+        child_env.setdefault("PYTHONUTF8", "1")
+        child_env.setdefault("PYTHONIOENCODING", "utf-8")
         popen_kwargs: dict[str, Any] = {
-            "shell": True,
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
             "text": True,
             "encoding": "utf-8",
             "errors": "replace",
+            "env": child_env,
         }
         if self._working_dir is not None:
             if not self._working_dir.exists():
@@ -151,12 +182,21 @@ class LocalRuntime:
             popen_kwargs["cwd"] = str(self._working_dir)
         if os.name == "nt":
             popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            bash_exe = _find_windows_bash()
+            if bash_exe:
+                popen_args: str | list[str] = [bash_exe, "-c", command]
+                popen_kwargs["shell"] = False
+            else:
+                popen_args = command
+                popen_kwargs["shell"] = True
         else:
             popen_kwargs["start_new_session"] = True
+            popen_args = command
+            popen_kwargs["shell"] = True
 
-        proc = subprocess.Popen(command, **popen_kwargs)
+        proc = subprocess.Popen(popen_args, **popen_kwargs)
         try:
-            stdout, _stderr = proc.communicate(timeout=self._timeout_seconds)
+            stdout, stderr = proc.communicate(timeout=self._timeout_seconds)
         except subprocess.TimeoutExpired as exc:
             _terminate_process_tree(proc)
             raise SandboxCommandError(
@@ -165,12 +205,21 @@ class LocalRuntime:
         except BaseException:
             _terminate_process_tree(proc)
             raise
+        out_text = (stdout or "").strip()
+        err_text = (stderr or "").strip()
         if proc.returncode != 0:
+            detail_parts = [f"command failed with exit code {proc.returncode}"]
+            if err_text:
+                detail_parts.append(f"stderr: {err_text[:2000]}")
+            if out_text:
+                detail_parts.append(f"stdout: {out_text[:4000]}")
             raise SandboxCommandError(
-                f"command failed with exit code {proc.returncode}",
+                "\n".join(detail_parts),
                 command=command,
                 exit_code=proc.returncode,
             )
+        if err_text:
+            return f"{out_text}\n[stderr]\n{err_text}" if out_text else f"[stderr]\n{err_text}"
         return stdout or ""
 
     def read_file(self, path: str) -> str:
@@ -218,6 +267,9 @@ class LocalRuntime:
         Phase 3A: 所有条目校验符号链接解析边界，禁止通过 symlink/junction 逃逸列举宿主文件。
         """
         try:
+            virtual_children = self._virtual_parent_children(path)
+            if virtual_children is not None:
+                return virtual_children[:max_entries]
             root = Path(path)
             if not root.exists():
                 raise SandboxFileNotFoundError(
@@ -231,6 +283,22 @@ class LocalRuntime:
             raise SandboxPermissionError(
                 f"permission denied: {path}", path=path, operation="list_dir"
             ) from exc
+
+    def _virtual_parent_children(self, path: str) -> list[str] | None:
+        """List immediate virtual mount names when path is a virtual parent prefix."""
+        if not self._path_mappings:
+            return None
+        norm = path.rstrip("/")
+        prefix = f"{norm}/"
+        children: set[str] = set()
+        for m in self._path_mappings:
+            target = m.container_path.rstrip("/")
+            if target.startswith(prefix):
+                rest = target[len(prefix):]
+                first_seg = rest.split("/", 1)[0]
+                if first_seg:
+                    children.add(first_seg)
+        return sorted(children) if children else None
 
     @staticmethod
     def _scan_bfs(

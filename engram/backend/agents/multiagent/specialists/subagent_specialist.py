@@ -36,3 +36,6 @@ class SubagentSpecialist:
 
     def invoke(self, request: SpecialistRequest) -> SpecialistRawResult:
         return self._runtime.invoke(request)
+
+    async def ainvoke(self, request: SpecialistRequest) -> SpecialistRawResult:
+        return await self._runtime.ainvoke(request)

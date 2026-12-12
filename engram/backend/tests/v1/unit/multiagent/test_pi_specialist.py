@@ -86,19 +86,21 @@ def test_config_pi_fields():
     c = MultiAgentConfig()
     assert hasattr(c, "specialists_pi_provider")
     assert hasattr(c, "specialists_pi_api_key")
+    assert hasattr(c, "specialists_pi_base_url")
     assert hasattr(c, "specialists_pi_auto_install")
     assert hasattr(c, "specialists_pi_model")
     assert hasattr(c, "specialists_pi_thinking_level")
     assert c.specialists_pi_provider == ""
+    assert c.specialists_pi_base_url == ""
     assert c.specialists_pi_auto_install is False
     assert c.specialists_pi_thinking_level == "medium"
 
 
-def test_config_specialists_use_default_subagent_only():
-    """specialists_use 默认仅含 subagent（pi 需显式启用）。"""
+def test_config_specialists_use_default_includes_pi():
+    """specialists_use 默认含 subagent 与 pi（pi 在 CLI 或凭证缺失时自动禁用）。"""
     c = MultiAgentConfig()
-    assert c.specialists_use == ("subagent",)
-    assert "pi" not in c.specialists_use
+    assert c.specialists_use == ("subagent", "pi")
+    assert "pi" in c.specialists_use
 
 
 def test_config_frozen_with_pi_fields():
@@ -165,19 +167,31 @@ def test_bootstrap_pi_not_installed_returns_none(monkeypatch, tmp_path):
     assert result is None  # pi 未装，disabled
 
 
-def test_bootstrap_pi_no_credential_returns_none(monkeypatch):
+def test_bootstrap_pi_no_credential_returns_none(monkeypatch, tmp_path):
     """pi 装了但无凭证 → 返 None（凭证缺失 disabled）。"""
     # mock pi 已装
     monkeypatch.setattr(
         "engram.backend.agents.multiagent.installer.pi_installer.shutil.which",
-        lambda cmd: "/usr/local/bin/pi" if cmd == "pi" else None,
+        lambda cmd: "/usr/local/bin/pi" if cmd in ("pi", "pi.cmd") else None,
     )
-    # 清除所有凭证 env vars
+    monkeypatch.setattr(
+        "engram.backend.agents.multiagent.credentials.pi_credential.shutil.which",
+        lambda cmd: "/usr/local/bin/pi" if cmd in ("pi", "pi.cmd") else None,
+    )
+    monkeypatch.setattr(
+        "engram.backend.agents.multiagent.credentials.pi_credential.PiCredentialProvider._resolve_auth_path",
+        lambda self: tmp_path / "nonexistent-auth.json",
+    )
+    # 清除所有凭证 env vars（含 CUSTOM_* / QWEN_* / ZHIPU_* / ENGRAM_MULTIAGENT_PI_*）
     for var in (
         "DEEPSEEK_API_KEY", "KIMI_API_KEY", "MINIMAX_API_KEY", "XIAOMI_API_KEY",
         "ZAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY",
         "OPENROUTER_API_KEY", "GROQ_API_KEY", "XAI_API_KEY", "MISTRAL_API_KEY",
         "TOGETHER_API_KEY", "PI_CODING_AGENT_DIR",
+        "CUSTOM_API_KEY", "CUSTOM_BASE_URL", "CUSTOM_MODEL",
+        "QWEN_API_KEY", "ZHIPU_API_KEY",
+        "ENGRAM_MULTIAGENT_PI_PROVIDER", "ENGRAM_MULTIAGENT_PI_API_KEY",
+        "ENGRAM_MULTIAGENT_PI_BASE_URL", "ENGRAM_MULTIAGENT_PI_MODEL",
     ):
         monkeypatch.delenv(var, raising=False)
 

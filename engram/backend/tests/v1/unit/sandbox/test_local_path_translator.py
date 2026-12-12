@@ -61,10 +61,13 @@ class TestTranslatePath:
 
 class TestTranslateCommand:
     def test_replace_path_in_command(self, translator: LocalPathTranslator, tmp_path) -> None:
+        from pathlib import Path
+
         cmd = "ls /mnt/engram/user-data/workspace"
         result = translator.translate_command(cmd)
         assert "/mnt/engram/user-data/workspace" not in result
-        assert str((tmp_path / "ws").resolve()) in result
+        translated_arg = result.split(None, 1)[1].strip('"')
+        assert Path(translated_arg).resolve() == (tmp_path / "ws").resolve()
 
     def test_shell_boundary_semicolon(self, translator: LocalPathTranslator) -> None:
         cmd = "ls /mnt/engram/user-data/workspace;echo done"

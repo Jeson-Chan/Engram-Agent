@@ -24,11 +24,12 @@ from engram.backend.agents.multiagent.config import (
 def test_config_defaults():
     c = MultiAgentConfig()
     assert c.enabled is True
-    assert c.specialists_use == ("subagent",)
+    assert c.specialists_use == ("subagent", "pi")
     assert c.max_concurrent == 3
     assert c.max_steps == 50
     assert c.subagent_max_steps == 20
     assert c.specialists_pi_auto_install is False
+    assert c.specialists_pi_base_url == ""
 
 
 def test_load_config_defaults(monkeypatch):
@@ -37,16 +38,21 @@ def test_load_config_defaults(monkeypatch):
         "ENGRAM_MULTIAGENT_SPECIALISTS",
         "ENGRAM_MULTIAGENT_MAX_CONCURRENT",
         "ENGRAM_MULTIAGENT_PI_AUTO_INSTALL",
+        "ENGRAM_MULTIAGENT_PI_BASE_URL",
     ):
         monkeypatch.delenv(var, raising=False)
     c = load_multiagent_config()
     assert c.enabled is True
-    assert c.specialists_use == ("subagent",)
+    assert c.specialists_use == ("subagent", "pi")
     assert c.max_concurrent == 3
     assert c.specialists_pi_auto_install is False
+    assert c.specialists_pi_base_url == ""
 
     monkeypatch.setenv("ENGRAM_MULTIAGENT_MAX_CONCURRENT", "0")
     assert load_multiagent_config().max_concurrent == 1
+
+    monkeypatch.setenv("ENGRAM_MULTIAGENT_PI_BASE_URL", "https://proxy.example.com/v1")
+    assert load_multiagent_config().specialists_pi_base_url == "https://proxy.example.com/v1"
 
 
 def test_config_frozen():

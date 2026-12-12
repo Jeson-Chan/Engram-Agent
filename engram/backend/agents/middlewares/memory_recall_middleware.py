@@ -35,6 +35,25 @@ logger = logging.getLogger(__name__)
 # token 估算：1 token ≈ 4 字符（简化，精确需 tiktoken）
 _CHARS_PER_TOKEN = 4
 
+INJECTED_HUMAN_NAMES: frozenset[str] = frozenset({
+    "memory_recall",
+    "stall_detection",
+    "loop_detection",
+    "reflection",
+    "todo_reminder",
+    "tool_call_guidance",
+    "skill_activation",
+})
+
+
+def _is_injected_message(msg: Any) -> bool:
+    """Return True for middleware-injected HumanMessages hidden from UI."""
+    kwargs = getattr(msg, "additional_kwargs", None)
+    if isinstance(kwargs, dict) and kwargs.get("hide_from_ui"):
+        return True
+    name = getattr(msg, "name", None)
+    return isinstance(name, str) and name in INJECTED_HUMAN_NAMES
+
 
 def _config_value(key: str) -> Any:
     """从当前 LangGraph runnable config 读 configurable 值。
@@ -100,6 +119,9 @@ class MemoryMiddleware(AgentMiddleware):
         if not self._enable_recall:
             return None
 
+        if self._already_recalled_this_turn(state):
+            return None
+
         query = self._extract_query(state)
         if not query:
             return None
@@ -118,8 +140,13 @@ class MemoryMiddleware(AgentMiddleware):
             set_turn_id(None)  # 无召回，清除 turn_id
             return None
 
-        # token budget 裁剪 + 格式化
-        memories_text = self._format_recall(results, self._token_budget)
+        # token budget 裁剪 + 格式化；一条都放不下时不注入空外壳
+        memories_text, kept = self._format_recall_with_kept(results, self._token_budget)
+        if not kept:
+            set_turn_id(None)
+            return None
+
+        self._emit_recall_event(kept)
 
         # 注入 per-call HumanMessage（保护 prompt caching，不进 system prompt）
         return {
@@ -130,10 +157,10 @@ class MemoryMiddleware(AgentMiddleware):
                     additional_kwargs={"hide_from_ui": True},
                 )
             ],
-            # recalled_memories 只 + score + strength），不存全量内容
+            # recalled_memories 只存索引 (id + score + strength)，不存全量内容
             "recalled_memories": [
                 {"id": r.trace.id, "score": r.score, "strength": r.strength}
-                for r in results
+                for r in kept
             ],
         }
 
@@ -151,12 +178,25 @@ class MemoryMiddleware(AgentMiddleware):
         # Layer 4 仅保留 hook，不实现抽取逻辑
         return None
 
-    def _extract_query(self, state: Any) -> str:
-        """从最后一条 user message 提取 query。"""
+    @staticmethod
+    def _already_recalled_this_turn(state: Any) -> bool:
+        """Skip duplicate recall within a single user turn (multi-step tool loops)."""
         messages = state.get("messages", []) or []
-        # 从后往前找最后一条 HumanMessage
         for msg in reversed(messages):
-            if isinstance(msg, HumanMessage):
+            if not isinstance(msg, HumanMessage):
+                continue
+            if getattr(msg, "name", None) == "memory_recall":
+                return True
+            if not _is_injected_message(msg):
+                return False
+        return False
+
+    def _extract_query(self, state: Any) -> str:
+        """从最后一条真实 user message 提取 query（跳过内部注入消息）。"""
+        messages = state.get("messages", []) or []
+        # 从后往前找最后一条真实 HumanMessage
+        for msg in reversed(messages):
+            if isinstance(msg, HumanMessage) and not _is_injected_message(msg):
                 content = msg.content
                 if isinstance(content, str):
                     return content
@@ -168,21 +208,79 @@ class MemoryMiddleware(AgentMiddleware):
                 return str(content)
         return ""
 
-    def _format_recall(self, results: list[RetrievalResult], token_budget: int) -> str:
-        """格式化召回结果 + token budget 裁剪。
+    def _format_recall_with_kept(
+        self, results: list[RetrievalResult], token_budget: int
+    ) -> tuple[str, list[RetrievalResult]]:
+        """Format recalled memories as <recalled_memories> XML within token_budget."""
+        max_chars = max(0, int(token_budget)) * _CHARS_PER_TOKEN
+        closing = "</recalled_memories>"
+        sample_header = f'<recalled_memories count="{len(results)}">'
+        if max_chars <= len(sample_header) + len(closing) + 2:
+            return "", []
 
-       strength] content"，超 token_budget×4 字符截断。
-        """
-        max_chars = token_budget * _CHARS_PER_TOKEN
-        lines: list[str] = ["[Recalled Memories]"]
-        current_len = len(lines[0])
+        body_lines: list[str] = []
+        kept: list[RetrievalResult] = []
+        current_len = len(sample_header) + 1 + len(closing)
         for r in results:
-            line = f"[score={r.score:.2f} strength={r.strength:.2f}] {r.trace.content}"
+            short_id = str(r.trace.id)[:8]
+            mtype = r.trace.type.value if hasattr(r.trace.type, "value") else str(r.trace.type)
+            content = str(r.trace.content).replace("\n", " ").strip()
+            line = (
+                f"- [id={short_id} type={mtype} score={r.score:.2f} "
+                f"strength={r.strength:.2f}] {content}"
+            )
             if current_len + len(line) + 1 > max_chars:
-                break  # 超预算截断
-            lines.append(line)
+                break
+            body_lines.append(line)
+            kept.append(r)
             current_len += len(line) + 1
-        return "\n".join(lines)
+
+        if not kept:
+            return "", []
+        header = f'<recalled_memories count="{len(kept)}">'
+        return "\n".join([header, *body_lines, closing]), kept
+
+    def _format_recall(self, results: list[RetrievalResult], token_budget: int) -> str:
+        """格式化召回结果 + token budget 裁剪。"""
+        text, _kept = self._format_recall_with_kept(results, token_budget)
+        return text
+
+    @staticmethod
+    def _emit_recall_event(kept: list[RetrievalResult]) -> None:
+        """Emit memory_recall custom stream event for TUI/CLI UI."""
+        try:
+            from langgraph.config import get_stream_writer
+
+            writer = get_stream_writer()
+        except Exception:
+            return
+        if not callable(writer):
+            return
+        try:
+            memories = [
+                {
+                    "id": r.trace.id,
+                    "type": (
+                        r.trace.type.value
+                        if hasattr(r.trace.type, "value")
+                        else str(r.trace.type)
+                    ),
+                    "score": round(float(r.score), 3),
+                    "similarity": round(float(r.similarity), 3),
+                    "strength": round(float(r.strength), 3),
+                    "content": str(r.trace.content),
+                }
+                for r in kept
+            ]
+            writer(
+                {
+                    "type": "memory_recall",
+                    "content": f"Recalled {len(memories)} memories",
+                    "memories": memories,
+                }
+            )
+        except Exception:
+            logger.debug("memory_recall custom stream emit failed", exc_info=True)
 
     def _build_turn_id(self, state: Any, runtime: Runtime) -> str:
         """构造 turn_id（traceability C，关联记忆操作到对话轮次）。

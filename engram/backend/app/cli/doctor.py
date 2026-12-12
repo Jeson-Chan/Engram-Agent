@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Mapping
@@ -19,7 +20,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from engram.backend.app.cli.probes import ProbeResult, probe_all
+from engram.backend.app.cli.probes import ProbeResult, probe_all, probe_deployment
 
 CapabilityState = Literal["on", "off", "broken"]
 ConnectivityState = Literal["ok", "fail", "skipped"]
@@ -128,6 +129,9 @@ def build_report(
 ) -> DoctorReport:
     """构建能力矩阵与连通性检查（可注入探测结果供测试）。"""
     probe_results = probes if probes is not None else probe_all(Path(project_root))
+    deployment_probe = _probe(probe_results, "deployment") or probe_deployment()
+    in_docker = deployment_probe.available
+    has_docker_cli = shutil.which("docker") is not None
     capabilities: list[Capability] = []
 
     # ---- 只读 / 计算类 ----
@@ -261,20 +265,57 @@ def build_report(
             "sandbox", "沙箱", "off", "未授权启用（ENGRAM_SANDBOX_USE 为空）",
         ))
     elif sandbox_use == _DOCKER_SANDBOX:
-        docker_probe = _probe(probe_results, "docker")
-        if docker_probe is not None and docker_probe.available:
-            capabilities.append(Capability("sandbox", "沙箱（Docker）", "on", docker_probe.detail))
-        else:
+        sandbox_url = _env("ENGRAM_SANDBOX_URL")
+        if in_docker and not sandbox_url and not has_docker_cli:
             capabilities.append(Capability(
-                "sandbox", "沙箱（Docker）", "broken",
-                docker_probe.detail if docker_probe is not None else "Docker 探测未执行",
-                (docker_probe.fix if docker_probe is not None else "") or "启动 Docker daemon",
+                "sandbox",
+                "沙箱（容器内置 Local）",
+                "on",
+                "容器内无 docker CLI，已自动切换为容器原生 LocalSandboxProvider (profile=container)",
             ))
+        else:
+            import importlib.util
+            import sys
+
+            if "agent_sandbox" in sys.modules:
+                has_sdk = sys.modules["agent_sandbox"] is not None
+            else:
+                try:
+                    has_sdk = importlib.util.find_spec("agent_sandbox") is not None
+                except ValueError:
+                    has_sdk = False
+            if not has_sdk:
+                capabilities.append(Capability(
+                    "sandbox", "沙箱（Docker）", "broken",
+                    "缺少 Python 依赖 agent-sandbox",
+                    "执行 pip install agent-sandbox>=0.0.19",
+                ))
+            elif sandbox_url:
+                capabilities.append(Capability(
+                    "sandbox", "沙箱（Docker Sidecar）", "on",
+                    f"Sidecar 直连：{sandbox_url}",
+                ))
+            else:
+                docker_probe = _probe(probe_results, "docker")
+                if docker_probe is not None and docker_probe.available:
+                    capabilities.append(Capability("sandbox", "沙箱（Docker）", "on", docker_probe.detail))
+                else:
+                    capabilities.append(Capability(
+                        "sandbox", "沙箱（Docker）", "broken",
+                        docker_probe.detail if docker_probe is not None else "Docker 探测未执行",
+                        (docker_probe.fix if docker_probe is not None else "") or "启动 Docker daemon",
+                    ))
     elif sandbox_use == _LOCAL_SANDBOX:
         bash = _env("ENGRAM_SANDBOX_ALLOW_HOST_BASH", "true").lower() != "false"
+        raw_profile = _env("ENGRAM_SANDBOX_LOCAL_PROFILE", "dev").lower()
+        profile = "container" if raw_profile == "container" else "dev"
         capabilities.append(Capability(
             "sandbox", "沙箱（Local）", "on",
-            "允许宿主机 bash（无隔离）" if bash else "仅非 bash 工具（已禁用宿主机 bash）",
+            (
+                f"profile={profile} · 允许宿主机 bash"
+                if bash
+                else f"profile={profile} · 仅非 bash 工具（已禁用 bash）"
+            ),
         ))
     else:
         capabilities.append(Capability(
@@ -308,11 +349,16 @@ def build_report(
         unconfigured_detail="未配置（Markdown 记忆）",
     ))
     docker_result = _probe(probe_results, "docker")
-    connectivity.append(Connectivity(
-        "docker", "Docker",
-        "ok" if docker_result is not None and docker_result.available else "fail",
-        docker_result.detail if docker_result is not None else "探测未执行",
-    ))
+    if in_docker and not has_docker_cli:
+        connectivity.append(Connectivity(
+            "docker", "Docker", "skipped", "容器内使用原生沙箱，无需 docker CLI",
+        ))
+    else:
+        connectivity.append(Connectivity(
+            "docker", "Docker",
+            "ok" if docker_result is not None and docker_result.available else "fail",
+            docker_result.detail if docker_result is not None else "探测未执行",
+        ))
     mcp_result = _probe(probe_results, "mcp_config")
     if not _env_true("ENGRAM_MCP_ENABLED"):
         connectivity.append(Connectivity("mcp", "MCP", "skipped", "未授权启用"))
@@ -329,8 +375,7 @@ def build_report(
         node_result.detail if node_result is not None else "探测未执行",
     ))
 
-    deployment_probe = _probe(probe_results, "deployment")
-    deployment = "docker" if (deployment_probe is not None and deployment_probe.available) else "venv"
+    deployment = "docker" if in_docker else "venv"
 
     return DoctorReport(tuple(capabilities), tuple(connectivity), deployment=deployment)
 

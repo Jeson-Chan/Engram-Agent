@@ -102,14 +102,17 @@ def _classify_exception(exc: Exception) -> str:
     return "unknown"
 
 
-def _classify_business_failure(text: str) -> str | None:
+def _classify_business_failure(text: str, *, tool_name: str = "") -> str | None:
     """F5：HTTP 200 但内容含业务失败特征。
 
     只扫前 500 字 + 长 payload 白名单：搜索/抓取成功的长正文里出现
     "blocked / 403 / No results found" 往往只是引用内容，不能算工具失败
     （2026-11-20 线上一次 run 误判 5 次）。长 payload 仅当开头像
     {"error": ...} 错误信封时才按失败处理。
+    `bash` 命令退出版正常（exit 0）时正文出现 "0 results"/"403" 等不应误判为工具失败。
     """
+    if tool_name == "bash":
+        return None
     head = text[:_BUSINESS_SCAN_CHARS]
     is_error_payload = '"error"' in head.lower()
     if len(text) > _BUSINESS_PAYLOAD_CHARS and not is_error_payload:
@@ -125,7 +128,7 @@ def _reason_for(error_type: str) -> str:
     return _REASON_MAP.get(error_type, "未知错误")
 
 
-def _is_failure(result: Any) -> tuple[str, str] | None:
+def _is_failure(result: Any, *, tool_name: str = "") -> tuple[str, str] | None:
     """判断工具结果是否失败。返回 (error_type, reason) 或 None。
 
     - ToolMessage status="error" → 按内容/异常推断
@@ -140,7 +143,7 @@ def _is_failure(result: Any) -> tuple[str, str] | None:
                 return et, _reason_for(et)
         return "unknown", _reason_for("unknown")
     text = _result_text(result)
-    biz = _classify_business_failure(text)
+    biz = _classify_business_failure(text, tool_name=tool_name)
     if biz:
         return biz, _reason_for(biz)
     # 检测工具返回的 error JSON（如 ddg {"error": "Search failed: ..."}），只看头部
@@ -269,7 +272,7 @@ class ToolCallMiddleware(AgentMiddleware):
                 status="error",
             )
         else:
-            fail = _is_failure(result)
+            fail = _is_failure(result, tool_name=tool_name)
             if fail:
                 error_type, reason = fail
                 kind = "failure"

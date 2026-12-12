@@ -754,3 +754,25 @@ class TestIdleChecker:
         p._cleanup_idle()
 
         p._backend.destroy.assert_not_called()
+
+
+class TestExternalSidecarMode:
+    def test_sidecar_url_connects_without_docker_create_or_destroy(self) -> None:
+        from engram.backend.agents.sandbox.integration.config import SandboxConfig
+
+        cfg = SandboxConfig(sandbox_url="http://sandbox:8080", idle_timeout=0)
+        with patch(
+            "engram.backend.agents.sandbox.docker.docker_sandbox_provider.wait_for_sandbox_ready",
+            return_value=True,
+        ):
+            p = _make_provider(sandbox_config=cfg, idle_timeout=0)
+            p._backend.create = MagicMock()
+            p._backend.destroy = MagicMock()
+            sid = p.acquire("t-sidecar")
+            info = p.get_sandbox_info(sid)
+            assert info is not None
+            assert info.sandbox_url == "http://sandbox:8080"
+            p._backend.create.assert_not_called()
+            p.release(sid)
+            p.shutdown()
+            p._backend.destroy.assert_not_called()

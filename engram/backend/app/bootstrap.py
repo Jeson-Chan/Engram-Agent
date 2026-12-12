@@ -114,6 +114,7 @@ class AppRuntime:
     memory_worker: Any = None
     startup_warnings: list[str] = field(default_factory=list)
     _runtime_holder: list[Any] | None = field(default=None, repr=False)
+    _subagent_factory: Any = field(default=None, repr=False)
 
     def run_question(
         self,
@@ -147,7 +148,9 @@ class AppRuntime:
                     except Exception:
                         pass
 
-    def switch_expert_mode(self, expert_mode: bool) -> AppRuntime:
+    def switch_expert_mode(
+        self, expert_mode: bool, *, update_holder: bool = True
+    ) -> AppRuntime:
         """切换 expert 模式，精准重建受影响部分，保留 thread 连续性。
 
         重建：config + run_manager + leader_agent（依赖 expert_mode 编译参数）。
@@ -208,8 +211,9 @@ class AppRuntime:
             memory_worker=self.memory_worker or get_memory_worker(),
             startup_warnings=list(self.startup_warnings),
             _runtime_holder=self._runtime_holder,
+            _subagent_factory=self._subagent_factory,
         )
-        if self._runtime_holder is not None:
+        if update_holder and self._runtime_holder is not None:
             self._runtime_holder[0] = new_runtime
         return new_runtime
 
@@ -312,12 +316,15 @@ class AppRuntime:
             memory_worker=self.memory_worker or get_memory_worker(),
             startup_warnings=list(self.startup_warnings),
             _runtime_holder=self._runtime_holder,
+            _subagent_factory=self._subagent_factory,
         )
         if self._runtime_holder is not None:
             self._runtime_holder[0] = new_runtime
         return new_runtime
 
-    def switch_model(self, provider: str, model: str | None = None) -> AppRuntime:
+    def switch_model(
+        self, provider: str, model: str | None = None, *, update_holder: bool = True
+    ) -> AppRuntime:
         """热切换 LLM provider/model。重建 researcher+reporter model + capability_registry
         + leader_agent，保留 thread_id / thread_dir / thread_journal / mcp_manager /
         artifact_server / skill_manager / sandbox_provider（checkpointer state 跨切换连续）。
@@ -382,10 +389,210 @@ class AppRuntime:
             memory_worker=self.memory_worker or get_memory_worker(),
             startup_warnings=list(self.startup_warnings),
             _runtime_holder=self._runtime_holder,
+            _subagent_factory=self._subagent_factory,
         )
-        if self._runtime_holder is not None:
+        if update_holder and self._runtime_holder is not None:
             self._runtime_holder[0] = new_runtime
         return new_runtime
+
+    def rebuild_leader_agent(self, *, update_holder: bool = True) -> AppRuntime:
+        """Rebuild LeaderAgent graph from current runtime state without resetting thread continuity."""
+        new_leader = make_lead_agent(
+            expert_mode=self.config.runtime.expert_mode,
+            capability_registry=self.capability_registry,
+            context_governance=self.config.context_governance,
+            sandbox_provider=getattr(self.capability_registry, "sandbox_provider", None),
+            artifact_server=self.artifact_server,
+            mcp_audit_middleware=self.mcp_manager.get_audit_middleware() if self.mcp_manager else None,
+            skill_injection_middleware=self.skill_manager.get_injection_middleware() if self.skill_manager else None,
+            skill_metrics_middleware=self.skill_manager.get_metrics_middleware() if self.skill_manager else None,
+            specialist_tools=list(self.multiagent_setup.specialist_tools) if self.multiagent_setup else None,
+            orchestration_middleware=self.multiagent_setup.orchestration_middleware if self.multiagent_setup else None,
+            memory_provider=getattr(self.capability_registry, "memory_provider", None),
+            memory_config=self.config.memory,
+            memory_worker=self.memory_worker or get_memory_worker(),
+        )
+        new_runtime = replace(self, leader_agent=new_leader)
+        if update_holder and self._runtime_holder is not None:
+            self._runtime_holder[0] = new_runtime
+        return new_runtime
+
+    def reload_from_env(self, updates: dict[str, str]) -> tuple[AppRuntime, dict[str, Any]]:
+        """Apply updated env keys in-process and hot-reload affected capabilities safely."""
+        import os
+
+        for key, value in updates.items():
+            if value == "":
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+        restart_only_keys = {
+            "ENGRAM_CHECKPOINT_DSN",
+            "ENGRAM_CHECKPOINT_SQLITE_PATH",
+            "ENGRAM_RUNS_PG_DSN",
+            "ENGRAM_MEMORY_PG_DSN",
+            "ENGRAM_REDIS_URL",
+            "ENGRAM_GATEWAY_HOST",
+            "ENGRAM_GATEWAY_PORT",
+            "ENGRAM_GATEWAY_AUTH_TOKEN",
+        }
+        changed = set(updates.keys())
+        restart_required_keys = sorted(k for k in changed if k in restart_only_keys)
+        reloaded: list[str] = []
+
+        expert_mode = self.config.runtime.expert_mode
+        new_config = load_config(expert_mode=expert_mode)
+        logs_root = Path(new_config.runtime.logs_root)
+        if not logs_root.is_absolute():
+            logs_root = _PROJECT_ROOT / logs_root
+        new_config = replace(
+            new_config,
+            runtime=replace(new_config.runtime, logs_root=str(logs_root)),
+        )
+        new_config = _resolve_relative_paths(new_config)
+
+        new_registry = self.capability_registry
+        new_tools = dict(getattr(new_registry, "tools", {}) or {})
+        new_models = dict(getattr(new_registry, "models", {}) or {})
+        new_model_name = self.researcher_model_name
+        new_sb_provider = getattr(new_registry, "sandbox_provider", None)
+        new_ma_setup = self.multiagent_setup
+        new_ma_config = self.multiagent_config
+        new_mem_provider = getattr(new_registry, "memory_provider", None)
+        new_mem_worker = self.memory_worker or get_memory_worker()
+        new_warnings = list(self.startup_warnings)
+        rebuild_leader = False
+
+        if "TAVILY_API_KEY" in changed:
+            reloaded.append("tavily")
+
+        if "ENGRAM_LOCALE" in changed:
+            reloaded.append("locale")
+
+        llm_key_changed = any(
+            k == "ENGRAM_PROVIDER" or k.endswith(("_API_KEY", "_BASE_URL", "_MODEL"))
+            for k in changed
+            if k != "TAVILY_API_KEY" and not k.startswith("ENGRAM_MULTIAGENT_PI_")
+        )
+        if llm_key_changed:
+            try:
+                from engram.backend.agents.config.model_router import ModelRouter
+
+                router = ModelRouter()
+                res_m = router.build_model("researcher")
+                rep_m = router.build_model("reporter")
+                new_models["researcher"] = res_m
+                new_models["reporter"] = rep_m
+                new_model_name = "routed:" + ",".join(router.chain_names("researcher"))
+                reloaded.append("models")
+                rebuild_leader = True
+            except Exception as exc:
+                logger.warning("Hot model reload failed: %s", exc)
+                new_warnings.append(f"model hot-reload skipped: {exc}")
+
+        sandbox_changed = any(k.startswith("ENGRAM_SANDBOX_") for k in changed)
+        if sandbox_changed:
+            from engram.backend.agents.agent_tools.available import SANDBOX_TOOL_NAMES
+            from engram.backend.agents.sandbox.integration.tools import make_sandbox_tools
+
+            if new_sb_provider is not None and hasattr(new_sb_provider, "shutdown"):
+                try:
+                    new_sb_provider.shutdown()
+                except Exception:
+                    pass
+            new_sb_provider = _load_sandbox_provider(new_config)
+            for tname in list(new_tools.keys()):
+                if tname in SANDBOX_TOOL_NAMES:
+                    new_tools.pop(tname, None)
+            if new_sb_provider is not None:
+                sb_tools = make_sandbox_tools(
+                    new_sb_provider,
+                    allow_host_bash=getattr(new_config.sandbox, "allow_host_bash", True),
+                )
+                for st in sb_tools:
+                    new_tools[st.name] = st
+            reloaded.append("sandbox")
+            rebuild_leader = True
+
+        ma_changed = sandbox_changed or llm_key_changed or any(
+            k.startswith("ENGRAM_MULTIAGENT_") or k.startswith("PI_") or k.endswith("_API_KEY")
+            for k in changed
+        )
+        if ma_changed and self._subagent_factory is not None:
+            new_ma_config = load_multiagent_config()
+            new_ma_setup = setup_multiagent(
+                new_ma_config,
+                agent_factory=self._subagent_factory,
+                sandbox_provider=new_sb_provider,
+            )
+            reloaded.append("multiagent")
+            rebuild_leader = True
+
+        mem_changed = any(
+            k in ("ENGRAM_MEMORY_USE", "ENGRAM_MEMORY_PHASE2_ENABLED", "ENGRAM_MEMORY_PHASE2_TURNS")
+            for k in changed
+        )
+        if mem_changed:
+            set_memory_config(new_config.memory)
+            if "ENGRAM_MEMORY_USE" in changed:
+                try:
+                    new_mem_provider = _load_memory_provider(new_config)
+                    new_tools.pop("save_memory", None)
+                    if new_mem_provider is not None:
+                        from engram.backend.agents.agent_tools.builtin.save_memory import (
+                            make_save_memory_tool,
+                        )
+
+                        save_mem = make_save_memory_tool(new_mem_provider)
+                        new_tools["save_memory"] = save_mem
+                except Exception as exc:
+                    logger.warning("Memory hot-reload failed: %s", exc)
+                    restart_required_keys.append("ENGRAM_MEMORY_USE")
+            reloaded.append("memory")
+            rebuild_leader = True
+
+        new_registry = CapabilityRegistry(
+            models=new_models,
+            tools=new_tools,
+            reporter=new_registry.reporter,
+            artifact_store=new_registry.artifact_store,
+            sandbox_provider=new_sb_provider,
+            skill_store=new_registry.skill_store,
+            specialist_registry=new_ma_setup.specialist_registry if new_ma_setup else None,
+            subagent_provider=new_ma_setup.subagent_provider if new_ma_setup else None,
+            memory_provider=new_mem_provider,
+        )
+
+        new_runtime = replace(
+            self,
+            config=new_config,
+            capability_registry=new_registry,
+            run_manager=RunManager(
+                new_config,
+                run_store=getattr(self.run_manager, "run_store", None),
+            ),
+            researcher_model_name=new_model_name,
+            multiagent_setup=new_ma_setup,
+            multiagent_config=new_ma_config,
+            memory_worker=new_mem_worker,
+            startup_warnings=new_warnings,
+        )
+        if rebuild_leader:
+            new_runtime = new_runtime.rebuild_leader_agent(update_holder=False)
+
+        if self._runtime_holder is not None:
+            self._runtime_holder[0] = new_runtime
+        self.thread_journal.append("config.reloaded", {
+            "changed_keys": sorted(changed),
+            "reloaded": reloaded,
+            "restart_required_keys": sorted(set(restart_required_keys)),
+        })
+        return new_runtime, {
+            "reloaded": reloaded,
+            "restart_required": bool(restart_required_keys),
+            "restart_required_keys": sorted(set(restart_required_keys)),
+        }
 
 
 def _load_sandbox_provider(config: AppConfig) -> Any:
@@ -420,13 +627,28 @@ def _build_path_mappings(sandbox_config: Any) -> list:
     """从 config 构造 PathMapping 列表。路径锚定 .engram/sandbox/local/（类型分层）。"""
     from engram.backend.agents.sandbox.types import PathMapping
 
-    sandbox_root = _PROJECT_ROOT / ".engram" / "sandbox" / "local"
+    raw_storage = getattr(sandbox_config, "storage_path", "") if sandbox_config else ""
+    storage_path = raw_storage.strip() if isinstance(raw_storage, str) else ""
+    sandbox_root = Path(storage_path).resolve() if storage_path else (_PROJECT_ROOT / ".engram" / "sandbox" / "local")
     mappings = [
         PathMapping("/mnt/engram/user-data/workspace", str(sandbox_root / "workspace")),
         PathMapping("/mnt/engram/user-data/uploads", str(sandbox_root / "uploads")),
         PathMapping("/mnt/engram/user-data/outputs", str(sandbox_root / "outputs")),
     ]
-    for mount in sandbox_config.mounts:
+    raw_mount = getattr(sandbox_config, "workspace_mount", "") if sandbox_config else ""
+    workspace_mount = raw_mount.strip() if isinstance(raw_mount, str) else ""
+    if workspace_mount:
+        mount_path = Path(workspace_mount).expanduser()
+        if not mount_path.is_absolute():
+            mount_path = (_PROJECT_ROOT / mount_path).resolve()
+        else:
+            mount_path = mount_path.resolve()
+        if mount_path.exists():
+            raw_target = getattr(sandbox_config, "workspace_mount_target", "") if sandbox_config else ""
+            target = (raw_target.strip() if isinstance(raw_target, str) else "") or "/mnt/engram/project"
+            read_only = bool(getattr(sandbox_config, "workspace_mount_read_only", False) is True)
+            mappings.append(PathMapping(target, str(mount_path), read_only))
+    for mount in getattr(sandbox_config, "mounts", ()) or ():
         mappings.append(PathMapping(mount.container_path, mount.host_path, mount.read_only))
     return mappings
 
@@ -736,6 +958,7 @@ def bootstrap_runtime(
 
     # Multi-Agent orchestration 装配 — enabled=false 时返空 setup（lead agent 行为不变）
     ma_config = load_multiagent_config()
+    ma_setup: MultiAgentSetup | None = None
     runtime_holder: list[Any] = [None]
     registry: CapabilityRegistry | None = None
 
@@ -774,18 +997,9 @@ def bootstrap_runtime(
             if active_rt is not None
             else None
         ) or ma_config
-        active_expert = bool(
-            getattr(getattr(active_config, "runtime", None), "expert_mode", expert_mode)
-        )
         active_sandbox = getattr(active_registry, "sandbox_provider", sandbox_provider)
-        active_artifact_server = (
-            active_rt.artifact_server if active_rt is not None else artifact_server
-        )
         active_mcp_mgr = (
             active_rt.mcp_manager if active_rt is not None else mcp_manager
-        )
-        active_skill_mgr = (
-            active_rt.skill_manager if active_rt is not None else skill_manager
         )
         tool_groups = tuple(
             getattr(active_ma_config, "subagent_tool_groups", ("core",))
@@ -800,40 +1014,61 @@ def bootstrap_runtime(
             if ("all" in groups_set or "mcp" in groups_set)
             else None
         )
-        active_skill_inj = (
-            active_skill_mgr.get_injection_middleware()
-            if active_skill_mgr is not None
-            else skill_injection_middleware
-        )
-        active_skill_metrics = (
-            active_skill_mgr.get_metrics_middleware()
-            if active_skill_mgr is not None
-            else skill_metrics_middleware
-        )
         filtered_registry = _filter_registry_for_subagent(
             active_registry, tool_groups
         )
 
-        return make_lead_agent(
-            expert_mode=active_expert,
+        ma_setup_ref = (
+            active_rt.multiagent_setup if active_rt is not None else ma_setup
+        )
+        sub_orch_mw: Any = None
+        if ma_setup_ref is not None and ma_setup_ref.specialist_tools:
+            pi_tool = next(
+                (
+                    t
+                    for t in ma_setup_ref.specialist_tools
+                    if getattr(t, "name", None) == "delegate_to_pi"
+                ),
+                None,
+            )
+            if pi_tool is not None:
+                from engram.backend.agents.multiagent.middleware import (
+                    OrchestrationMiddleware,
+                )
+                from engram.backend.agents.multiagent.registry import (
+                    SpecialistRegistry,
+                )
+
+                new_tools = dict(filtered_registry.tools or {})
+                new_tools["delegate_to_pi"] = pi_tool
+                sub_spec_reg = SpecialistRegistry()
+                parent_spec_reg = ma_setup_ref.specialist_registry
+                if parent_spec_reg is not None and "pi" in parent_spec_reg:
+                    sub_spec_reg.register(parent_spec_reg.get("pi"))
+                filtered_registry = replace(
+                    filtered_registry,
+                    tools=new_tools,
+                    specialist_registry=sub_spec_reg,
+                )
+                sub_orch_mw = OrchestrationMiddleware(
+                    metrics_store=ma_setup_ref.metrics_store
+                )
+
+        from engram.backend.agents.leader.factory import make_subagent_agent
+
+        return make_subagent_agent(
             capability_registry=filtered_registry,
             context_governance=active_config.context_governance,
             sandbox_provider=active_sandbox,
-            artifact_server=active_artifact_server,
             mcp_audit_middleware=active_mcp_audit,
-            skill_injection_middleware=active_skill_inj,
-            skill_metrics_middleware=active_skill_metrics,
-            specialist_tools=None,              # leaf 不能再 delegate
-            orchestration_middleware=None,     # leaf 不挂 OrchestrationMiddleware
-            memory_provider=None,              # leaf 隔离上下文，不挂载 save_memory
-            memory_config=None,
-            memory_worker=None,
-            checkpointer=InMemorySaver(),       # 跨循环安全（见 docstring）
+            orchestration_middleware=sub_orch_mw,
+            checkpointer=InMemorySaver(),
         )
 
     ma_setup = setup_multiagent(
         ma_config,
         agent_factory=_subagent_factory,
+        sandbox_provider=sandbox_provider,
     )
 
     # 同步 AppConfig.memory → 全局单例（middleware/worker/manager 从 get_memory_config() 取）
@@ -929,6 +1164,7 @@ def bootstrap_runtime(
         memory_worker=memory_worker,
         startup_warnings=startup_warnings,
         _runtime_holder=runtime_holder,
+        _subagent_factory=_subagent_factory,
     )
     runtime_holder[0] = runtime
     return runtime

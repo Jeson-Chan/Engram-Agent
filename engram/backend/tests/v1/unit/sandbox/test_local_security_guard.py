@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from engram.backend.agents.sandbox.contracts import SecurityGuard
@@ -19,7 +21,7 @@ def guard() -> LocalSecurityGuard:
         PathMapping("/mnt/engram/user-data/workspace", "/tmp/ws"),
         PathMapping("/mnt/engram/skills", "/tmp/skills", read_only=True),
     ]
-    return LocalSecurityGuard(mappings)
+    return LocalSecurityGuard(mappings, profile="container")
 
 
 class TestValidatePath:
@@ -54,8 +56,10 @@ class TestValidateCommand:
         guard.validate_command("ls /mnt/engram/user-data/workspace")
 
     def test_outside_whitelist_rejected(self, guard: LocalSecurityGuard) -> None:
-        with pytest.raises(SandboxPermissionError, match="not in whitelist"):
+        with pytest.raises(SandboxPermissionError, match="sensitive"):
             guard.validate_command("cat /etc/passwd")
+        with pytest.raises(SandboxPermissionError, match="not in whitelist"):
+            guard.validate_command("cat /var/log/syslog")
 
     def test_system_path_bin_pass(self, guard: LocalSecurityGuard) -> None:
         guard.validate_command("ls /bin/bash")
@@ -144,3 +148,111 @@ class TestNoMaskOutput:
 class TestProtocolConformance:
     def test_is_security_guard(self, guard: LocalSecurityGuard) -> None:
         assert isinstance(guard, SecurityGuard)
+
+
+class TestProfiledGuard:
+    def test_dev_profile_allows_python_and_cd_inside_mount(self) -> None:
+        g = LocalSecurityGuard(
+            [PathMapping("/mnt/engram/user-data/workspace", "/tmp/ws")],
+            profile="dev",
+        )
+        g.validate_command("cd /mnt/engram/user-data/workspace && python -c 'print(1)'")
+        g.validate_command("git status")
+
+    def test_dev_profile_allows_host_local_paths_and_blocks_sensitive(self, tmp_path: Path) -> None:
+        from engram.backend.agents.sandbox.translators.local_path_translator import (
+            LocalPathTranslator,
+        )
+
+        mappings = [PathMapping("/mnt/engram/user-data/workspace", str(tmp_path / "ws"))]
+        g = LocalSecurityGuard(mappings, profile="dev")
+        translator = LocalPathTranslator(mappings, allow_host_paths=True)
+
+        target_file = tmp_path / "host_out.txt"
+        g.validate_path(str(target_file), write=True)
+        assert translator.to_host(str(target_file)) == str(target_file.resolve())
+
+        win_drive = r"D:\MyProject\custom\output.py"
+        g.validate_path(win_drive, write=True)
+
+        for bad in (
+            "/etc/passwd",
+            "/etc/shadow",
+            r"C:\Windows\System32\drivers\etc\hosts",
+            r"C:\Windows\win.ini",
+            "~/.ssh/id_rsa",
+            str(tmp_path / ".aws" / "credentials"),
+        ):
+            with pytest.raises(SandboxPermissionError, match="sensitive"):
+                g.validate_path(bad, write=False)
+
+    def test_dev_profile_still_blocks_redlines_and_sensitive_paths(self) -> None:
+        g = LocalSecurityGuard(
+            [PathMapping("/mnt/engram/user-data/workspace", "/tmp/ws")],
+            profile="dev",
+        )
+        with pytest.raises(SandboxPermissionError, match="rm -rf /"):
+            g.validate_command("rm -rf /")
+        with pytest.raises(SandboxPermissionError, match="traversal"):
+            g.validate_command("cat ../secret.txt")
+        with pytest.raises(SandboxPermissionError, match="sensitive"):
+            g.validate_command("cat .ssh/id_rsa")
+        with pytest.raises(SandboxPermissionError, match="dev sandbox"):
+            g.validate_command("curl http://example.com")
+
+    def test_virtual_parent_list_dir_allowed_readonly(self, guard: LocalSecurityGuard) -> None:
+        guard.validate_path("/mnt/engram/user-data", write=False)
+        guard.validate_command("ls /mnt/engram/user-data")
+        with pytest.raises(SandboxPermissionError):
+            guard.validate_path("/mnt/engram/user-data", write=True)
+
+    def test_quote_aware_commands_dev_null_and_env_prefix(self, tmp_path: Path) -> None:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        mappings = [PathMapping("/mnt/engram/user-data/workspace", str(ws))]
+        container_guard = LocalSecurityGuard(mappings, profile="container")
+        dev_guard = LocalSecurityGuard(mappings, profile="dev")
+
+        # Quoted semicolons, pipes, regexes, /dev/null, inline env prefix, .exe, eval/source in non-cmd positions
+        for cmd in (
+            'python -c "import os; print(os.getcwd())"',
+            'grep -E "foo|bar" file.txt',
+            "sed 's/a/b/; s/c/d/' file.txt",
+            "ls engram/backend/agents/skill/eval",
+            'grep "source" report.md',
+            'git log --grep="exec" -n 5',
+            'find /mnt/engram/user-data/workspace -name "*.py" 2>/dev/null',
+            "PYTHONPATH=. pytest -q",
+            "python.exe -V",
+            'grep "\\d+" file.txt',
+            'grep "// TODO" main.ts',
+            'echo "<div>/foo</div>"',
+        ):
+            container_guard.validate_command(cmd)
+            dev_guard.validate_command(cmd)
+
+        # Windows backslash paths preserved cleanly in dev mode
+        dev_guard.validate_command(r"mkdir C:\temp\engram_out")
+        dev_guard.validate_command(r"cat D:\MyProject\custom\foo.py")
+
+        # True command-position eval / exec / source still blocked
+        for bad_cmd in ("eval 'rm -rf /'", "source /tmp/evil.sh", "exec /bin/sh"):
+            with pytest.raises(SandboxPermissionError):
+                dev_guard.validate_command(bad_cmd)
+
+    def test_configurable_allowed_and_blocked_commands(self, tmp_path: Path) -> None:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        mappings = [PathMapping("/mnt/engram/user-data/workspace", str(ws))]
+        g = LocalSecurityGuard(
+            mappings,
+            profile="dev",
+            allowed_commands=("docker", "kubectl"),
+            blocked_commands=("git", "curl"),
+        )
+        g.validate_command("docker ps")
+        g.validate_command("kubectl get pods")
+        with pytest.raises(SandboxPermissionError, match="ENGRAM_SANDBOX_BLOCKED_COMMANDS"):
+            g.validate_command("git status")
+        with pytest.raises(SandboxPermissionError, match="ENGRAM_SANDBOX_BLOCKED_COMMANDS"):
+            g.validate_command("curl http://example.com")

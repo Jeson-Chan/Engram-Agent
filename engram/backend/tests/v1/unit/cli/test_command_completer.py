@@ -101,10 +101,9 @@ def test_hint_candidates_are_not_insertable():
     assert _completions(c, "/help ") == []
 
 
-def test_memory_mcp_thinking_lang_report_completer():
+def test_memory_mcp_lang_report_completer():
     c = SlashCommandCompleter(get_registry())
-    assert _completions(c, "/memory ") == ["save", "consolidate", "stats"]
+    assert _completions(c, "/memory ") == ["save", "consolidate", "stats", "recall"]
     assert _completions(c, "/mcp ") == ["list", "reload"]
-    assert _completions(c, "/thinking ") == ["on", "off"]
     assert _completions(c, "/lang ") == ["zh", "en"]
     assert _completions(c, "/report ") == ["--full"]

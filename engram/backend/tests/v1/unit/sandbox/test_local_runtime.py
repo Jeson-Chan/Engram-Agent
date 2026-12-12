@@ -242,3 +242,44 @@ class TestDownloadUpdate:
 class TestClose:
     def test_close_noop(self, runtime: LocalRuntime) -> None:
         runtime.close()
+
+
+class TestPhase1Enhancements:
+    def test_stderr_preserved_on_failure(self, runtime: LocalRuntime) -> None:
+        from engram.backend.agents.sandbox.exceptions import SandboxCommandError
+
+        with pytest.raises(SandboxCommandError) as exc_info:
+            runtime.exec_command("python -c \"import sys; sys.stderr.write('boom_err\\n'); sys.exit(2)\"")
+        assert "boom_err" in str(exc_info.value)
+
+    def test_virtual_parent_children_listed(self, tmp_path) -> None:
+        from engram.backend.agents.sandbox.types import PathMapping
+
+        rt = LocalRuntime(
+            path_mappings=[
+                PathMapping("/mnt/engram/user-data/workspace", str(tmp_path / "ws")),
+                PathMapping("/mnt/engram/user-data/outputs", str(tmp_path / "out")),
+            ]
+        )
+        assert rt.list_dir("/mnt/engram/user-data") == ["outputs", "workspace"]
+
+    def test_find_windows_bash_derives_from_git_location(self, tmp_path: Path, monkeypatch) -> None:
+        from engram.backend.agents.sandbox.runtimes import local_runtime as lr_mod
+
+        git_root = tmp_path / "Git"
+        (git_root / "cmd").mkdir(parents=True)
+        (git_root / "bin").mkdir(parents=True)
+        git_exe = git_root / "cmd" / "git.exe"
+        bash_exe = git_root / "bin" / "bash.exe"
+        git_exe.write_text("", encoding="utf-8")
+        bash_exe.write_text("", encoding="utf-8")
+
+        real_is_file = Path.is_file
+        monkeypatch.setattr(
+            Path,
+            "is_file",
+            lambda p: p == bash_exe or (False if "Program Files" in str(p) else real_is_file(p)),
+        )
+        monkeypatch.setattr(lr_mod.shutil, "which", lambda name: str(git_exe) if name == "git" else None)
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "empty_local"))
+        assert lr_mod._find_windows_bash() == str(bash_exe)

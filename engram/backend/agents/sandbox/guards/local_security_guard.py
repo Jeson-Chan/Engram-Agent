@@ -1,21 +1,23 @@
 from __future__ import annotations
 
 import re
-import shlex
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 from engram.backend.agents.sandbox.exceptions import SandboxPermissionError
 from engram.backend.agents.sandbox.types import PathMapping
 
 _SYSTEM_PATH_PREFIXES = ("/bin/", "/usr/", "/lib/")
+_SAFE_DEVICE_PATHS = frozenset({"/dev/null"})
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
-_SHELL_SPLIT_RE = re.compile(r"[;&|<>()]+")
-_SHELL_SEGMENT_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||[;|\n])\s*")
+_WINDOWS_ABS_DRIVE_RE = re.compile(r"^[A-Za-z]:[/\\]")
 _REDIRECT_PREFIX_RE = re.compile(r"^(?:\d*>>?|\d*<)+")
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
-_VAR_EXPANSION_RE = re.compile(
-    r"(?:\$[A-Za-z_0-9{@*#?$!-]|%[A-Za-z_][A-Za-z0-9_]*%|![A-Za-z_][A-Za-z0-9_]*!)"
-)
+_REGEX_ESCAPE_ONLY_RE = re.compile(r"^(?:\\[A-Za-z0-9.*+?^$(){}\[\]|\\]|[*+?^$(){}\[\]|])+$")
+_SED_EXPR_RE = re.compile(r"^[sy]/")
+_HEREDOC_START_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+_FORBIDDEN_BUILTIN_CMDS = frozenset({"eval", "exec", "source", "."})
 
 # Fail-closed 局部沙箱命令白名单（LocalSecurityGuard 仅放行可静态可靠分析的简单命令；
 # 任意解释器/包装器/未知二进制/shell 变量展开/目录切换一律拒绝；完整任意 shell 隔离需 DockerSandboxProvider）
@@ -69,6 +71,98 @@ _DEST_ARG_WRITE_CMDS = frozenset({
     "copy",
 })
 _DIR_CHANGE_CMDS = frozenset({"cd", "pushd", "popd", "chdir", "set-location", "sl"})
+_DEV_TOOLING_CMDS = frozenset({
+    "python",
+    "python3",
+    "py",
+    "pytest",
+    "pip",
+    "pip3",
+    "uv",
+    "node",
+    "npm",
+    "npx",
+    "git",
+    "sh",
+    "bash",
+    "sed",
+    "awk",
+    "env",
+    "xargs",
+    "fd",
+    "jq",
+    "curl",
+    "wget",
+    "ruff",
+    "mypy",
+    "pnpm",
+    "yarn",
+    "chmod",
+    "tar",
+    "zip",
+    "unzip",
+    "gzip",
+    "base64",
+    "realpath",
+    "dirname",
+    "basename",
+    "du",
+    "df",
+    "ps",
+    "sleep",
+    "timeout",
+    "make",
+    "cargo",
+    "go",
+    "sqlite3",
+    "psql",
+    "redis-cli",
+    "patch",
+    "comm",
+    "rg",
+})
+_SHELL_CONTROL_CMDS = frozenset({
+    "if",
+    "then",
+    "else",
+    "elif",
+    "fi",
+    "for",
+    "in",
+    "do",
+    "done",
+    "while",
+    "until",
+    "case",
+    "esac",
+    "test",
+    "[",
+    "[[",
+    "]]",
+    "export",
+    "unset",
+    "exit",
+    "return",
+    "local",
+    "read",
+})
+_BUILT_IN_ALLOWED_CMDS = (
+    _SAFE_READ_ONLY_CMDS
+    | _ALL_ARGS_WRITE_CMDS
+    | _DEST_ARG_WRITE_CMDS
+    | _DIR_CHANGE_CMDS
+    | _DEV_TOOLING_CMDS
+    | _SHELL_CONTROL_CMDS
+)
+_SENSITIVE_HOST_RE = re.compile(
+    r"(?:^|[\\/])(?:"
+    r"\.ssh|\.aws|\.gnupg|\.kube|\.netrc|\.npmrc|id_rsa|id_ed25519|"
+    r"etc[/\\](?:shadow|passwd)|"
+    r"Windows[/\\]System32|Windows[/\\]win\.ini|"
+    r"AppData[/\\](?:Local|Roaming)[/\\]Microsoft[/\\]Credentials"
+    r")(?:$|[\\/])",
+    re.IGNORECASE,
+)
 _FIND_FORBIDDEN_FLAGS = frozenset({
     "-exec",
     "-execdir",
@@ -96,17 +190,282 @@ _DANGEROUS_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # 远程代码执行
     (re.compile(r"curl\s+[^|]*\|\s*(bash|sh)\b"), "curl pipe to shell"),
     (re.compile(r"wget\s+[^|]*\|\s*(bash|sh)\b"), "wget pipe to shell"),
-    # 危险内置命令
-    (re.compile(r"\beval\b"), "eval builtin"),
-    (re.compile(r"\bexec\b(?!\s*\.py)"), "exec builtin"),
-    (re.compile(r"\bsource\b"), "source builtin"),
-    # 命令替换 / 进程替换 / 子 shell 分组（Phase 3A fail-closed）
-    (re.compile(r"\$\("), "command substitution $(...)"),
-    (re.compile(r"`"), "backtick command substitution"),
-    (re.compile(r"[<>]\("), "process substitution"),
-    (re.compile(r"[\r\n]"), "multiline shell command"),
-    (re.compile(r"[(){}]"), "subshell or brace group"),
 ]
+
+
+def _normalize_cmd_name(raw_cmd: str) -> str:
+    """Extract normalized lowercase command binary name across POSIX and Windows."""
+    name = raw_cmd.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for ext in (".exe", ".cmd", ".bat"):
+        if name.endswith(ext) and len(name) > len(ext):
+            return name[: -len(ext)]
+    return name
+
+
+def _strip_heredoc_bodies(command: str) -> str:
+    """Keep heredoc command header lines while dropping body lines up to delimiter."""
+    if "<<" not in command or "\n" not in command:
+        return command
+    lines = command.splitlines()
+    out: list[str] = []
+    delimiter: str | None = None
+    for line in lines:
+        if delimiter is not None:
+            if line.strip() == delimiter:
+                delimiter = None
+            continue
+        out.append(line)
+        match = _HEREDOC_START_RE.search(line)
+        if match:
+            delimiter = match.group(2)
+    return "\n".join(out)
+
+
+def _scan_shell_structure(command: str) -> tuple[list[str], list[str], list[str], str | None]:
+    """Single-pass quote-aware shell scanner.
+
+    Returns (segments, raw_tokens, redirect_targets, danger_reason).
+    Raises ValueError on unbalanced quotes.
+    """
+    cleaned_cmd = _strip_heredoc_bodies(command)
+    segments: list[str] = []
+    redirect_targets: list[str] = []
+    all_tokens: list[str] = []
+
+    in_single = False
+    in_double = False
+    n = len(cleaned_cmd)
+    i = 0
+    seg_start = 0
+
+    def _collect_danger_and_redirects() -> str | None:
+        nonlocal redirect_targets
+        # Re-scan for unquoted/quote-aware substitution & unquoted redirects
+        s_q = False
+        d_q = False
+        idx = 0
+        while idx < n:
+            ch = cleaned_cmd[idx]
+            if s_q:
+                if ch == "'":
+                    s_q = False
+                idx += 1
+                continue
+            if d_q:
+                if ch == "\\" and idx + 1 < n and cleaned_cmd[idx + 1] in ('"', "\\", "$", "`", "\n"):
+                    idx += 2
+                    continue
+                if ch == '"':
+                    d_q = False
+                    idx += 1
+                    continue
+                if ch == "$" and idx + 1 < n and cleaned_cmd[idx + 1] == "(":
+                    return "command substitution $(...)"
+                if ch == "`":
+                    return "backtick command substitution"
+                idx += 1
+                continue
+            if ch == "'":
+                s_q = True
+                idx += 1
+                continue
+            if ch == '"':
+                d_q = True
+                idx += 1
+                continue
+            if ch == "\\" and idx + 1 < n:
+                idx += 2
+                continue
+            if ch == "$" and idx + 1 < n and cleaned_cmd[idx + 1] == "(":
+                return "command substitution $(...)"
+            if ch == "`":
+                return "backtick command substitution"
+            if ch in ("<", ">") and idx + 1 < n and cleaned_cmd[idx + 1] == "(":
+                return "process substitution"
+            # Unquoted output redirection: [0-9|&]?>[>]? target
+            if ch == ">":
+                is_heredoc = idx + 1 < n and cleaned_cmd[idx + 1] == ">" and False  # keep >> as append redirect
+                _ = is_heredoc
+                if idx + 1 < n and cleaned_cmd[idx + 1] == ">":
+                    t_idx = idx + 2
+                else:
+                    t_idx = idx + 1
+                # Ignore >&2 fd duplication
+                if t_idx < n and cleaned_cmd[t_idx] == "&":
+                    idx = t_idx + 1
+                    continue
+                while t_idx < n and cleaned_cmd[t_idx].isspace():
+                    t_idx += 1
+                if t_idx < n:
+                    t_start = t_idx
+                    t_s_q = False
+                    t_d_q = False
+                    while t_idx < n:
+                        tch = cleaned_cmd[t_idx]
+                        if t_s_q:
+                            if tch == "'":
+                                t_s_q = False
+                        elif t_d_q:
+                            if tch == '"':
+                                t_d_q = False
+                        else:
+                            if tch == "'":
+                                t_s_q = True
+                            elif tch == '"':
+                                t_d_q = True
+                            elif tch.isspace() or tch in (";", "|", "&", "<", ">"):
+                                break
+                        t_idx += 1
+                    raw_t = cleaned_cmd[t_start:t_idx].strip().strip("'\"")
+                    if raw_t:
+                        redirect_targets.append(raw_t)
+                    idx = t_idx
+                    continue
+            idx += 1
+        return None
+
+    while i < n:
+        ch = cleaned_cmd[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n and cleaned_cmd[i + 1] in ('"', "\\", "$", "`", "\n"):
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        # Outside quotes: preserve Windows backslashes unless escaping shell delimiter
+        if ch == "\\" and i + 1 < n and cleaned_cmd[i + 1] in ("'", '"', ";", "|", "&", "\n", " "):
+            i += 2
+            continue
+        # Segment separators outside quotes: &&, ||, ;, |, \n
+        if (ch == "&" and i + 1 < n and cleaned_cmd[i + 1] == "&") or (
+            ch == "|" and i + 1 < n and cleaned_cmd[i + 1] == "|"
+        ):
+            seg = cleaned_cmd[seg_start:i].strip()
+            if seg:
+                segments.append(seg)
+            i += 2
+            seg_start = i
+            continue
+        if ch in (";", "|", "\n"):
+            seg = cleaned_cmd[seg_start:i].strip()
+            if seg:
+                segments.append(seg)
+            i += 1
+            seg_start = i
+            continue
+        i += 1
+
+    if in_single or in_double:
+        raise ValueError("unterminated quote")
+
+    tail = cleaned_cmd[seg_start:].strip()
+    if tail:
+        segments.append(tail)
+
+    danger = _collect_danger_and_redirects()
+    for seg in segments:
+        all_tokens.extend(_tokenize_segment(seg))
+    return segments, all_tokens, redirect_targets, danger
+
+
+def _tokenize_segment(segment: str) -> list[str]:
+    """Quote-aware tokenizer preserving Windows backslashes inside unquoted/quoted paths."""
+    tokens: list[str] = []
+    buf: list[str] = []
+    in_token = False
+    in_single = False
+    in_double = False
+    n = len(segment)
+    i = 0
+
+    while i < n:
+        ch = segment[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n and segment[i + 1] in ('"', "\\"):
+                # Only treat backslash as escape when followed by quote/backslash BEFORE non-drive text,
+                # preserving D:\MyProject\file while allowing escaped \".
+                next_ch = segment[i + 1]
+                if next_ch == '"' and (i + 2 >= n or segment[i + 2].isspace()):
+                    buf.append(segment[i])
+                    in_double = False
+                    i += 2
+                    continue
+                if next_ch == '"':
+                    buf.append('"')
+                    i += 2
+                    continue
+            if ch == '"':
+                in_double = False
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if ch.isspace():
+            if in_token:
+                tokens.append("".join(buf))
+                buf.clear()
+                in_token = False
+            i += 1
+            continue
+        in_token = True
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+
+    if in_single or in_double:
+        raise ValueError("unterminated quote")
+    if in_token:
+        tokens.append("".join(buf))
+    return tokens
+
+
+def _looks_non_path_expression(candidate: str) -> bool:
+    """Filter out regex/sed/comment tokens that are clearly not filesystem paths."""
+    if not candidate:
+        return True
+    if _SENSITIVE_HOST_RE.search(candidate) or _SENSITIVE_HOST_RE.search(candidate.replace("\\", "/")):
+        return False
+    if _HAS_TRAVERSAL_PREFIX := (".." in candidate):
+        _ = _HAS_TRAVERSAL_PREFIX
+        return False
+    if _REGEX_ESCAPE_ONLY_RE.match(candidate):
+        return True
+    if _SED_EXPR_RE.match(candidate):
+        return True
+    if candidate.startswith("//") and (" " in candidate or len(candidate) == 2):
+        return True
+    if candidate.startswith("{") and ":" in candidate:
+        return True
+    return False
 
 
 def _has_traversal_segment(path: str) -> bool:
@@ -132,21 +491,19 @@ def _strip_quotes(token: str) -> str:
 
 def _extract_path_candidates(token: str) -> list[str]:
     """从单个命令 token 中提取潜在路径（剥离重定向符、--key=value 等壳层包装）。"""
-    candidates: list[str] = []
-    for part in _SHELL_SPLIT_RE.split(token):
-        part = _strip_quotes(part.strip())
-        if not part:
-            continue
-        cleaned = _REDIRECT_PREFIX_RE.sub("", part)
-        cleaned = _strip_quotes(cleaned)
-        if not cleaned:
-            continue
-        candidates.append(cleaned)
-        if "=" in cleaned:
-            _lhs, rhs = cleaned.split("=", 1)
-            rhs = _strip_quotes(rhs)
-            if rhs:
-                candidates.append(rhs)
+    part = _strip_quotes(token.strip())
+    if not part:
+        return []
+    cleaned = _REDIRECT_PREFIX_RE.sub("", part)
+    cleaned = _strip_quotes(cleaned)
+    if not cleaned:
+        return []
+    candidates: list[str] = [cleaned]
+    if "=" in cleaned:
+        _lhs, rhs = cleaned.split("=", 1)
+        rhs = _strip_quotes(rhs)
+        if rhs:
+            candidates.append(rhs)
     return candidates
 
 
@@ -167,12 +524,61 @@ class LocalSecurityGuard:
     - 验证失败抛 SandboxPermissionError
     """
 
-    def __init__(self, path_mappings: list[PathMapping]) -> None:
+    def __init__(
+        self,
+        path_mappings: list[PathMapping],
+        *,
+        profile: str = "dev",
+        allowed_commands: Iterable[str] = (),
+        blocked_commands: Iterable[str] = (),
+    ) -> None:
         self._mappings = path_mappings
+        self._profile = "container" if profile == "container" else "dev"
         writable = next((m for m in path_mappings if not m.read_only), None)
         self._writable_root: Path | None = (
             Path(writable.local_path).resolve() if writable is not None else None
         )
+        self._allowed_commands: frozenset[str] = frozenset(
+            _normalize_cmd_name(c.strip()) for c in allowed_commands if str(c).strip()
+        )
+        self._blocked_commands: frozenset[str] = frozenset(
+            _normalize_cmd_name(c.strip()) for c in blocked_commands if str(c).strip()
+        )
+
+    @staticmethod
+    def _is_host_absolute_path(path: str) -> bool:
+        return bool(
+            _WINDOWS_ABS_DRIVE_RE.match(path)
+            or path == "~"
+            or path.startswith(("~/", "~\\"))
+            or path.startswith("/")
+        )
+
+    def _reject_sensitive_host_path(self, path: str, *, operation: str) -> None:
+        if _SENSITIVE_HOST_RE.search(path) or _SENSITIVE_HOST_RE.search(path.replace("\\", "/")):
+            raise SandboxPermissionError(
+                f"sensitive host path blocked: {path}",
+                path=path,
+                operation=operation,
+            )
+        try:
+            resolved = str(Path(path).expanduser().resolve())
+        except (OSError, RuntimeError):
+            resolved = path
+        if _SENSITIVE_HOST_RE.search(resolved) or _SENSITIVE_HOST_RE.search(resolved.replace("\\", "/")):
+            raise SandboxPermissionError(
+                f"sensitive host path blocked: {path}",
+                path=path,
+                operation=operation,
+            )
+
+    def _is_virtual_parent(self, path: str) -> bool:
+        """Check if path is a strict virtual parent directory of any configured mapping."""
+        norm = path.rstrip("/")
+        if not norm:
+            return False
+        prefix = f"{norm}/"
+        return any(m.container_path.rstrip("/").startswith(prefix) for m in self._mappings)
 
     def _reject_path_traversal(self, path: str, *, operation: str = "validate") -> None:
         if "\x00" in path:
@@ -183,6 +589,14 @@ class LocalSecurityGuard:
             raise SandboxPermissionError(
                 f"path traversal detected: {path}", path=path, operation=operation
             )
+        if path.startswith(("\\\\", "//")):
+            raise SandboxPermissionError(
+                f"UNC path not allowed: {path}",
+                path=path,
+                operation=operation,
+            )
+        if self._profile == "dev" and self._is_host_absolute_path(path):
+            return
         if _is_windows_or_unc_path(path):
             raise SandboxPermissionError(
                 f"unmapped Windows or UNC path not allowed: {path}",
@@ -235,8 +649,13 @@ class LocalSecurityGuard:
         self._reject_path_traversal(path, operation=op)
         mapping = self._find_mapping(path)
         if mapping is None:
+            if not write and self._is_virtual_parent(path):
+                return
+            if self._profile == "dev" and self._is_host_absolute_path(path):
+                self._reject_sensitive_host_path(path, operation=op)
+                return
             raise SandboxPermissionError(
-                f"path not in whitelist: {path}", path=path, operation="validate"
+                f"path not in whitelist: {path}", path=path, operation=op
             )
         if write and mapping.read_only:
             raise SandboxPermissionError(
@@ -256,12 +675,82 @@ class LocalSecurityGuard:
                 path=candidate[:100],
                 operation="validate_command",
             )
+        if candidate in _SAFE_DEVICE_PATHS:
+            return
         if _has_traversal_segment(candidate):
             raise SandboxPermissionError(
                 f"command contains path traversal: {candidate}",
                 path=candidate,
                 operation="validate_command",
             )
+        if _SENSITIVE_HOST_RE.search(candidate) or _SENSITIVE_HOST_RE.search(candidate.replace("\\", "/")):
+            raise SandboxPermissionError(
+                f"command references sensitive host path: {candidate}",
+                path=candidate,
+                operation="validate_command",
+            )
+        if _looks_non_path_expression(candidate):
+            return
+        if candidate.startswith(("\\\\", "//")):
+            raise SandboxPermissionError(
+                f"command references UNC path: {candidate}",
+                path=candidate,
+                operation="validate_command",
+            )
+        if (
+            re.match(r"^~[^/\\]*(?:[/\\]|$)", candidate)
+            and _SENSITIVE_HOST_RE.search(candidate)
+        ):
+            raise SandboxPermissionError(
+                f"command references sensitive host path: {candidate}",
+                path=candidate,
+                operation="validate_command",
+            )
+        if re.search(
+            r"(?:\$\{?HOME\}?|%USERPROFILE%|%HOMEPATH%|%SYSTEMROOT%|%APPDATA%)",
+            candidate,
+            re.IGNORECASE,
+        ):
+            raise SandboxPermissionError(
+                f"command references host home or environment path expansion: {candidate}",
+                path=candidate,
+                operation="validate_command",
+            )
+        if self._profile == "dev":
+            if self._is_host_absolute_path(candidate):
+                mapping = self._find_mapping(candidate)
+                if mapping is not None:
+                    if write and mapping.read_only:
+                        raise SandboxPermissionError(
+                            f"command attempts write to read-only mount: {candidate}",
+                            path=candidate,
+                            operation="validate_command",
+                        )
+                    self._validate_resolved_boundary(
+                        candidate, mapping, operation="validate_command"
+                    )
+                    return
+                if not write and self._is_virtual_parent(candidate):
+                    return
+                self._reject_sensitive_host_path(candidate, operation="validate_command")
+                return
+            if write:
+                if self._writable_root is None:
+                    raise SandboxPermissionError(
+                        f"relative write blocked (no writable mount): {candidate}",
+                        path=candidate,
+                        operation="validate_command",
+                    )
+                self._validate_relative_boundary(candidate, operation="validate_command")
+            elif self._writable_root is not None and (
+                "/" in candidate
+                or "\\" in candidate
+                or (self._writable_root / candidate).exists()
+                or (self._writable_root / candidate).is_symlink()
+            ):
+                self._validate_relative_boundary(candidate, operation="validate_command")
+            return
+
         if candidate.startswith("\\") or _is_windows_or_unc_path(candidate):
             raise SandboxPermissionError(
                 f"command references unmapped Windows or UNC path: {candidate}",
@@ -292,6 +781,8 @@ class LocalSecurityGuard:
                 return
             mapping = self._find_mapping(candidate)
             if mapping is None:
+                if not write and self._is_virtual_parent(candidate):
+                    return
                 raise SandboxPermissionError(
                     f"command references path not in whitelist: {candidate}",
                     path=candidate,
@@ -308,9 +799,7 @@ class LocalSecurityGuard:
             )
             return
 
-        # 相对路径边界校验：
-        # - 写/重定向场景：必须存在可写工作区挂载，且解析后严禁通过符号链接/junction 逃出工作区
-        # - 只读场景：若相对路径对应工作区内已有路径/链接，同样校验解析后不逃出工作区
+        # 相对路径边界校验
         if write:
             if self._writable_root is None:
                 raise SandboxPermissionError(
@@ -344,9 +833,9 @@ class LocalSecurityGuard:
             )
 
     def _validate_segment_semantics(self, segment: str) -> None:
-        """Fail-closed 命令语义分析：仅放行白名单内可静态分析的简单命令，拒绝解释器/包装器/cd/未知命令。"""
+        """Quote-aware command semantic validation with configurable allow/block lists."""
         try:
-            tokens = shlex.split(segment, posix=True)
+            tokens = _tokenize_segment(segment)
         except ValueError as exc:
             raise SandboxPermissionError(
                 f"command segment unparseable: {segment[:100]}",
@@ -356,31 +845,66 @@ class LocalSecurityGuard:
         if not tokens:
             return
 
-        # 拒绝前导环境变量赋值（防止 P=/etc/passwd cmd $P 绕过静态分析）
-        if _ENV_ASSIGN_RE.match(tokens[0]):
+        # Allow inline temporary env assignments before an allowed command (e.g. PYTHONPATH=. pytest),
+        # while blocking standalone assignments (e.g. P=/mnt/skills/a.md; touch $P).
+        idx = 0
+        while idx < len(tokens) and _ENV_ASSIGN_RE.match(tokens[idx]):
+            _lhs, rhs = tokens[idx].split("=", 1)
+            if rhs:
+                for cand in _extract_path_candidates(rhs):
+                    self._validate_command_candidate(cand, write=False)
+            idx += 1
+        if idx >= len(tokens):
             raise SandboxPermissionError(
                 f"shell variable assignment blocked in local sandbox: {tokens[0]}",
                 path=segment[:100],
                 operation="validate_command",
             )
+        tokens = tokens[idx:]
 
         raw_cmd = tokens[0]
         if "/" in raw_cmd or "\\" in raw_cmd:
-            # 若通过绝对/相对路径调用命令，必须位于系统白名单前缀且 basename 在白名单内
             self._validate_command_candidate(raw_cmd, write=False)
-        cmd_name = Path(raw_cmd).name.lower()
+        cmd_name = _normalize_cmd_name(raw_cmd)
         args = tokens[1:]
 
-        # 1. 无条件禁止任何目录切换命令（cd/pushd/popd 会破坏静态相对路径与工作区不变式）
-        if cmd_name in _DIR_CHANGE_CMDS:
+        if cmd_name in _FORBIDDEN_BUILTIN_CMDS:
             raise SandboxPermissionError(
-                f"directory change command blocked in local sandbox: {cmd_name}",
+                f"dangerous command blocked: {cmd_name} builtin",
                 path=segment[:100],
                 operation="validate_command",
             )
 
-        # 2. 只读白名单命令：仅放行无文件写入语义的静态可分析命令
-        if cmd_name in _SAFE_READ_ONLY_CMDS:
+        if cmd_name in self._blocked_commands:
+            raise SandboxPermissionError(
+                f"command blocked by ENGRAM_SANDBOX_BLOCKED_COMMANDS: {cmd_name}",
+                path=segment[:100],
+                operation="validate_command",
+            )
+
+        if cmd_name in self._allowed_commands:
+            if cmd_name in _ALL_ARGS_WRITE_CMDS:
+                for operand in (a for a in args if a and not a.startswith("-")):
+                    for cand in _extract_path_candidates(operand):
+                        self._validate_command_candidate(cand, write=True)
+            return
+
+        # bash -c / sh -c：递归校验内联 shell 脚本内容，防止绕过只读边界
+        if cmd_name in ("bash", "sh"):
+            for i, arg in enumerate(args):
+                if arg in ("-c", "-lc") and i + 1 < len(args):
+                    self.validate_command(args[i + 1])
+
+        # 1. 目录切换命令（仅允许切换至合法目录，不允许敏感目录/穿越）
+        if cmd_name in _DIR_CHANGE_CMDS:
+            for arg in args:
+                if not arg.startswith("-"):
+                    for cand in _extract_path_candidates(arg):
+                        self._validate_command_candidate(cand, write=False)
+            return
+
+        # 2. 只读白名单命令
+        if cmd_name in _SAFE_READ_ONLY_CMDS or cmd_name in _SHELL_CONTROL_CMDS:
             if cmd_name == "find":
                 for arg in args:
                     if arg.lower() in _FIND_FORBIDDEN_FLAGS:
@@ -412,21 +936,30 @@ class LocalSecurityGuard:
                     self._validate_command_candidate(cand, write=True)
             return
 
-        # 4. Fail-closed：任何解释器（python/bash/node/powershell）、包装器（env/xargs/sed）或未知命令一律拒绝
+        # 3.5 dev / container 模式放行的受控开发工具链
+        if cmd_name in _DEV_TOOLING_CMDS:
+            if cmd_name == "curl" and self._profile != "container":
+                raise SandboxPermissionError(
+                    f"command not allowed in local dev sandbox: {cmd_name}",
+                    path=segment[:100],
+                    operation="validate_command",
+                )
+            if cmd_name == "sed" and any(a == "-i" or a.startswith("--in-place") or (a.startswith("-i") and len(a) > 1) for a in args):
+                for operand in operands:
+                    for cand in _extract_path_candidates(operand):
+                        self._validate_command_candidate(cand, write=True)
+            return
+
+        # 4. Fail-closed：未列入白名单的未知命令拒绝，提示可通过 ENGRAM_SANDBOX_ALLOWED_COMMANDS 放行
         raise SandboxPermissionError(
-            f"command not allowed in local sandbox (fail-closed; use container sandbox or "
-            f"disable host bash): {cmd_name}",
+            f"command not allowed in local sandbox (profile={self._profile}; "
+            f"add to ENGRAM_SANDBOX_ALLOWED_COMMANDS or use Docker sandbox): {cmd_name}",
             path=segment[:100],
             operation="validate_command",
         )
 
     def validate_command(self, command: str) -> None:
-        """Fail-closed bash 命令校验：危险黑名单 + 禁止变量展开/目录切换 + 仅放行可静态分析白名单命令。
-
-        LocalSandboxProvider 并非 OS/容器级隔离边界；对于任何解释器、包装器、shell 变量展开或无法
-        静态验证路径语义的命令一律 fail-closed 拒绝（raise SandboxPermissionError）。
-        """
-        # 危险模式黑名单（先于 shlex，直接 pattern match 整条命令）
+        """Quote-aware bash security validation with configurable command allow/block lists."""
         for pattern, desc in _DANGEROUS_PATTERNS:
             if pattern.search(command):
                 raise SandboxPermissionError(
@@ -435,28 +968,18 @@ class LocalSecurityGuard:
                     operation="validate_command",
                 )
 
-        # 拒绝任意 shell 变量展开（$VAR / ${VAR} / %VAR% / !VAR!），防止间接构造宿主机或只读路径
-        if _VAR_EXPANSION_RE.search(command):
-            raise SandboxPermissionError(
-                f"shell variable expansion blocked in local sandbox: {command[:100]}",
-                path=command[:100],
-                operation="validate_command",
-            )
-
-        # 检测 shell 输出重定向目标（>、>>、1>、2>、&> 及无空格写法如 echo pwn>/path）：禁止重定向写入只读挂载或系统路径
-        redirect_targets: set[str] = set()
-        for match in re.finditer(r"(?<!-)(?<!=)>>?\s*([^\s;|&<>]+)", command):
-            target = match.group(1).strip("'\"")
-            if target:
-                redirect_targets.add(target)
-
-        # shlex 解析 → fail-closed（畸形引号直接拒绝）
         try:
-            posix_tokens = shlex.split(command, posix=True)
-            raw_tokens = shlex.split(command, posix=False)
-        except ValueError:
+            segments, all_tokens, redirect_targets, danger_reason = _scan_shell_structure(command)
+        except ValueError as exc:
             raise SandboxPermissionError(
                 f"command has unparseable quoting: {command[:100]}",
+                path=command[:100],
+                operation="validate_command",
+            ) from exc
+
+        if danger_reason is not None:
+            raise SandboxPermissionError(
+                f"dangerous command blocked: {danger_reason}",
                 path=command[:100],
                 operation="validate_command",
             )
@@ -465,13 +988,11 @@ class LocalSecurityGuard:
             for candidate in _extract_path_candidates(target):
                 self._validate_command_candidate(candidate, write=True)
 
-        for segment in _SHELL_SEGMENT_SPLIT_RE.split(command):
-            if segment.strip():
-                self._validate_segment_semantics(segment)
+        for segment in segments:
+            self._validate_segment_semantics(segment)
 
-        # 同时扫描 raw_tokens（保留 Windows 反斜杠如 C:\...、..\..\、\Windows\...）与 posix_tokens
         seen: set[str] = set()
-        for token in (*raw_tokens, *posix_tokens):
+        for token in all_tokens:
             for candidate in _extract_path_candidates(token):
                 if candidate in seen:
                     continue

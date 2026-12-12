@@ -559,3 +559,133 @@ def test_switcher_offline_clears_loading():
             assert "离线" in str(sw.query_one("#switcher-status").render())
 
     asyncio.run(check())
+
+
+def test_memory_panel_status_badges_detail_and_filters():
+    """MemoryPanel 渲染四态徽章、强度条、详情预览与 t/f/l 快捷过滤。"""
+    from engram.backend.app.i18n import get_locale, set_locale
+
+    prev_lang = get_locale()
+    set_locale("zh")
+
+    async def check() -> None:
+        gw = _offline_gateway()
+        traces = [
+            {
+                "id": "m-act",
+                "content": "喜欢深色工业风终端界面",
+                "type": "episodic",
+                "layer": "hot",
+                "strength": 0.85,
+                "access_count": 3,
+                "status": "active",
+                "forgotten": False,
+                "consolidated": False,
+            },
+            {
+                "id": "m-cons",
+                "content": "默认代码风格偏向函数式早返回",
+                "type": "semantic",
+                "layer": "cold",
+                "strength": 0.72,
+                "access_count": 5,
+                "status": "consolidated",
+                "forgotten": False,
+                "consolidated": True,
+                "consolidated_from_count": 2,
+            },
+            {
+                "id": "m-fad",
+                "content": "临时讨论过的旧接口字段",
+                "type": "episodic",
+                "layer": "cold",
+                "strength": 0.22,
+                "access_count": 0,
+                "status": "fading",
+                "forgotten": False,
+                "consolidated": False,
+            },
+            {
+                "id": "m-forg",
+                "content": "已失效的一次性凭证路径",
+                "type": "procedural",
+                "layer": "cold",
+                "strength": 0.05,
+                "access_count": 0,
+                "status": "forgotten",
+                "forgotten": True,
+                "consolidated": False,
+            },
+        ]
+        gw.memory_stats = lambda user_id: {
+            "total": 4,
+            "hot": 1,
+            "cold": 3,
+            "active": 1,
+            "consolidation": 1,
+            "fading": 1,
+            "forgotten": 1,
+        }
+        gw.memory_traces = lambda user_id, q=None, type=None, status=None, layer=None: [
+            tr
+            for tr in traces
+            if (not type or tr["type"] == type)
+            and (not status or tr["status"] == status)
+            and (not layer or tr["layer"] == layer)
+            and (not q or q in tr["content"])
+        ]
+
+        app = _PanelApp(lambda: MemoryPanel(gw, "alice"))
+        async with app.run_test(size=(120, 34)) as pilot:
+            await pilot.pause()
+            panel = app.screen
+            await _wait_rendered(panel)
+            assert "全部 4" in panel.rendered_text
+            content_text = str(panel.query_one("#memory-content").render())
+            assert "● 活跃 1" in content_text
+            assert "◆ 巩固 1" in content_text
+            assert "◐ 衰减 1" in content_text
+            assert "✕ 遗忘 1" in content_text
+
+            items = list(panel.query_one("#memory-list").children)
+            assert len(items) == 4
+            row_texts = [str(it.children[0].render()) for it in items]
+            assert any("● 活跃" in r and "0.85" in r for r in row_texts)
+            assert any("◆ 巩固" in r and "semantic/cold" in r for r in row_texts)
+            assert any("◐ 衰减" in r for r in row_texts)
+            assert any("✕ 遗忘" in r and "[已遗忘]" in r for r in row_texts)
+
+            detail_text = str(panel.query_one("#memory-detail").render())
+            assert "m-act" in detail_text
+            assert "喜欢深色工业风终端界面" in detail_text
+
+            async def _wait_memory_count(expected: int) -> None:
+                for _ in range(40):
+                    if len(list(panel.query_one("#memory-list").children)) == expected:
+                        return
+                    await pilot.pause(0.05)
+                raise AssertionError(
+                    f"expected {expected} memory items, got {len(list(panel.query_one('#memory-list').children))}"
+                )
+
+            # 按 f 切换 status 过滤 -> active，再按 4 次循环回到全部
+            await pilot.press("f")
+            await pilot.pause()
+            assert panel._filter_status == "active"
+            await _wait_memory_count(1)
+            for _ in range(4):
+                await pilot.press("f")
+                await pilot.pause()
+            assert panel._filter_status is None
+            await _wait_memory_count(4)
+            # 按 t 切换 type 过滤 -> episodic (2 条)
+            await pilot.press("t")
+            await pilot.pause()
+            assert panel._filter_type == "episodic"
+            await _wait_memory_count(2)
+
+    try:
+        asyncio.run(check())
+    finally:
+        set_locale(prev_lang)
+

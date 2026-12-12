@@ -46,7 +46,7 @@ class PiResultSummarizer(BaseResultSummarizer):
     """
 
     def __init__(self) -> None:
-        super().__init__(specialist_name="pi")
+        super().__init__(specialist_name="pi", require_artifacts=False)
 
     def summarize(
         self,

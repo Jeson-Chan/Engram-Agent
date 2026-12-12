@@ -33,6 +33,7 @@ class CommandSpec:
     description: str
     handler: Callable[..., Any]
     source: Literal["builtin", "skill"] = "builtin"
+    expert_only: bool = False
 
 
 class CommandRegistry:
@@ -65,8 +66,13 @@ class CommandRegistry:
         """
         self.register(CommandSpec(name=name, description=description, handler=handler, source="skill"))
 
-    def list_all(self) -> list[CommandSpec]:
-        """返回全部已注册命令（按注册顺序）。补全菜单与 ``/help`` 共用此数据源。"""
+    def list_all(self, *, expert_mode: bool | None = None) -> list[CommandSpec]:
+        """返回全部已注册命令（按注册顺序）。补全菜单与 ``/help`` 共用此数据源。
+
+        当 ``expert_mode is False`` 时排除 ``expert_only=True`` 的命令。
+        """
+        if expert_mode is False:
+            return [s for s in self._specs if not s.expert_only]
         return list(self._specs)
 
     def get(self, name: str) -> CommandSpec | None:

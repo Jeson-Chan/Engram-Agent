@@ -10,15 +10,15 @@ from typing import Any
 from rich.console import Console
 from textual.app import App
 from textual.containers import Container
-from textual.widgets import Input, Select, Static
+from textual.widgets import Input, RichLog, Select, Static
 
 from engram.backend.app.cli.commands import get_registry, handle_command
 from engram.backend.app.cli.main import _run_chat_async
 from engram.backend.app.client.gateway_client import SSEFrame
-from engram.backend.app.i18n import t
 from engram.backend.app.tui.app import ConversationInput, EngramTUI
 from engram.backend.app.tui.cockpit import AddMemoryPrompt, GatewayClient, MemoryPanel
 from engram.backend.app.tui.conversation import ConversationLog
+from engram.backend.app.tui.expand_drawer import ExpandDrawer
 from engram.backend.app.tui.status_bar import StatusBar
 
 
@@ -353,24 +353,29 @@ def test_tui_report_compact_card_expand_and_full() -> None:
             rendered = "\n".join(line.text for line in conv.lines)
             assert "AI 架构报告" in rendered
             assert "发现一：异步网关稳定" in rendered
-            assert "输入 /report --full 或 /expand 查看完整报告" in rendered
+            assert "按 Ctrl+E 或输入 /report --full 查看完整报告" in rendered
             assert app.cli_state["_last_report_unexpanded"] is True
 
-            # 2) /expand 展开完整报告并清掉标记
-            await app.on_conversation_input_submitted(
-                ConversationInput.Submitted(conv_inp, "/expand")
-            )
+            # 2) Ctrl+E 打开 ExpandDrawer 自动选中 Report 并清掉未展开标记
+            drawer = app.query_one("#expand-drawer", ExpandDrawer)
+            await pilot.press("ctrl+e")
             await pilot.pause(0.05)
+            assert drawer.is_open is True
+            assert drawer.active_tab == "report"
             assert app.cli_state["_last_report_unexpanded"] is False
-            rendered_expanded = "\n".join(line.text for line in conv.lines)
-            assert "全部验证通过" in rendered_expanded
+            drawer_log = drawer.query_one("#expand-drawer-log", RichLog)
+            drawer_rendered = "\n".join(line.text for line in drawer_log.lines)
+            assert "全部验证通过" in drawer_rendered
 
-            # 3) 再次 /expand 走既有 expand_last_round()
+            # 3) 再次 Ctrl+E 收起抽屉；/expand 命令已彻底移除
+            await pilot.press("ctrl+e")
+            await pilot.pause(0.05)
+            assert drawer.is_open is False
             await app.on_conversation_input_submitted(
                 ConversationInput.Submitted(conv_inp, "/expand")
             )
             await pilot.pause(0.05)
-            assert any(t("conv.no_expand_data") in line.text for line in conv.lines)
+            assert any("Unknown command: /expand" in line.text for line in conv.lines)
 
             # 4) /report --full 直接输出全文
             conv.clear()
@@ -383,7 +388,7 @@ def test_tui_report_compact_card_expand_and_full() -> None:
             assert app.cli_state["_last_report_unexpanded"] is False
             rendered_full = "\n".join(line.text for line in conv.lines)
             assert "全部验证通过" in rendered_full
-            assert "输入 /report --full 或 /expand 查看完整报告" not in rendered_full
+            assert "按 Ctrl+E 或输入 /report --full 查看完整报告" not in rendered_full
 
     asyncio.run(check())
 
@@ -433,9 +438,10 @@ def test_cli_main_report_summary_card_and_expand() -> None:
             return None
 
     async def check() -> None:
+        assert get_registry().get("/expand") is None
         buf = StringIO()
         con = Console(file=buf, width=100, force_terminal=False)
-        inputs = iter(["/report", "/expand", "/exit"])
+        inputs = iter(["/report", "/report --full", "/exit"])
 
         async def _next() -> str:
             return next(inputs)
@@ -452,7 +458,7 @@ def test_cli_main_report_summary_card_and_expand() -> None:
         )
         assert rc == 0
         out = buf.getvalue()
-        assert "输入 /report --full 或 /expand 查看完整报告" in out
+        assert "按 Ctrl+E 或输入 /report --full 查看完整报告" in out
         assert "要点 A" in out
         assert "完整正文段" in out
 

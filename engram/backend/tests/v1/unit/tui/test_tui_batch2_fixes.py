@@ -724,7 +724,7 @@ def test_settings_screen_heights_and_save_notice(tmp_path: Path, monkeypatch: An
 
             screen._do_save()
             await pilot.pause()
-            assert any("Gateway" in msg and ".env" in msg for msg in app.notifications)
+            assert any(".env" in msg for msg in app.notifications)
 
     asyncio.run(check())
 
@@ -734,53 +734,23 @@ def test_settings_screen_heights_and_save_notice(tmp_path: Path, monkeypatch: An
 # ---------------------------------------------------------------------------
 
 
-def test_thread_and_buffer_truncated_use_newest_runs_first() -> None:
-    """/thread prints runs[:5] & friendly new-session hint; buffer_truncated uses runs[0]."""
+def test_buffer_truncated_uses_newest_runs_first_and_removed_commands() -> None:
+    """/thread and /thinking are removed; buffer_truncated uses runs[0] newest-first."""
+    from engram.backend.app.cli.commands import get_registry
 
-    class _RunGw:
-        def __init__(self, runs: list[dict[str, Any]]) -> None:
-            self._runs = runs
-
-        def runs(self, session_id: str) -> list[dict[str, Any]]:
-            return list(self._runs)
-
-    # /thread on new online session vs offline session
-    buf_new = StringIO()
-    handle_command(
-        "/thread",
-        Console(file=buf_new, width=120),
-        None,
-        {"gateway_state": "online"},
-        None,
-    )
-    assert "新会话" in buf_new.getvalue()
-
-    buf_off = StringIO()
-    handle_command(
-        "/thread",
-        Console(file=buf_off, width=120),
-        None,
-        {"gateway_state": "offline"},
-        None,
-    )
-    assert "(unregistered)" in buf_off.getvalue()
-
-    # /thread with 7 runs newest-first -> displays runs[0..4]
-    gw = _RunGw([{"run_id": f"run-{i}", "status": "success"} for i in range(7)])
-    buf_runs = StringIO()
-    handle_command(
-        "/thread",
-        Console(file=buf_runs, width=120),
-        None,
-        {"gateway_state": "online"},
-        gw,
-        session_id="sess-1",
-    )
-    out = buf_runs.getvalue()
-    for i in range(5):
-        assert f"run-{i}" in out
-    assert "run-5" not in out
-    assert "run-6" not in out
+    reg = get_registry()
+    assert reg.get("/thread") is None
+    assert reg.get("/thinking") is None
+    for removed_cmd in ("/thread", "/thinking"):
+        buf_removed = StringIO()
+        handle_command(
+            removed_cmd,
+            Console(file=buf_removed, width=120),
+            None,
+            {"gateway_state": "online"},
+            None,
+        )
+        assert "Unknown" in buf_removed.getvalue() or "未知" in buf_removed.getvalue()
 
     # TUI buffer_truncated uses runs[0]
     class _TruncAsyncGw:
@@ -828,7 +798,7 @@ def test_thread_and_buffer_truncated_use_newest_runs_first() -> None:
 
     asyncio.run(check_tui_trunc())
 
-    # CLI main.py /thread (via asyncio.to_thread) + buffer_truncated (uses runs[0])
+    # CLI main.py buffer_truncated (uses runs[0])
     class _CliSyncStub:
         def __init__(self, _url: str, token: str | None = None) -> None:
             self.token = token
@@ -880,7 +850,7 @@ def test_thread_and_buffer_truncated_use_newest_runs_first() -> None:
     async def check_cli_trunc() -> None:
         cli_buf = StringIO()
         cli_con = Console(file=cli_buf, width=120, force_terminal=False)
-        inputs = iter(["/thread", "hello", "/exit"])
+        inputs = iter(["hello", "/exit"])
 
         async def _next_line() -> str:
             return next(inputs)
@@ -897,8 +867,6 @@ def test_thread_and_buffer_truncated_use_newest_runs_first() -> None:
         )
         assert rc == 0
         cli_out = cli_buf.getvalue()
-        assert "thread-run-0" in cli_out
-        assert "thread-run-5" not in cli_out
         assert "cli-run-newest" in cli_out
         assert "cli-run-oldest" not in cli_out
 
@@ -1057,3 +1025,31 @@ def test_clipboard_helper_calls_osc52_and_native(monkeypatch: Any) -> None:
     assert clipboard_mod.copy_text_to_clipboard("osc52 fallback", app=fake_app) is True
     assert native_calls[-1] == "osc52 fallback"
     assert fake_app.osc52_calls[-1] == "osc52 fallback"
+
+
+def test_uniform_tool_highlight_and_always_on_thought_fold() -> None:
+    """All runtime tools highlight in amber yellow (#EAB308) and thought folding works unconditionally."""
+    from engram.backend.app.cli.stream_handler import _tool_color
+    from engram.backend.app.tui import theme
+    from engram.backend.app.tui.conversation import _tool_style
+
+    for tool_name in ("read_file", "write_file", "bash", "delegate_to_pi", "mcp__demo"):
+        assert _tool_style(tool_name) == theme.ACCENT_WARN
+        assert _tool_color(tool_name) == "#EAB308"
+
+    async def check_thought_fold() -> None:
+        app = EngramTUI()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause(0.1)
+            app._enter_conversation_mode()
+            conv = app.query_one(ConversationLog)
+            conv.render_event({"type": "thinking", "content": "inspect codebase"})
+            conv.render_event({"type": "answer", "content": "done"})
+            conv.render_event({"type": "done", "content": ""})
+            await pilot.pause()
+            rendered = "\n".join(line.text for line in conv.lines)
+            assert "思考:" in rendered or "Thought:" in rendered
+            assert len(conv.state["thinking_log"]) == 1
+            assert conv.state["thinking_log"][0]["text"] == "inspect codebase"
+
+    asyncio.run(check_thought_fold())

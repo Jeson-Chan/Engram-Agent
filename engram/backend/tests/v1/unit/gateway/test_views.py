@@ -259,6 +259,24 @@ class TestRuntimeStatus:
         assert view.provider == "custom"
         assert view.model == "my-custom-model"
 
+    def test_docker_sandbox_missing_cli_without_sidecar_marks_unhealthy(self, monkeypatch):
+        monkeypatch.setattr("shutil.which", lambda _cmd: None)
+        monkeypatch.setattr("importlib.util.find_spec", lambda _name: object())
+        rt = SimpleNamespace(
+            capability_registry=SimpleNamespace(sandbox_provider=object()),
+            config=SimpleNamespace(
+                sandbox=SimpleNamespace(
+                    use="engram.backend.agents.sandbox.docker.docker_sandbox_provider:DockerSandboxProvider",
+                    timeout=60,
+                    sandbox_url="",
+                ),
+            ),
+        )
+        view = runtime_status_from_runtime(rt)
+        assert view.sandbox["enabled"] is True
+        assert view.sandbox["healthy"] is False
+        assert view.sandbox["reason"] == "docker CLI not found"
+
 
 @pytest.mark.parametrize("cls", [SessionSummary, MessageView, MemoryTraceView, RunEventView, RuntimeStatus])
 def test_models_are_json_serializable(cls):

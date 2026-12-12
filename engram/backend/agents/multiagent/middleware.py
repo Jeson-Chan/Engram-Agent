@@ -10,19 +10,28 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Awaitable, Callable
 from typing import Any, override
 
-from langchain.agents.middleware.types import AgentMiddleware
-from langchain_core.messages import ToolMessage
+from langchain.agents.middleware.types import (
+    AgentMiddleware,
+    ModelCallResult,
+    ModelRequest,
+    ModelResponse,
+)
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
+from engram.backend.agents.middlewares.run_journal_middleware import _get_runtime_value
 from engram.backend.agents.multiagent.metrics import MultiAgentMetricsStore
 from engram.backend.agents.multiagent.redaction import redact_secrets
 from engram.backend.agents.multiagent.tools import set_current_state
 from engram.backend.agents.multiagent.types import ArtifactRef
 from engram.backend.agents.state.types import ThreadState
+
+_MAX_TRACKED_RUNS = 128
 
 
 def _tool_text(result: Any) -> str:
@@ -65,6 +74,149 @@ class OrchestrationMiddleware(AgentMiddleware):
         self._metrics = metrics_store
         self._l2_trigger_middleware = l2_trigger_middleware
         self._budget_guard = budget_guard
+        self._delegations_lock = threading.Lock()
+        self._run_delegations: dict[str, dict[str, int]] = {}
+
+    @staticmethod
+    def _resolve_run_key(runtime: Any) -> str:
+        run_id = _get_runtime_value(runtime, "run_id")
+        if isinstance(run_id, (str, int)) and str(run_id):
+            return str(run_id)
+        return "_default"
+
+    def _record_delegation(self, runtime: Any, specialist_name: str) -> None:
+        run_key = self._resolve_run_key(runtime)
+        with self._delegations_lock:
+            if run_key not in self._run_delegations:
+                if len(self._run_delegations) >= _MAX_TRACKED_RUNS:
+                    oldest = next(iter(self._run_delegations))
+                    self._run_delegations.pop(oldest, None)
+                self._run_delegations[run_key] = {}
+            counts = self._run_delegations[run_key]
+            counts[specialist_name] = counts.get(specialist_name, 0) + 1
+
+    def _delegation_counts(self, runtime: Any) -> dict[str, int]:
+        run_key = self._resolve_run_key(runtime)
+        with self._delegations_lock:
+            return dict(self._run_delegations.get(run_key, {}))
+
+    def _build_dispatch_directive(self, runtime: Any) -> str | None:
+        counts = self._delegation_counts(runtime)
+        specialist_override = _get_runtime_value(runtime, "specialist_override")
+        subagent_dispatch = _get_runtime_value(runtime, "subagent_dispatch")
+
+        if specialist_override == "pi":
+            if counts.get("pi", 0) == 0:
+                return (
+                    "<dispatch_directive>\n"
+                    "The user explicitly requested the Pi coding specialist for this coding/sandbox task. "
+                    "Invoke `delegate_to_pi` to complete the task before synthesizing your final answer.\n"
+                    "</dispatch_directive>"
+                )
+            return None
+
+        if isinstance(subagent_dispatch, dict):
+            mode = subagent_dispatch.get("mode")
+            count = subagent_dispatch.get("count")
+            explicit = bool(subagent_dispatch.get("explicit", False))
+            sub_count = counts.get("subagent", 0)
+
+            if (
+                mode == "count"
+                and isinstance(count, int)
+                and not isinstance(count, bool)
+                and count >= 1
+                and sub_count < count
+            ):
+                remaining = count - sub_count
+                return (
+                    "<dispatch_directive>\n"
+                    f"The user requested parallel research using {count} subagents "
+                    f"(completed so far: {sub_count}, remaining: {remaining}). "
+                    f"Decompose the task into {remaining} distinct, complementary sub-tasks and "
+                    f"emit ALL {remaining} `delegate_to_subagent` tool calls in PARALLEL in this single response "
+                    "(do not dispatch them one turn at a time) before synthesizing your final answer.\n"
+                    "</dispatch_directive>"
+                )
+
+            if mode == "auto" and explicit and sub_count == 0:
+                return (
+                    "<dispatch_directive>\n"
+                    "The user explicitly invoked `/subagent` for parallel subagent research. "
+                    "Decompose the task into appropriate complementary parallel sub-tasks "
+                    "(typically 2-4) and emit ALL `delegate_to_subagent` tool calls in PARALLEL "
+                    "in this single response before synthesizing your final answer.\n"
+                    "</dispatch_directive>"
+                )
+
+        return None
+
+    def _inject_dispatch_directive(
+        self, request: ModelRequest, *, enforce_tool_choice: bool = False
+    ) -> ModelRequest:
+        runtime = getattr(request, "runtime", None)
+        directive = self._build_dispatch_directive(runtime)
+        if not directive:
+            return request
+        new_messages = [
+            *request.messages,
+            HumanMessage(
+                content=directive,
+                name="orchestration_dispatch_directive",
+                additional_kwargs={"hide_from_ui": True},
+            ),
+        ]
+        override_kwargs: dict[str, Any] = {"messages": new_messages}
+        subagent_dispatch = _get_runtime_value(runtime, "subagent_dispatch")
+        if enforce_tool_choice and isinstance(subagent_dispatch, dict):
+            counts = self._delegation_counts(runtime)
+            if counts.get("subagent", 0) == 0:
+                req_tools = getattr(request, "tools", None) or []
+                has_sub_tool = any(
+                    (getattr(t, "name", None) or (t.get("name") if isinstance(t, dict) else None))
+                    == "delegate_to_subagent"
+                    for t in req_tools
+                )
+                if has_sub_tool and getattr(request, "tool_choice", None) is None:
+                    mode = subagent_dispatch.get("mode")
+                    count = subagent_dispatch.get("count")
+                    if mode == "count" and count == 1:
+                        override_kwargs["tool_choice"] = "delegate_to_subagent"
+                    else:
+                        # Named tool_choice disables parallel tool calling in OpenAI/DeepSeek APIs;
+                        # use "required" so multiple delegate_to_subagent calls fire concurrently.
+                        override_kwargs["tool_choice"] = "required"
+        return request.override(**override_kwargs)
+
+    @override
+    def wrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], ModelResponse],
+    ) -> ModelCallResult | AIMessage:
+        patched = self._inject_dispatch_directive(request, enforce_tool_choice=True)
+        try:
+            return handler(patched)
+        except Exception:
+            if getattr(patched, "tool_choice", None) in ("delegate_to_subagent", "required"):
+                return handler(self._inject_dispatch_directive(request, enforce_tool_choice=False))
+            raise
+
+    @override
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelCallResult | AIMessage:
+        patched = self._inject_dispatch_directive(request, enforce_tool_choice=True)
+        try:
+            return await handler(patched)
+        except Exception:
+            if getattr(patched, "tool_choice", None) in ("delegate_to_subagent", "required"):
+                return await handler(
+                    self._inject_dispatch_directive(request, enforce_tool_choice=False)
+                )
+            raise
 
     def _is_delegate_tool(self, tool_name: str) -> bool:
         return tool_name.startswith("delegate_to_")
@@ -111,6 +263,7 @@ class OrchestrationMiddleware(AgentMiddleware):
     ) -> None:
         state = request.state if isinstance(request.state, dict) else {}
         set_current_state(state)
+        self._record_delegation(getattr(request, "runtime", None), specialist_name)
         if self._metrics:
             self._metrics.record_selection(specialist_name)
             self._metrics.record_invoked(specialist_name)
@@ -157,6 +310,9 @@ class OrchestrationMiddleware(AgentMiddleware):
         handler: Callable[[ToolCallRequest], Any],
     ) -> Any:
         tool_name = request.tool_call.get("name", "")
+        if tool_name == "verify_subagent_outputs":
+            set_current_state(request.state if isinstance(request.state, dict) else {})
+            return handler(request)
         if not self._is_delegate_tool(tool_name):
             return handler(request)
 
@@ -186,6 +342,9 @@ class OrchestrationMiddleware(AgentMiddleware):
         handler: Callable[[ToolCallRequest], Awaitable[Any]],
     ) -> Any:
         tool_name = request.tool_call.get("name", "")
+        if tool_name == "verify_subagent_outputs":
+            set_current_state(request.state if isinstance(request.state, dict) else {})
+            return await handler(request)
         if not self._is_delegate_tool(tool_name):
             return await handler(request)
 

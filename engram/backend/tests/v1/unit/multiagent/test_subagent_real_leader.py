@@ -139,3 +139,23 @@ def test_real_leader_agent_failure_is_structured_not_attributeerror():
         rt.invoke(_request())
     # 错误信息可读（非 "has no attribute 'invoke'"）
     assert "invoke" not in str(exc_info.value) or "no attribute" not in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_real_leader_agent_concurrent_ainvoke_and_subsequent_lead_ainvoke():
+    """真实 LeaderAgent.ainvoke：同一事件循环并发多个 subagent 后，主 agent ainvoke 仍正常完成。"""
+    rt = SubagentRuntime(agent_factory=_make_real_leader, max_concurrent=3)
+    sub_results = await asyncio.gather(
+        rt.ainvoke(_request(goal="subtask A")),
+        rt.ainvoke(_request(goal="subtask B")),
+    )
+    assert len(sub_results) == 2
+    assert all(r.raw_output for r in sub_results)
+
+    lead = _make_real_leader()
+    final = await lead.ainvoke(
+        {"messages": [], "user_input": "synthesize", "research_question": "synthesize"},
+        config={"recursion_limit": 100},
+    )
+    assert isinstance(final, dict)
+    assert final.get("messages")

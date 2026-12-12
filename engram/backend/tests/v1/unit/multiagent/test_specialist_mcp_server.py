@@ -1,6 +1,9 @@
 """SpecialistMcpServer 单测 — 8 tool 定义 + sandbox_id 绑定 + 调用 Sandbox 方法 + 错误转 MCP error + main 入口。"""
 from __future__ import annotations
 
+import argparse
+import json
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,6 +16,7 @@ from engram.backend.agents.multiagent.mcp.specialist_mcp_server import (
 from engram.backend.agents.sandbox.exceptions import (
     SandboxCommandError,
     SandboxError,
+    SandboxPermissionError,
     SandboxRuntimeError,
 )
 from engram.backend.agents.sandbox.sandbox import Sandbox
@@ -236,11 +240,112 @@ def test_main_requires_sandbox_id():
 
 def test_create_local_sandbox():
     """_create_sandbox (无 --sandbox-url) 构造 local Sandbox 实例。"""
-    import argparse
-
     args = argparse.Namespace(
         sandbox_id="test-sb-id", sandbox_url=None, sandbox_root=None
     )
     sandbox = _create_sandbox(args)
     assert isinstance(sandbox, Sandbox)
     assert sandbox.id == "test-sb-id"
+
+
+def test_main_with_path_mappings_json_allows_workspace_rw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """main() 解析 --path-mappings-json 后，LocalSandbox 可正常映射读写工作区文件。"""
+    workspace_dir = tmp_path / "workspace"
+    mappings_json = json.dumps(
+        [
+            {
+                "container_path": "/mnt/engram/user-data/workspace",
+                "local_path": str(workspace_dir),
+                "read_only": False,
+            }
+        ]
+    )
+
+    captured: dict[str, SpecialistMcpServer] = {}
+
+    async def fake_run(self: SpecialistMcpServer) -> None:
+        captured["server"] = self
+
+    monkeypatch.setattr(SpecialistMcpServer, "run", fake_run)
+
+    main(
+        [
+            "--sandbox-id",
+            "local-sb-1",
+            "--path-mappings-json",
+            mappings_json,
+        ]
+    )
+
+    server = captured["server"]
+    assert workspace_dir.is_dir()
+
+    write_result = server.call_tool(
+        "write_file",
+        {
+            "path": "/mnt/engram/user-data/workspace/notes/hello.txt",
+            "content": "hello local sandbox",
+        },
+    )
+    assert "wrote 19 chars" in write_result
+    assert (workspace_dir / "notes" / "hello.txt").read_text(encoding="utf-8") == (
+        "hello local sandbox"
+    )
+    assert (
+        server.call_tool(
+            "read_file",
+            {"path": "/mnt/engram/user-data/workspace/notes/hello.txt"},
+        )
+        == "hello local sandbox"
+    )
+
+
+def test_local_sandbox_path_mappings_with_write_root_isolation(tmp_path: Path) -> None:
+    """--path-mappings-json 配合 --write-root：子目录可写，越界写抛 SandboxPermissionError。"""
+    workspace_dir = tmp_path / "workspace"
+    mappings_json = json.dumps(
+        [
+            {
+                "container_path": "/mnt/engram/user-data/workspace",
+                "local_path": str(workspace_dir),
+                "read_only": False,
+            }
+        ]
+    )
+    args = argparse.Namespace(
+        sandbox_id="local-sb-2",
+        sandbox_url=None,
+        sandbox_root=None,
+        path_mappings_json=mappings_json,
+    )
+    sandbox = _create_sandbox(args)
+    server = SpecialistMcpServer(
+        sandbox,
+        write_root="/mnt/engram/user-data/workspace/sub-smoke-1",
+    )
+
+    server.call_tool(
+        "write_file",
+        {
+            "path": "/mnt/engram/user-data/workspace/sub-smoke-1/out.txt",
+            "content": "inside sub-smoke-1",
+        },
+    )
+    assert (
+        server.call_tool(
+            "read_file",
+            {"path": "/mnt/engram/user-data/workspace/sub-smoke-1/out.txt"},
+        )
+        == "inside sub-smoke-1"
+    )
+
+    with pytest.raises(SandboxPermissionError, match="outside allowed subagent workspace"):
+        server.call_tool(
+            "write_file",
+            {
+                "path": "/mnt/engram/user-data/workspace/other/escape.txt",
+                "content": "should fail",
+            },
+        )

@@ -386,13 +386,12 @@ def test_status_returns_multiagent_metadata_and_specialist_tools() -> None:
 
     assert resp.status_code == 200
     body = resp.json()
-    assert body["multiagent"] == {
-        "enabled": True,
-        "specialists": ["subagent"],
-        "max_concurrent": 4,
-        "subagent_tool_groups": ["core", "mcp"],
-        "expert_only": True,
-    }
+    assert body["multiagent"]["enabled"] is True
+    assert body["multiagent"]["specialists"] == ["subagent"]
+    assert body["multiagent"]["max_concurrent"] == 4
+    assert body["multiagent"]["subagent_tool_groups"] == ["core", "mcp"]
+    assert body["multiagent"]["expert_only"] is False
+    assert isinstance(body["multiagent"].get("pi_status"), dict)
     tool_names = [t["name"] for t in body["tools"]]
     assert "delegate_to_subagent" in tool_names
     assert tool_names.count("delegate_to_subagent") == 1

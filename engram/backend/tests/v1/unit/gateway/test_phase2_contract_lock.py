@@ -125,8 +125,11 @@ def test_openapi_locked_contract_routes():
         actual_methods = {m.lower() for m in paths[path].keys()}
         assert methods.issubset(actual_methods), f"route {path} missing methods {methods - actual_methods}"
 
-    # 确认未开放高危管理写端点（.env 写入 / MCP 增删）
-    for forbidden in ("/config", "/env", "/mcp"):
+    assert "/config" in paths
+    assert {"get", "put"}.issubset({m.lower() for m in paths["/config"].keys()})
+
+    # 确认未开放未经受控的底层 /env / /mcp 裸端点
+    for forbidden in ("/env", "/mcp"):
         assert forbidden not in paths
 
 
