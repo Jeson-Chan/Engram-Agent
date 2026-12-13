@@ -272,12 +272,13 @@ class PiRuntime:
 
             def _write_line(payload: dict[str, Any]) -> None:
                 assert proc is not None and proc.stdin is not None
+                stdin: Any = proc.stdin
                 line_str = json.dumps(payload) + "\n"
                 try:
-                    proc.stdin.write(line_str.encode("utf-8"))
+                    stdin.write(line_str.encode("utf-8"))
                 except TypeError:
-                    proc.stdin.write(line_str)
-                proc.stdin.flush()
+                    stdin.write(line_str)
+                stdin.flush()
 
             _emit({
                 "type": "subagent_start",

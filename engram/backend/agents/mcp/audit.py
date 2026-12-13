@@ -182,7 +182,7 @@ class McpAuditMiddleware(AgentMiddleware):
                 return msg
             self._audit(
                 runtime, tool_name, source, tool_call, None,
-                "circuit_open", start,
+                "circuit_open", start, duration_ms=0,
             )
             return ToolMessage(
                 content=f"tool {tool_name} unavailable (circuit open), try alternative",
@@ -233,6 +233,7 @@ class McpAuditMiddleware(AgentMiddleware):
         status: str,
         start: float,
         error: str | None = None,
+        duration_ms: int | None = None,
     ) -> None:
         """写 tool.call 事件到 thread-events.jsonl。"""
         event: dict[str, Any] = {
@@ -240,7 +241,9 @@ class McpAuditMiddleware(AgentMiddleware):
             "source": source,
             "args_summary": _summarize_args(tool_call.get("args"), self._sanitizer),
             "status": status,
-            "duration_ms": int((time.time() - start) * 1000),
+            "duration_ms": (
+                duration_ms if duration_ms is not None else int((time.time() - start) * 1000)
+            ),
         }
         if error:
             event["error"] = error

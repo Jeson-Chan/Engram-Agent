@@ -7,6 +7,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -81,13 +82,13 @@ def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
     except (ImportError, OSError):
         killed_via_psutil = False
 
-    if os.name != "nt":
+    if sys.platform != "win32":
         # POSIX 下无论 psutil 是否存在都尝试杀整个进程组，兜底已孤儿化的同组子进程
         with contextlib.suppress(OSError):
             os.killpg(os.getpgid(pid), signal.SIGKILL)
 
     if not killed_via_psutil:
-        if os.name == "nt":
+        if sys.platform == "win32":
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 subprocess.run(
                     ["taskkill", "/F", "/T", "/PID", str(pid)],
@@ -180,7 +181,7 @@ class LocalRuntime:
             if not self._working_dir.exists():
                 self._working_dir.mkdir(parents=True, exist_ok=True)
             popen_kwargs["cwd"] = str(self._working_dir)
-        if os.name == "nt":
+        if sys.platform == "win32":
             popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
             bash_exe = _find_windows_bash()
             if bash_exe:

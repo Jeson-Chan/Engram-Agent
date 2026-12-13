@@ -231,7 +231,7 @@ class SpecialistMcpServer:
             return "\n".join(results) + suffix if results else "(empty)"
 
         if name == "grep":
-            results, truncated = self._sandbox.grep(
+            matches, truncated = self._sandbox.grep(
                 arguments["path"],
                 arguments["pattern"],
                 glob=arguments.get("glob"),
@@ -239,7 +239,7 @@ class SpecialistMcpServer:
                 case_sensitive=arguments.get("case_sensitive", False),
                 max_results=arguments.get("max_results", 100),
             )
-            lines = [f"{r.path}:{r.line_number}:{r.line}" for r in results]
+            lines = [f"{r.path}:{r.line_number}:{r.line}" for r in matches]
             if truncated:
                 lines.append("(truncated)")
             return "\n".join(lines) if lines else "(no matches)"
@@ -312,8 +312,12 @@ def _create_sandbox(args: argparse.Namespace) -> Sandbox:
     --sandbox-url 无:fallback LocalRuntime + LocalPathTranslator + LocalSecurityGuard
         → LocalSandboxProvider 场景(现状)。
     """
+    from engram.backend.agents.sandbox.contracts import PathTranslator, SandboxRuntime
     from engram.backend.agents.sandbox.guards.audit_guard import AuditGuard
     from engram.backend.agents.sandbox.sandbox import Sandbox
+
+    runtime: SandboxRuntime
+    translator: PathTranslator
 
     if args.sandbox_url:
         from engram.backend.agents.sandbox.guards.docker_path_guard import (

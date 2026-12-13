@@ -82,8 +82,10 @@ class PiCredentialProvider:
                 env_var = self._provider_env_map().get(self._config_provider)
                 if env_var:
                     api_key = (os.getenv(env_var) or "").strip()
-            base_url = self._config_base_url or (os.getenv("CUSTOM_BASE_URL") or "").strip()
-            model = self._config_model or (os.getenv("CUSTOM_MODEL") or "").strip()
+            base_url: str | None = (
+                self._config_base_url or (os.getenv("CUSTOM_BASE_URL") or "").strip()
+            )
+            model: str | None = self._config_model or (os.getenv("CUSTOM_MODEL") or "").strip()
             if api_key and base_url and model:
                 return PiCredential(
                     provider="engram-custom",

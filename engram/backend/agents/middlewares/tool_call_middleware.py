@@ -202,7 +202,7 @@ class ToolCallMiddleware(AgentMiddleware):
     def _drain_summaries(self, runtime: Any) -> list[str]:
         key = self._queue_key(runtime)
         with self._lock:
-            return self._pending_summaries.pop(key, None) or []
+            return self._pending_summaries.pop(key, [])
 
     def _set_baseline(self, runtime: Any, count: int) -> None:
         key = self._queue_key(runtime)
