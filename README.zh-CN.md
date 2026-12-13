@@ -4,7 +4,7 @@
 
 # Engram
 
-跑在终端里的研究助手。你可以直接向它提问、做多轮资料检索并生成 Markdown 报告；隔天重新打开服务或重启终端，它依然记得之前的对话和研究记录。
+跑在终端里的研究助手。你可以直接向它提问、做多轮资料检索并生成 Markdown 报告。隔天重新打开服务或重启终端，它依然记得之前的对话和研究记录。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-EA580C?style=for-the-badge&labelColor=17191C)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-F97316?style=for-the-badge&labelColor=17191C)](https://www.python.org/)
@@ -23,10 +23,10 @@
 ## 能做什么
 
 - **研究复杂问题，生成可读报告**：面对需要多方查证的问题，它会自动拆解思路、多轮检索核对，最终整理成结构清晰、带重点摘要的研究报告，不用自己反复开网页拼凑。
-- **真正记得住的长期记忆**：对话里提到的个人偏好、项目背景和重要结论，既能自动沉淀，也能随时让它记住或手动增删；隔天重新打开也能记住。
-- **专注的全屏工作区**：每次打开都能直接开新对话或一键续接历史记录；查资料时实时看到进度，支持中途插话纠偏、随时中断，也支持中英文即时切换。
+- **真正记得住的长期记忆**：对话里提到的个人偏好、项目背景和重要结论，既能自动沉淀，也能随时让它记住或手动增删，隔天重新打开也能记住。
+- **专注的全屏工作区**：每次打开都能直接开新对话或一键续接历史记录。查资料时实时看到进度，支持中途插话纠偏、随时中断，也支持中英文即时切换。
 - **按需启用专业能力**：日常问答保持轻快流畅，遇到深度研究或专业任务时才调用对应技能与外部工具，减少多余步骤和干扰。
-- **零配置本地开跑**：装好就能在本地直接用，不需要额外搭数据库；需要多端持久化和更强记忆能力时，也能一键切到完整容器版。
+- **零配置本地开跑**：装好就能在本地直接用，不需要额外搭数据库。需要多端持久化和更强记忆能力时，也能一键切到完整容器版。
 
 ## 3 分钟快速上手
 
@@ -40,7 +40,10 @@ cd Engram-Agent
 pip install -e .
 ```
 
-> 普通使用只需运行 `pip install -e .`。如果你打算改代码或跑测试，再安装 `pip install -e ".[dev]"`。
+> 普通使用只需运行 `pip install -e .`。
+> - 如需运行测试与质量门禁，可安装 `pip install -e ".[dev]"`。
+> - 如需扩展模型提供商，可安装 `pip install -e ".[anthropic,gemini,ollama]"`（或 `pip install -e ".[providers]"`）。
+> - 如需 Docker 容器沙箱支持，可安装 `pip install -e ".[docker]"`。
 
 ### 2. 初始化配置
 
@@ -48,9 +51,17 @@ pip install -e .
 engram init
 ```
 
-按提示填入 API Key（和可选的搜索 Key），它会在当前目录生成 `.env`。也可以随时运行 `engram doctor` 检查本地环境与连通性。
+按提示填入 API Key（和可选的搜索 Key），它会在当前目录生成 `.env`。
 
-### 3. 开始使用
+### 3. 检查连通性
+
+```bash
+engram doctor
+```
+
+随时运行 `engram doctor` 检查本地环境、能力开关与连通性。
+
+### 4. 开始使用
 
 ```bash
 # 打开全屏终端界面（首次启动没有 .env 时也会引导配置）
@@ -66,6 +77,7 @@ engram run "帮我对比 Python 主流异步 Web 框架"
 
 | 快捷键 | 作用 |
 | --- | --- |
+| `Ctrl+E` | 展开或收起底部详情抽屉（`Report` / `Thought` / `Tools` / `Memory` 标签页） |
 | `Ctrl+K` | 切换或新建会话 |
 | `Ctrl+O` | 查看历史运行记录与事件 |
 | `Ctrl+G` | 打开 Memory 记忆面板（`a` 添加 / `s` 巩固 / `d` 删除 / `c` 清空） |
@@ -82,11 +94,15 @@ engram run "帮我对比 Python 主流异步 Web 框架"
 | --- | --- |
 | `/help` | 查看全部可用命令与快捷键 |
 | `/lang [zh\|en]` | 实时热切换界面语言（中文 / 英文） |
-| `/memory save [n] \| consolidate \| stats` | 沉淀近期对话、触发记忆巩固或查看记忆统计 |
+| `/memory save [n] \| consolidate \| recall <q> \| stats` | 沉淀近期对话、触发记忆巩固、模拟召回或查看记忆统计 |
 | `/rounds [n]` | 覆写单轮最大研究/工具循环次数（`off` 恢复默认） |
+| `/effort [off\|low\|medium\|high]` | 设置归一化思考强度（`off` 恢复 Provider 默认） |
+| `/window [n]` | 覆写上下文压缩窗口阈值（`n >= 1000`，`off` 恢复自动识别） |
 | `/report [topic] [--full]` | 生成报告摘要卡片（`--full` 直接输出全文 Markdown） |
 | `/skill list \| info [name] \| <name> \| off \| evolve` | 列出、查看卡片、激活/清除或进化 Skill |
 | `/expert` / `/default` | 切换深度研究（Expert）与轻量对话（Default）模式 |
+| `/subagent [auto\|<1..5>\|<query>]` | **（仅 Expert 模式）** 查看/设置并行子代理策略或直接派发任务 |
+| `/pi [status\|<task>]` | **（仅 Expert 模式）** 查看 Pi specialist 状态或直接派发编码任务 |
 | `/model [provider] [model]` | 查看或切换 LLM Provider 与模型 |
 | `/guide` | 本机 `.env` 分步配置向导 |
 | `/mcp [list \| reload]` | 查看 MCP 服务状态或重载配置 |
@@ -111,7 +127,7 @@ $env:ENGRAM_GATEWAY_AUTH_TOKEN = "replace-with-strong-token"
 docker compose up -d
 ```
 
-容器启动后会一起运行 Gateway（`8000` 端口）、Postgres、Redis 和后台记忆整理服务。接下来可以通过下面任一方式接入：
+容器启动后会拉起 `8000` 端口的 Gateway、Postgres 与 Redis，以及后台记忆整理服务。接下来可以通过下面任一方式接入：
 
 ```bash
 # 方式一：宿主机终端直接连容器里的网关
@@ -126,9 +142,9 @@ docker compose run --rm agent
 ## 注意事项
 
 - **Token 必须一致**：PowerShell 用 `$env:ENGRAM_GATEWAY_AUTH_TOKEN` 设置的令牌仅对当前窗口有效。跨终端连接容器网关时，请将相同的 `ENGRAM_GATEWAY_AUTH_TOKEN` 写入根目录 `.env`，修改后执行 `docker compose up -d --force-recreate gateway`。
-- **容器默认关闭沙箱**：Docker 编排默认禁用容器内沙箱，避免与宿主机 `.env` 路径冲突；如需在容器内启用，请显式设置 `ENGRAM_GATEWAY_SANDBOX_USE`。
+- **容器默认使用 `LocalSandboxProvider`（`container` 档位）**：Docker Compose 默认在容器内启用 `LocalSandboxProvider`（`ENGRAM_SANDBOX_LOCAL_PROFILE=container`，并将宿主机工作区映射至 `/mnt/engram/project`），无需挂载 `docker.sock`。如需容器隔离，可使用 `docker compose --profile sandbox-sidecar up -d` 配合 `ENGRAM_SANDBOX_URL=http://sandbox:8080` 与 `DockerSandboxProvider`。
 - **数据库地址无需手写**：Docker Compose 会自动注入容器内的 Redis 和 Postgres 连接串，无需写入 `.env`。
-- **配置更新方式**：修改 `.env` 后通常执行 `docker compose up -d` 即可生效；仅当镜像或代码变动时，才需要 `docker compose up -d --build`。
+- **配置更新方式**：修改 `.env` 后通常执行 `docker compose up -d` 即可生效。只有镜像或代码变动，才需要 `docker compose up -d --build`。
 - **本机设置不改远端**：界面里的 `Ctrl+B` 与 `/guide` 仅修改本机 `.env`，不会影响远端已部署的网关。
 
 ---
@@ -151,7 +167,7 @@ engram --gateway-url https://gateway.example.com:8000
 python -m engram.backend.app.gateway --port 8000
 ```
 
-更完整的客户端命令、MCP 工具配置和运行参数说明见 [使用手册（中文）](docs/usage.zh-CN.md)。
+更完整的客户端命令、Gateway HTTP API 文档、MCP 工具配置和运行参数说明见 [使用手册（中文）](docs/usage.zh-CN.md)。
 
 </details>
 
@@ -181,7 +197,7 @@ Engram/
 
 ## 相关文档
 
-- [使用手册（中文）](docs/usage.zh-CN.md) | [Usage Guide (English)](docs/usage.md)
+- [使用手册（中文）](docs/usage.zh-CN.md) | [Usage Guide (English)](docs/usage.md) — 含完整 Gateway HTTP API 字段文档、架构边界与开发者质量门禁
 - [环境变量与配置参考](docs/configuration.md)
 - [SSE 事件流契约](docs/event-semantics.md)
 

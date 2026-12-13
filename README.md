@@ -40,7 +40,10 @@ cd Engram-Agent
 pip install -e .
 ```
 
-> Use `pip install -e .` for normal usage. Add `pip install -e ".[dev]"` only if you plan to modify the code or run tests.
+> Use `pip install -e .` for normal usage.
+> - For tests and quality gates, install `pip install -e ".[dev]"`.
+> - For optional LLM providers, install `pip install -e ".[anthropic,gemini,ollama]"` (or `pip install -e ".[providers]"`).
+> - For Docker container sandbox support, install `pip install -e ".[docker]"`.
 
 ### 2. Configure
 
@@ -48,9 +51,17 @@ pip install -e .
 engram init
 ```
 
-Follow the prompts to save your API key into `.env`. You can also run `engram doctor` at any time to check local setup and connectivity.
+Follow the prompts to save your API key into `.env`.
 
-### 3. Run
+### 3. Check Connectivity
+
+```bash
+engram doctor
+```
+
+Run `engram doctor` at any time to check your local setup, capability switches, and connectivity.
+
+### 4. Run
 
 ```bash
 # Launch the full-screen terminal UI (also runs setup if .env is missing)
@@ -66,6 +77,7 @@ In local mode, the CLI automatically starts and cleans up a local loopback gatew
 
 | Shortcut | Action |
 | --- | --- |
+| `Ctrl+E` | Toggle the bottom ExpandDrawer (`Report` / `Thought` / `Tools` / `Memory` tabs) |
 | `Ctrl+K` | Switch or create a session |
 | `Ctrl+O` | View run timeline and saved events |
 | `Ctrl+G` | Open the Memory panel (`a` add / `s` consolidate / `d` delete / `c` clear) |
@@ -82,11 +94,15 @@ In local mode, the CLI automatically starts and cleans up a local loopback gatew
 | --- | --- |
 | `/help` | List all available commands and shortcuts |
 | `/lang [zh\|en]` | Hot-switch UI language between Chinese and English |
-| `/memory save [n] \| consolidate \| stats` | Save recent turns, trigger consolidation, or inspect memory stats |
+| `/memory save [n] \| consolidate \| recall <q> \| stats` | Save recent turns, trigger consolidation, dry-run recall, or inspect stats |
 | `/rounds [n]` | Override max research/tool loop rounds (`off` restores default) |
+| `/effort [off\|low\|medium\|high]` | Set normalized reasoning effort (`off` restores provider default) |
+| `/window [n]` | Override compaction context window in tokens (`n >= 1000`, `off` restores auto) |
 | `/report [topic] [--full]` | Generate a report summary card (`--full` outputs full Markdown) |
 | `/skill list \| info [name] \| <name> \| off \| evolve` | List, inspect, activate/clear, or evolve skills |
 | `/expert` / `/default` | Switch between deep research mode and lightweight chat mode |
+| `/subagent [auto\|<1..5>\|<query>]` | **(Expert mode only)** Inspect/set parallel subagent policy or dispatch a run |
+| `/pi [status\|<task>]` | **(Expert mode only)** Inspect Pi specialist diagnostics or dispatch a coding task directly |
 | `/model [provider] [model]` | Show or switch LLM provider and model |
 | `/guide` | Step-by-step local `.env` configuration wizard |
 | `/mcp [list \| reload]` | List MCP servers or reload MCP configuration |
@@ -126,7 +142,7 @@ docker compose run --rm agent
 ## Important Notes
 
 - **Keep auth tokens identical**: In PowerShell, `$env:ENGRAM_GATEWAY_AUTH_TOKEN` only applies to the current terminal. When connecting from another terminal, put the same `ENGRAM_GATEWAY_AUTH_TOKEN` in root `.env` and run `docker compose up -d --force-recreate gateway` after changing it.
-- **Container sandbox is off by default**: Docker Compose disables the in-container sandbox to avoid host `.env` path conflicts. Set `ENGRAM_GATEWAY_SANDBOX_USE` explicitly if you want sandbox execution inside containers.
+- **Container sandbox defaults to `LocalSandboxProvider` (`container` profile)**: Docker Compose runs `LocalSandboxProvider` (`ENGRAM_SANDBOX_LOCAL_PROFILE=container`, mounting the project under `/mnt/engram/project`) without needing `docker.sock`. Use `docker compose --profile sandbox-sidecar up -d` with `ENGRAM_SANDBOX_URL=http://sandbox:8080` and `DockerSandboxProvider` when you need sidecar container isolation.
 - **No manual DB DSNs needed**: Docker Compose automatically injects internal Redis and Postgres connection strings—keep them out of `.env`.
 - **Applying Docker updates**: After editing `.env`, `docker compose up -d` is usually enough; run `docker compose up -d --build` only when image or code contents change.
 - **Local settings stay local**: `Ctrl+B` and `/guide` in the TUI only edit your local `.env` and never modify a remote gateway.
@@ -151,7 +167,7 @@ engram --gateway-url https://gateway.example.com:8000
 python -m engram.backend.app.gateway --port 8000
 ```
 
-See the [Usage Guide](docs/usage.md) for full CLI flags, MCP tool setup, and runtime knobs.
+See the [Usage Guide](docs/usage.md) for full CLI flags, Gateway HTTP API reference, MCP tool setup, and runtime knobs.
 
 </details>
 
@@ -181,7 +197,7 @@ Engram/
 
 ## Documentation
 
-- [Usage Guide (English)](docs/usage.md) | [使用手册（中文）](docs/usage.zh-CN.md)
+- [Usage Guide (English)](docs/usage.md) | [使用手册（中文）](docs/usage.zh-CN.md) — includes the complete Gateway HTTP API reference, architecture overview, and developer quality gates
 - [Configuration Reference](docs/configuration.md)
 - [SSE Event Semantics](docs/event-semantics.md)
 

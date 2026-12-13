@@ -11,14 +11,14 @@
 | 变量 | 默认值 | 读取模块 | 用途 |
 |------|--------|----------|------|
 | `ANTHROPIC_API_KEY` | — | `engram/backend/agents/config/provider_profile.py`<br>`engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/claude_code_runtime.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | anthropic API 密钥 |
-| `ANTHROPIC_AUTH_TOKEN` | — | `engram/backend/agents/multiagent/credentials/claude_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/claude_code_runtime.py` | Claude/Codex specialist 凭证 |
+| `ANTHROPIC_AUTH_TOKEN` | — | `engram/backend/agents/multiagent/credentials/claude_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/claude_code_runtime.py` | Claude Code specialist 认证 Token |
 | `ANTHROPIC_BASE_URL` | https://api.anthropic.com | `engram/backend/agents/config/provider_profile.py` | anthropic API 端点 |
 | `ANTHROPIC_ENABLED` | true | `engram/backend/agents/config/provider_config.py` | 单独禁用 anthropic（false=禁用） |
 | `ANTHROPIC_MODEL` | claude-sonnet-4-20250514 | `engram/backend/agents/config/provider_profile.py` | anthropic 默认模型 |
-| `CLAUDE_CODE_CREDENTIALS_PATH` | — | `engram/backend/agents/multiagent/credentials/claude_credential.py`<br>`engram/backend/agents/multiagent/runtimes/claude_code_runtime.py` | Claude/Codex specialist 凭证 |
-| `CLAUDE_CODE_OAUTH_TOKEN` | — | `engram/backend/agents/multiagent/credentials/claude_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/claude_code_runtime.py` | Claude/Codex specialist 凭证 |
-| `CODEX_AUTH_PATH` | — | `engram/backend/agents/multiagent/credentials/codex_credential.py`<br>`engram/backend/agents/multiagent/runtimes/codex_runtime.py` | Claude/Codex specialist 凭证 |
-| `CODEX_HOME` | — | `engram/backend/agents/multiagent/runtimes/codex_runtime.py` | Claude/Codex specialist 凭证 |
+| `CLAUDE_CODE_CREDENTIALS_PATH` | — | `engram/backend/agents/multiagent/credentials/claude_credential.py`<br>`engram/backend/agents/multiagent/runtimes/claude_code_runtime.py` | Claude Code 凭证文件路径覆盖（默认 ~/.claude/.credentials.json） |
+| `CLAUDE_CODE_OAUTH_TOKEN` | — | `engram/backend/agents/multiagent/credentials/claude_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/claude_code_runtime.py` | Claude Code OAuth 认证 Token |
+| `CODEX_AUTH_PATH` | — | `engram/backend/agents/multiagent/credentials/codex_credential.py`<br>`engram/backend/agents/multiagent/runtimes/codex_runtime.py` | Codex 凭证文件路径覆盖（默认 ~/.codex/auth.json） |
+| `CODEX_HOME` | — | `engram/backend/agents/multiagent/runtimes/codex_runtime.py` | Codex 主目录覆盖 |
 | `CUSTOM_API_KEY` | — | `engram/backend/agents/config/provider_profile.py`<br>`engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/app/cli/probes.py` | custom API 密钥 |
 | `CUSTOM_BASE_URL` | （空） | `engram/backend/agents/config/provider_profile.py`<br>`engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/app/cli/probes.py` | custom API 端点 |
 | `CUSTOM_ENABLED` | true | `engram/backend/agents/config/provider_config.py` | 单独禁用 custom（false=禁用） |
@@ -58,30 +58,30 @@
 | `ENGRAM_MEMORY_TOKEN_BUDGET` | 2000 | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/gateway/config_api.py` | 召回注入 token 预算上限 |
 | `ENGRAM_MEMORY_TTL_SECONDS` | 86400 / （空） | `engram/backend/agents/config/loader.py`<br>`engram/backend/agents/memory/adapters/redis_store.py`<br>`engram/backend/app/gateway/config_api.py` | 热层 TTL 覆盖（秒，0=永久，默认 86400） |
 | `ENGRAM_MEMORY_USE` | （空） | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/bootstrap.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/tui/settings_screen.py` | 记忆主 Provider（空=禁用；default=Markdown+BM25） |
-| `ENGRAM_MULTIAGENT_AUTO_APPROVE` | True | `engram/backend/agents/multiagent/config.py` | specialist 调用自动批准 |
-| `ENGRAM_MULTIAGENT_DB_PATH` | .engram/multiagent.db | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_ENABLED` | True | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/tui/settings_screen.py` | MultiAgent 总开关 |
-| `ENGRAM_MULTIAGENT_HEALTH_THRESHOLD` | 0.4 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_L2_COOLDOWN` | 3600.0 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_L2_CRON_HOURS` | 6.0 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_L2_ENABLED` | False | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_L2_MODEL` | — | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_L3_ENABLED` | False | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_L3_JUDGE_MODEL` | — | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_MAX_CONCURRENT` | 3 | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/gateway/config_api.py`<br>`engram/backend/app/tui/settings_screen.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_MAX_STEPS` | 50 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_MIN_INVOKED` | 5 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_PI_API_KEY` | （空） | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/app/tui/settings_screen.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_PI_AUTO_INSTALL` | False | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_PI_BASE_URL` | （空） | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_PI_MODEL` | （空） | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_PI_PROVIDER` | （空） | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_PI_THINKING` | medium | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_SPECIALISTS` | — | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | 启用的 specialist 列表 |
-| `ENGRAM_MULTIAGENT_SUBAGENT_MAX_STEPS` | 20 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_SUBAGENT_TIMEOUT` | 300 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS` | — | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | MultiAgent 配置 |
-| `ENGRAM_MULTIAGENT_TIMEOUT` | 600 | `engram/backend/agents/multiagent/config.py` | MultiAgent 配置 |
+| `ENGRAM_MULTIAGENT_AUTO_APPROVE` | True | `engram/backend/agents/multiagent/config.py` | specialist 调用自动批准（默认 true） |
+| `ENGRAM_MULTIAGENT_DB_PATH` | .engram/multiagent.db | `engram/backend/agents/multiagent/config.py` | MultiAgent 指标与决策 SQLite 路径（默认 .engram/multiagent.db） |
+| `ENGRAM_MULTIAGENT_ENABLED` | True | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/tui/settings_screen.py` | MultiAgent 总开关（默认 true） |
+| `ENGRAM_MULTIAGENT_HEALTH_THRESHOLD` | 0.4 | `engram/backend/agents/multiagent/config.py` | MultiAgent 健康度退化阈值（默认 0.4） |
+| `ENGRAM_MULTIAGENT_L2_COOLDOWN` | 3600.0 | `engram/backend/agents/multiagent/config.py` | L2 演化冷却时间秒数（默认 3600.0） |
+| `ENGRAM_MULTIAGENT_L2_CRON_HOURS` | 6.0 | `engram/backend/agents/multiagent/config.py` | L2 演化定时检查间隔小时数（默认 6.0） |
+| `ENGRAM_MULTIAGENT_L2_ENABLED` | False | `engram/backend/agents/multiagent/config.py` | MultiAgent L2 自演化层开关（默认 false） |
+| `ENGRAM_MULTIAGENT_L2_MODEL` | — | `engram/backend/agents/multiagent/config.py` | L2 演化与意图分析模型名（可选） |
+| `ENGRAM_MULTIAGENT_L3_ENABLED` | False | `engram/backend/agents/multiagent/config.py` | MultiAgent L3 评估层开关（默认 false） |
+| `ENGRAM_MULTIAGENT_L3_JUDGE_MODEL` | — | `engram/backend/agents/multiagent/config.py` | L3 LLM 评判模型名（可选） |
+| `ENGRAM_MULTIAGENT_MAX_CONCURRENT` | 3 | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/gateway/config_api.py`<br>`engram/backend/app/tui/settings_screen.py` | 单轮最大并发 Subagent 数（默认 3） |
+| `ENGRAM_MULTIAGENT_MAX_STEPS` | 50 | `engram/backend/agents/multiagent/config.py` | Specialist 单次调用最大步数（默认 50） |
+| `ENGRAM_MULTIAGENT_MIN_INVOKED` | 5 | `engram/backend/agents/multiagent/config.py` | 触发健康度判定最少调用次数（默认 5） |
+| `ENGRAM_MULTIAGENT_PI_API_KEY` | （空） | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/app/tui/settings_screen.py` | Pi specialist 独立 API 密钥（留空自动复用主模型/env 密钥） |
+| `ENGRAM_MULTIAGENT_PI_AUTO_INSTALL` | False | `engram/backend/agents/multiagent/config.py` | 缺少 pi CLI 时是否自动安装（默认 false） |
+| `ENGRAM_MULTIAGENT_PI_BASE_URL` | （空） | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | Pi specialist 自定义端点 Base URL（可选） |
+| `ENGRAM_MULTIAGENT_PI_MODEL` | （空） | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | Pi specialist 指定模型名（可选） |
+| `ENGRAM_MULTIAGENT_PI_PROVIDER` | （空） | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | Pi specialist 指定 Provider（可选，如 deepseek / openai） |
+| `ENGRAM_MULTIAGENT_PI_THINKING` | medium | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | Pi specialist 思考强度（默认 medium） |
+| `ENGRAM_MULTIAGENT_SPECIALISTS` | — | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | 启用的 specialist 列表（逗号分隔，默认 subagent,pi；none=不挂载） |
+| `ENGRAM_MULTIAGENT_SUBAGENT_MAX_STEPS` | 20 | `engram/backend/agents/multiagent/config.py` | Subagent 单次调用最大步数（默认 20） |
+| `ENGRAM_MULTIAGENT_SUBAGENT_TIMEOUT` | 300 | `engram/backend/agents/multiagent/config.py` | Subagent 单次调用超时秒数（默认 300） |
+| `ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS` | — | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | Subagent 允许的工具权限组（逗号分隔，默认 core） |
+| `ENGRAM_MULTIAGENT_TIMEOUT` | 600 | `engram/backend/agents/multiagent/config.py` | Specialist 单次调用超时秒数（默认 600） |
 | `ENGRAM_PG_DSN` | — | `engram/backend/agents/runtime/pg_checkpointer.py`<br>`engram/backend/agents/runtime/run_store.py` | 网关 Postgres DSN |
 | `ENGRAM_PROVIDER` | （空） | `engram/backend/app/gateway/execution_api.py`<br>`engram/backend/app/gateway/views.py` | 默认 LLM Provider 覆盖（请求仅传 model 时使用） |
 | `ENGRAM_REDIS_URL` | （空） | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/bootstrap.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/cli/probes.py`<br>`engram/backend/app/demo/seed.py`<br>`engram/backend/app/gateway/config_api.py`<br>`engram/backend/app/tui/guide_screen.py`<br>`engram/backend/app/tui/settings_screen.py` | 记忆热层 Redis URL（compose 注入） |
@@ -110,26 +110,26 @@
 | `ENGRAM_SKILL_DB_PATH` | .engram/skills.db | `engram/backend/agents/skill/config.py` | Skill SQLite 路径 |
 | `ENGRAM_SKILL_DIRS` | （空） | `engram/backend/agents/skill/config.py` | Skill 扫描目录（逗号分隔） |
 | `ENGRAM_SKILL_ENABLED` | false | `engram/backend/agents/skill/config.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/tui/settings_screen.py` | Skill 模块总开关 |
-| `ENGRAM_SKILL_EVAL_ASYNC` | true | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVAL_CAPTURED_MIN_SCORE` | 0.5 | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVAL_CONTRACT_CHECK` | true | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVAL_DEGRADATION_DELTA` | 0.15 | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVAL_ENABLED` | false | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVAL_JUDGMENT_ENABLED` | true | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVAL_MAX_MESSAGES_CHARS` | 80000 | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVAL_RUNTIME_WINDOW` | 20 | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVAL_SKIP_NO_SKILL` | true | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVAL_TASK_JUDGE_ENABLED` | true | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVAL_TASK_WEIGHTS` | 0.50,0.35,0.05,0.10 | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVOLVE_COOLDOWN_TURNS` | 10 | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVOLVE_ENABLED` | false | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVOLVE_MAX_STEPS` | 5 | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVOLVE_MIN_SELECTIONS` | 5 | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVOLVE_MUTATE_BUDGET` | 20 | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_EVOLVE_THRESHOLD` | 0.3 | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_HUB_AUDIT` | true | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_HUB_ENABLED` | true | `engram/backend/agents/skill/config.py` | Skill 配置 |
-| `ENGRAM_SKILL_HUB_QUARANTINE` | true | `engram/backend/agents/skill/config.py` | Skill 配置 |
+| `ENGRAM_SKILL_EVAL_ASYNC` | true | `engram/backend/agents/skill/config.py` | L3 Skill 评估是否异步执行（默认 true） |
+| `ENGRAM_SKILL_EVAL_CAPTURED_MIN_SCORE` | 0.5 | `engram/backend/agents/skill/config.py` | L3 捕获新 Skill 最低质量分阈值（默认 0.5） |
+| `ENGRAM_SKILL_EVAL_CONTRACT_CHECK` | true | `engram/backend/agents/skill/config.py` | L3 响应契约合规检查开关（默认 true） |
+| `ENGRAM_SKILL_EVAL_DEGRADATION_DELTA` | 0.15 | `engram/backend/agents/skill/config.py` | L3 Skill 退化判定下降幅度阈值（默认 0.15） |
+| `ENGRAM_SKILL_EVAL_ENABLED` | false | `engram/backend/agents/skill/config.py` | L3 Skill 评估层总开关（默认 false） |
+| `ENGRAM_SKILL_EVAL_JUDGMENT_ENABLED` | true | `engram/backend/agents/skill/config.py` | L3 Skill 应用归因判断开关（默认 true） |
+| `ENGRAM_SKILL_EVAL_MAX_MESSAGES_CHARS` | 80000 | `engram/backend/agents/skill/config.py` | L3 评估输入对话最大字符数上限（默认 80000） |
+| `ENGRAM_SKILL_EVAL_RUNTIME_WINDOW` | 20 | `engram/backend/agents/skill/config.py` | L3 运行时健康度滑动窗口大小（默认 20） |
+| `ENGRAM_SKILL_EVAL_SKIP_NO_SKILL` | true | `engram/backend/agents/skill/config.py` | L3 无激活 Skill 时是否跳过评估（默认 true） |
+| `ENGRAM_SKILL_EVAL_TASK_JUDGE_ENABLED` | true | `engram/backend/agents/skill/config.py` | L3 任务质量四维评分开关（默认 true） |
+| `ENGRAM_SKILL_EVAL_TASK_WEIGHTS` | 0.50,0.35,0.05,0.10 | `engram/backend/agents/skill/config.py` | L3 任务质量四维评分权重（默认 0.50,0.35,0.05,0.10） |
+| `ENGRAM_SKILL_EVOLVE_COOLDOWN_TURNS` | 10 | `engram/backend/agents/skill/config.py` | L2 Skill 进化冷却轮数（默认 10） |
+| `ENGRAM_SKILL_EVOLVE_ENABLED` | false | `engram/backend/agents/skill/config.py` | L2 Skill 自进化总开关（默认 false） |
+| `ENGRAM_SKILL_EVOLVE_MAX_STEPS` | 5 | `engram/backend/agents/skill/config.py` | L2 Skill 单次进化最大迭代步数（默认 5） |
+| `ENGRAM_SKILL_EVOLVE_MIN_SELECTIONS` | 5 | `engram/backend/agents/skill/config.py` | L2 Skill 触发进化最少命中次数（默认 5） |
+| `ENGRAM_SKILL_EVOLVE_MUTATE_BUDGET` | 20 | `engram/backend/agents/skill/config.py` | L2 Skill 进化变异预算上限（默认 20） |
+| `ENGRAM_SKILL_EVOLVE_THRESHOLD` | 0.3 | `engram/backend/agents/skill/config.py` | L2 Skill 触发进化 effective_rate 阈值（默认 0.3） |
+| `ENGRAM_SKILL_HUB_AUDIT` | true | `engram/backend/agents/skill/config.py` | Skill Hub 安装审计日志开关（默认 true） |
+| `ENGRAM_SKILL_HUB_ENABLED` | true | `engram/backend/agents/skill/config.py` | Skill Hub 远程源开关（默认 true） |
+| `ENGRAM_SKILL_HUB_QUARANTINE` | true | `engram/backend/agents/skill/config.py` | Skill Hub 下载隔离沙箱检查开关（默认 true） |
 | `ENGRAM_SKILL_INCLUDE_BUILTIN` | true | `engram/backend/agents/skill/config.py` | 是否加载 builtin skill |
 | `ENGRAM_SKILL_MAX_INJECT` | 3 | `engram/backend/agents/skill/config.py` | 单轮最多注入 skill 数 |
 | `ENGRAM_SKILL_MIN_SELECTIONS` | 5 | `engram/backend/agents/skill/config.py` | 淘汰判定最少命中数 |
@@ -142,27 +142,27 @@
 | `GEMINI_ENABLED` | true | `engram/backend/agents/config/provider_config.py` | 单独禁用 gemini（false=禁用） |
 | `GEMINI_MODEL` | gemini-2.0-flash | `engram/backend/agents/config/provider_profile.py` | gemini 默认模型 |
 | `GITHUB_TOKEN` | — | `engram/backend/agents/skill/hub/sources/github_source.py` | GitHub Skill Hub API 访问令牌（可选，提升限额或访问私有仓库） |
-| `GOOGLE_API_KEY` | — | `engram/backend/agents/multiagent/redaction.py` | API 密钥 |
-| `GROQ_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | API 密钥 |
-| `KIMI_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | API 密钥 |
-| `LOCALAPPDATA` | （空） | `engram/backend/agents/sandbox/runtimes/local_runtime.py` | 见读取模块 |
-| `MINIMAX_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | API 密钥 |
-| `MISTRAL_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | API 密钥 |
+| `GOOGLE_API_KEY` | — | `engram/backend/agents/multiagent/redaction.py` | Google Gemini API 密钥（Pi/脱敏识别用） |
+| `GROQ_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | Groq API 密钥（Pi specialist 可用） |
+| `KIMI_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | Kimi (Moonshot) API 密钥（Pi specialist 可用） |
+| `LOCALAPPDATA` | （空） | `engram/backend/agents/sandbox/runtimes/local_runtime.py` | Windows 本地应用数据目录（用于探测 Git Bash 路径） |
+| `MINIMAX_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | MiniMax API 密钥（Pi specialist 可用） |
+| `MISTRAL_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | Mistral API 密钥（Pi specialist 可用） |
 | `OPENAI_API_KEY` | — | `engram/backend/agents/config/provider_profile.py`<br>`engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/codex_runtime.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | openai API 密钥 |
 | `OPENAI_BASE_URL` | （空） | `engram/backend/agents/config/provider_profile.py` | openai API 端点 |
 | `OPENAI_ENABLED` | true | `engram/backend/agents/config/provider_config.py` | 单独禁用 openai（false=禁用） |
 | `OPENAI_MODEL` | gpt-4.1-mini | `engram/backend/agents/config/provider_profile.py` | openai 默认模型 |
-| `OPENROUTER_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | API 密钥 |
+| `OPENROUTER_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | OpenRouter API 密钥（Pi specialist 可用） |
 | `PI_CODING_AGENT_DIR` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | Pi specialist 配置与凭证目录覆盖 |
 | `QWEN_API_KEY` | — | `engram/backend/agents/config/provider_profile.py`<br>`engram/backend/agents/multiagent/credentials/pi_credential.py` | qwen API 密钥 |
 | `QWEN_BASE_URL` | https://dashscope.aliyuncs.com/compatible-mode/v1 | `engram/backend/agents/config/provider_profile.py`<br>`engram/backend/agents/multiagent/credentials/pi_credential.py` | qwen API 端点 |
 | `QWEN_ENABLED` | true | `engram/backend/agents/config/provider_config.py` | 单独禁用 qwen（false=禁用） |
 | `QWEN_MODEL` | qwen-plus | `engram/backend/agents/config/provider_profile.py`<br>`engram/backend/agents/multiagent/credentials/pi_credential.py` | qwen 默认模型 |
 | `TAVILY_API_KEY` | （空） | `engram/backend/agents/agent_tools/builtin/tavily_search.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/cli/probes.py`<br>`engram/backend/app/tui/settings_screen.py` | Tavily 联网搜索密钥（留空回退 DuckDuckGo） |
-| `TOGETHER_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | API 密钥 |
-| `XAI_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | API 密钥 |
-| `XIAOMI_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | API 密钥 |
-| `ZAI_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | API 密钥 |
+| `TOGETHER_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | Together AI API 密钥（Pi specialist 可用） |
+| `XAI_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | xAI (Grok) API 密钥（Pi specialist 可用） |
+| `XIAOMI_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | Xiaomi API 密钥（Pi specialist 可用） |
+| `ZAI_API_KEY` | — | `engram/backend/agents/multiagent/credentials/pi_credential.py`<br>`engram/backend/agents/multiagent/redaction.py`<br>`engram/backend/agents/multiagent/runtimes/pi_runtime.py` | Z.ai API 密钥（Pi specialist 可用） |
 | `ZHIPU_API_KEY` | — | `engram/backend/agents/config/provider_profile.py`<br>`engram/backend/agents/multiagent/credentials/pi_credential.py` | zhipu API 密钥 |
 | `ZHIPU_BASE_URL` | https://open.bigmodel.cn/api/paas/v4 | `engram/backend/agents/config/provider_profile.py`<br>`engram/backend/agents/multiagent/credentials/pi_credential.py` | zhipu API 端点 |
 | `ZHIPU_ENABLED` | true | `engram/backend/agents/config/provider_config.py` | 单独禁用 zhipu（false=禁用） |
