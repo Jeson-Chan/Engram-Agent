@@ -59,6 +59,7 @@ desktop.ini
 design_docs/
 openspec/
 open_spec/
+interview-docs/
 
 # === Secrets (local only, never commit) ===
 .env
