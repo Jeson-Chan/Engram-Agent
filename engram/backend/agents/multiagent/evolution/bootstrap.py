@@ -52,6 +52,11 @@ class L2Setup:
 def setup_l2(
     config: MultiAgentConfig,
     metrics_store: Any,
+    *,
+    pool: Any = None,
+    version_dag: Any = None,
+    budget_guard: Any = None,
+    metrics_l2: Any = None,
 ) -> L2Setup | None:
     """Assemble L2 evolution layer.
 
@@ -61,9 +66,8 @@ def setup_l2(
     if not config.l2.enabled:
         return None
 
-    # L2 schema already initialized by MultiAgentMetricsStore (v1->v2 migration).
-    # VersionDAG uses same db path (Z3 mode).
-    version_dag = VersionDAG(db_path=config.metrics_db_path)
+    effective_pool = pool if pool is not None else getattr(metrics_store, "_pool", None)
+    dag = version_dag if version_dag is not None else VersionDAG(pool=effective_pool)
 
     # MetricsView: L1 MultiAgentMetricsStore implements MetricsView Protocol
     metrics_view = metrics_store  # isinstance check done at runtime
@@ -97,7 +101,7 @@ def setup_l2(
 
     gate = PromotionGate(
         evaluator=None,
-        version_dag=version_dag,
+        version_dag=dag,
         eval_timeout_seconds=config.l2.eval_timeout_seconds,
         eval_sample_min=config.l2.eval_sample_min,
         eval_sample_max=config.l2.eval_sample_max,
@@ -130,14 +134,22 @@ def setup_l2(
 
     # BudgetGuard (3 dimensions, per-day UTC 0 reset)
     budget_limits = _build_budget_limits(config.budget)
-    budget_guard = BudgetGuard(
-        db_path=config.metrics_db_path,
-        limits=budget_limits,
-        warning_threshold=config.budget.warning_threshold,
+    guard = (
+        budget_guard
+        if budget_guard is not None
+        else BudgetGuard(
+            limits=budget_limits,
+            warning_threshold=config.budget.warning_threshold,
+            pool=effective_pool,
+        )
     )
 
     # OrchestrationMetricsL2 (11 event types)
-    metrics_l2 = OrchestrationMetricsL2(db_path=config.metrics_db_path)
+    l2_metrics = (
+        metrics_l2
+        if metrics_l2 is not None
+        else OrchestrationMetricsL2(pool=effective_pool)
+    )
 
     # L2EvolutionWorker (daemon thread + queue + 6h cron fallback)
     worker = L2EvolutionWorker(
@@ -146,8 +158,8 @@ def setup_l2(
         failure_focuser=focuser,
         evolution_mutator=mutator,
         promotion_gate=gate,
-        version_dag=version_dag,
-        metrics_l2=metrics_l2,
+        version_dag=dag,
+        metrics_l2=l2_metrics,
         cron_interval_seconds=config.l2.cron_interval_hours * 3600.0,
     )
 
@@ -158,13 +170,13 @@ def setup_l2(
         l3_setup = setup_l3(config, metrics_store, task_queue)
 
     return L2Setup(
-        version_dag=version_dag,
+        version_dag=dag,
         promotion_gate=gate,
         evolution_mutator=mutator,
         trigger_manager=trigger_manager,
         l2_trigger_middleware=l2_trigger_mw,
-        budget_guard=budget_guard,
-        metrics_l2=metrics_l2,
+        budget_guard=guard,
+        metrics_l2=l2_metrics,
         worker=worker,
         task_queue=task_queue,
         l3_setup=l3_setup,

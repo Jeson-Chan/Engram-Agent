@@ -13,7 +13,6 @@ from textual.containers import Container
 from textual.widgets import Input, RichLog, Select, Static
 
 from engram.backend.app.cli.commands import get_registry, handle_command
-from engram.backend.app.cli.main import _run_chat_async
 from engram.backend.app.client.gateway_client import SSEFrame
 from engram.backend.app.tui.app import ConversationInput, EngramTUI
 from engram.backend.app.tui.cockpit import AddMemoryPrompt, GatewayClient, MemoryPanel
@@ -389,78 +388,6 @@ def test_tui_report_compact_card_expand_and_full() -> None:
             rendered_full = "\n".join(line.text for line in conv.lines)
             assert "全部验证通过" in rendered_full
             assert "按 Ctrl+E 或输入 /report --full 查看完整报告" not in rendered_full
-
-    asyncio.run(check())
-
-
-def test_cli_main_report_summary_card_and_expand() -> None:
-    report_md = "# CLI 报告\n\n## 摘要\n- 要点 A\n\n完整正文段。\n"
-
-    class _SyncStub:
-        def __init__(self, _url: str, token: str | None = None) -> None:
-            pass
-
-        def close(self) -> None:
-            return None
-
-    class _AsyncStub:
-        def __init__(self, _url: str, token: str | None = None) -> None:
-            pass
-
-        async def status(self) -> dict[str, Any]:
-            return {
-                "model": "m",
-                "provider": "p",
-                "mode": "lightweight",
-                "tools": [],
-                "skills": [],
-                "models": [],
-                "mcp_tool_count": 0,
-                "context_window": 128000,
-                "default_max_loop_steps": 10,
-            }
-
-        async def create_session(self, **kwargs: Any) -> dict[str, Any]:
-            return {"session_id": "cli-s", "thread_id": "cli-t"}
-
-        async def generate_report(self, session_id: str, *, topic: str | None = None) -> dict[str, Any]:
-            return {
-                "title": "CLI 报告",
-                "summary_bullets": ["要点 A"],
-                "sections": ["摘要"],
-                "char_count": len(report_md),
-                "source_count": 2,
-                "final_report": report_md,
-                "artifact_path": "/tmp/cli_report.md",
-            }
-
-        async def aclose(self) -> None:
-            return None
-
-    async def check() -> None:
-        assert get_registry().get("/expand") is None
-        buf = StringIO()
-        con = Console(file=buf, width=100, force_terminal=False)
-        inputs = iter(["/report", "/report --full", "/exit"])
-
-        async def _next() -> str:
-            return next(inputs)
-
-        rc = await _run_chat_async(
-            gateway_url="http://127.0.0.1:1",
-            gateway_token=None,
-            provider=None,
-            model=None,
-            client_factory=_SyncStub,
-            async_client_factory=_AsyncStub,
-            input_fn=_next,
-            console=con,
-        )
-        assert rc == 0
-        out = buf.getvalue()
-        assert "按 Ctrl+E 或输入 /report --full 查看完整报告" in out
-        assert "要点 A" in out
-        assert "完整正文段" in out
 
     asyncio.run(check())
 

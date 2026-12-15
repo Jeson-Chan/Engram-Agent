@@ -19,11 +19,10 @@ from engram.backend.agents.multiagent.evolution.types import CostRecord
 
 
 @pytest.fixture
-def guard(tmp_path):
-    """每个测试用独立 db 文件."""
-    db_path = str(tmp_path / "test_budget.db")
+def guard(pg_pool):
+    """每个测试使用独立 PostgreSQL Schema 隔离."""
     return BudgetGuard(
-        db_path=db_path,
+        pool=pg_pool,
         limits={"codex": BudgetLimit(per_day_tokens=1000, per_day_cost_usd=10.0, per_day_calls=5)},
         warning_threshold=0.8,
     )
@@ -158,13 +157,13 @@ def test_remaining_returned_on_over_limit(guard):
 # ── 持久化跨 session ─────────────────────────────────────────────────────────
 
 
-def test_persistence_across_sessions(guard, tmp_path):
-    """进程重启后用量保留（SQLite 持久化）."""
+def test_persistence_across_sessions(guard, pg_pool):
+    """进程重启后用量保留（PostgreSQL 持久化）."""
     guard.check_and_record("codex", CostRecord(tokens=100, cost_usd=1.0, calls=1))
 
     # 新建 BudgetGuard 实例（模拟进程重启）
     guard2 = BudgetGuard(
-        db_path=guard._db_path,
+        pool=pg_pool,
         limits={"codex": BudgetLimit(per_day_tokens=1000, per_day_cost_usd=10.0, per_day_calls=5)},
     )
     usage = guard2.get_today_usage("codex")
@@ -176,9 +175,9 @@ def test_persistence_across_sessions(guard, tmp_path):
 # ── 默认 limit──────────────────────────────────
 
 
-def test_default_limit_fallback(tmp_path):
+def test_default_limit_fallback(pg_pool):
     """未配置 specialist 用默认 limit（BudgetLimit 默认值）."""
-    guard = BudgetGuard(db_path=str(tmp_path / "test.db"))
+    guard = BudgetGuard(pool=pg_pool)
     result = guard.check_and_record("unknown", CostRecord(tokens=100, cost_usd=1.0, calls=1))
     assert result.allowed is True
     # 默认 limit: per_day_tokens=200000, per_day_cost_usd=20.0, per_day_calls=50

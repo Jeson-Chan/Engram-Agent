@@ -288,16 +288,13 @@ class _FakeRuntime:
 
 
 @pytest.fixture()
-def gateway_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_MEMORY_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
+def gateway_fixture(tmp_path: Path, in_memory_gateway_stores: dict[str, Any]):
     runtime = _FakeRuntime(tmp_path)
     app = create_app(
         runtime_factory=lambda: runtime,
         bind_host="127.0.0.1",
         auth_token="phase4-secret-token",
+        **in_memory_gateway_stores,
     )
     return app, runtime
 

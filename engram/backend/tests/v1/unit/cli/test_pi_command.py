@@ -168,12 +168,10 @@ def test_pi_command_completions() -> None:
     assert completion_candidates("/pi task ", reg, expert_mode=True) == []
 
 
-def test_pi_dispatch_does_not_leak_subagent_policy_in_tui_or_cli() -> None:
+def test_pi_dispatch_does_not_leak_subagent_policy_in_tui() -> None:
     """Running /pi in expert mode must NOT forward subagent_policy into subagent_dispatch."""
     import asyncio
-    from io import StringIO
 
-    from engram.backend.app.cli.main import _run_chat_async
     from engram.backend.app.client.gateway_client import SSEFrame
     from engram.backend.app.tui.app import ConversationInput, EngramTUI
 
@@ -237,31 +235,6 @@ def test_pi_dispatch_does_not_leak_subagent_policy_in_tui_or_cli() -> None:
         assert captured_payloads[-1]["subagent_dispatch"] is None
 
     asyncio.run(check_tui())
-
-    captured_payloads.clear()
-
-    async def check_cli() -> None:
-        inputs = iter(["/expert", "/subagent 4", "/pi fix cli", "/exit"])
-
-        async def _next_line() -> str:
-            return next(inputs)
-
-        rc = await _run_chat_async(
-            gateway_url="http://127.0.0.1:1",
-            gateway_token=None,
-            provider=None,
-            model=None,
-            client_factory=_SyncGw,
-            async_client_factory=_AsyncGw,
-            input_fn=_next_line,
-            console=Console(file=StringIO(), width=120, force_terminal=False),
-        )
-        assert rc == 0
-        assert captured_payloads
-        assert captured_payloads[-1]["specialist_override"] == "pi"
-        assert captured_payloads[-1]["subagent_dispatch"] is None
-
-    asyncio.run(check_cli())
 
 
 def test_default_mode_lead_agent_mounts_delegate_to_pi_and_routing(monkeypatch: Any) -> None:

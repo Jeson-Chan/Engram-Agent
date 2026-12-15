@@ -41,7 +41,9 @@ def test_update_env_file_quotes_special_chars_and_preserves_export(tmp_path: Pat
     assert text.count("DEEPSEEK_API_KEY=") == 1
 
 
-def test_gateway_config_get_put_validation_and_hot_reload(tmp_path: Path) -> None:
+def test_gateway_config_get_put_validation_and_hot_reload(
+    tmp_path: Path, in_memory_gateway_stores: dict[str, Any]
+) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text(
         "DEEPSEEK_API_KEY=sk-secret-value\n"
@@ -62,7 +64,7 @@ def test_gateway_config_get_put_validation_and_hot_reload(tmp_path: Path) -> Non
                 "restart_required_keys": restart_keys,
             }
 
-    app = create_app(runtime_factory=lambda: None)
+    app = create_app(runtime_factory=lambda: None, **in_memory_gateway_stores)
     app.state.env_path = env_file
 
     with TestClient(app) as client:

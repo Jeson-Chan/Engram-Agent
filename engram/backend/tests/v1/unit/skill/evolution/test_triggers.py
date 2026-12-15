@@ -190,10 +190,10 @@ def test_capture_is_trigger_protocol():
 def test_metric_trigger_populates_failure_evidence_and_persists_cooldown(tmp_path):
     """MetricMonitorTrigger 产出非空 FailureEvidence，且冷却状态跨实例持久化。"""
     from engram.backend.agents.skill.eval.types import SkillJudgment
-    from engram.backend.agents.skill.store import SQLiteSkillStore
+    from engram.backend.agents.skill.store import InMemorySkillStore
 
-    db = tmp_path / "skills.db"
-    store = SQLiteSkillStore(db)
+    cooldown_path = tmp_path / "skills.cooldown.json"
+    store = InMemorySkillStore()
     rec = SkillRecord(
         skill_id="sv__imp_1", name="sv", path="/p", content_hash="h",
         lineage=SkillLineage(generation=0, origin="IMPORTED"),
@@ -208,7 +208,9 @@ def test_metric_trigger_populates_failure_evidence_and_persists_cooldown(tmp_pat
         task_id="r0", skill_applied=False, deviation_note="未按要求校验来源", timestamp="t1",
     ))
 
-    trig1 = MetricMonitorTrigger(min_selections=5, cooldown_turns=10, llm=None)
+    trig1 = MetricMonitorTrigger(
+        min_selections=5, cooldown_turns=10, llm=None, cooldown_path=cooldown_path
+    )
     ctxs = trig1.should_trigger(store)
     assert len(ctxs) == 1
     assert len(ctxs[0].failure_evidence) >= 2
@@ -216,6 +218,8 @@ def test_metric_trigger_populates_failure_evidence_and_persists_cooldown(tmp_pat
 
     # 标记进化后模拟重启重建新 Trigger 实例：10 < 10 + 10 → 仍在冷却期内
     trig1.mark_evolved("sv", 10, skill_id="sv__imp_1")
-    trig2 = MetricMonitorTrigger(min_selections=5, cooldown_turns=10, llm=None)
+    trig2 = MetricMonitorTrigger(
+        min_selections=5, cooldown_turns=10, llm=None, cooldown_path=cooldown_path
+    )
     assert trig2.should_trigger(store) == []
     store.close()

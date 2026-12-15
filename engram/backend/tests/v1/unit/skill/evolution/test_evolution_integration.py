@@ -6,6 +6,7 @@ from pathlib import Path
 
 from engram.backend.agents.skill import SkillManager
 from engram.backend.agents.skill.config import SkillConfig
+from engram.backend.agents.skill.store import InMemorySkillStore
 from engram.backend.agents.skill.evolution.manager import EvolutionManager
 from engram.backend.agents.skill.evolution.triggers.capture_trigger import CaptureTrigger
 from engram.backend.agents.skill.evolution.triggers.metric_monitor import (
@@ -46,11 +47,15 @@ class _FakeJournal:
 def _skill_config(tmp_path, evolve=True) -> SkillConfig:
     return SkillConfig(
         enabled=True,
-        db_path=str(tmp_path / "skills.db"),
+        cooldown_path=str(tmp_path / "skills.cooldown.json"),
         skill_dirs=(str(tmp_path / "skills"),),
         include_builtin=False,
         evolve_enabled=evolve,
     )
+
+
+def _skill_manager(tmp_path, evolve=True) -> SkillManager:
+    return SkillManager(_skill_config(tmp_path, evolve=evolve), store=InMemorySkillStore())
 
 
 # ── _build_evolution_manager 装配 ───────────────────────
@@ -61,7 +66,7 @@ def test_build_evolution_manager_wires_components(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("engram.backend.app.bootstrap._PROJECT_ROOT", tmp_path)
     (tmp_path / "skills").mkdir()
-    mgr = SkillManager(_skill_config(tmp_path))
+    mgr = _skill_manager(tmp_path)
     mgr.load_startup(llm=None)
     journal = _FakeJournal()
 
@@ -81,7 +86,7 @@ def test_skill_manager_set_evolution_via_build(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("engram.backend.app.bootstrap._PROJECT_ROOT", tmp_path)
     (tmp_path / "skills").mkdir()
-    mgr = SkillManager(_skill_config(tmp_path))
+    mgr = _skill_manager(tmp_path)
     mgr.load_startup(llm=None)
     journal = _FakeJournal()
 
@@ -100,7 +105,7 @@ def test_capture_skill_end_to_end(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("engram.backend.app.bootstrap._PROJECT_ROOT", tmp_path)
     (tmp_path / "skills").mkdir()
-    mgr = SkillManager(_skill_config(tmp_path))
+    mgr = _skill_manager(tmp_path)
     mgr.load_startup(llm=None)
     journal = _FakeJournal()
 
@@ -142,7 +147,7 @@ def test_evolve_skill_end_to_end(tmp_path, monkeypatch):
         "---\nname: my-skill\ndescription: 测试 skill\n---\n## 步骤\n1. old step\n",
         encoding="utf-8",
     )
-    mgr = SkillManager(_skill_config(tmp_path))
+    mgr = _skill_manager(tmp_path)
     mgr.load_startup(llm=None)
     journal = _FakeJournal()
 
@@ -169,7 +174,7 @@ def test_evolve_disabled_no_evolution_manager(tmp_path, monkeypatch):
     """evolve_enabled=false → SkillManager.get_evolution_manager() None。"""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "skills").mkdir()
-    mgr = SkillManager(_skill_config(tmp_path, evolve=False))
+    mgr = _skill_manager(tmp_path, evolve=False)
     mgr.load_startup(llm=None)
     assert mgr.get_evolution_manager() is None
 
@@ -179,7 +184,7 @@ def test_run_cycle_no_triggers_empty(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("engram.backend.app.bootstrap._PROJECT_ROOT", tmp_path)
     (tmp_path / "skills").mkdir()
-    mgr = SkillManager(_skill_config(tmp_path))
+    mgr = _skill_manager(tmp_path)
     mgr.load_startup(llm=None)
     journal = _FakeJournal()
 

@@ -235,11 +235,8 @@ def test_worker_extract_json_payload_and_consolidate_now() -> None:
 
 
 def test_gateway_manual_memory_endpoints_and_clients(
-    tmp_path: object, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object, in_memory_gateway_stores: dict,
 ) -> None:
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
 
     provider, store, _ = _make_tiered_provider()
     llm = MagicMock()
@@ -266,7 +263,12 @@ def test_gateway_manual_memory_endpoints_and_clients(
         run_manager=SimpleNamespace(),
         researcher_model_name="fake",
     )
-    app = create_app(runtime_factory=lambda: runtime, bind_host="127.0.0.1", auth_token="tok")
+    app = create_app(
+        runtime_factory=lambda: runtime,
+        bind_host="127.0.0.1",
+        auth_token="tok",
+        **in_memory_gateway_stores,
+    )
     headers = {"Authorization": "Bearer tok"}
 
     with TestClient(app) as tc:

@@ -26,11 +26,11 @@ A terminal research assistant that remembers your work. Ask questions, run multi
 - **Long-term memory that actually sticks**: Remembers your preferences, project context, and key takeaways automatically or whenever you ask, with easy browsing and editing. Come back days later and it still remembers.
 - **Focused full-screen workspace**: Opens cleanly to start a fresh chat or resume any past conversation in one step. Watch live progress as it works, steer or stop a run mid-way, and switch between English and Chinese anytime.
 - **On-demand specialized capabilities**: Keeps everyday chat fast and uncluttered, while bringing in specialized workflows and external tools on demand for deeper research—without unnecessary detours.
-- **Zero-setup local start**: Works out of the box locally with no database setup required, and smoothly upgrades to a full containerized deployment whenever you want shared persistence and faster recall.
+- **Unified PostgreSQL persistence**: Stores sessions, checkpoints, run history, long-term memory, skills, and multi-agent metrics in a single PostgreSQL database (`ENGRAM_PG_DSN`). Start PostgreSQL locally with `docker compose up -d postgres` (or point to your own instance), and upgrade to the full containerized stack with optional Redis hot caching whenever needed.
 
 ## 3-Minute Quick Start
 
-You need **Python 3.12+** and a **DeepSeek API key** (any OpenAI-compatible endpoint works too).
+You need **Python 3.12+**, **PostgreSQL** (via `docker compose up -d postgres` or a local instance), and a **DeepSeek API key** (any OpenAI-compatible endpoint works too).
 
 ### 1. Install
 
@@ -51,17 +51,25 @@ pip install -e .
 engram init
 ```
 
-Follow the prompts to save your API key into `.env`.
+Follow the prompts to save your API key and default `ENGRAM_PG_DSN` (`postgresql://engram:engram@localhost:5432/engram`) into `.env`.
 
-### 3. Check Connectivity
+### 3. Start PostgreSQL
+
+```bash
+docker compose up -d postgres
+```
+
+> Or use your own local PostgreSQL instance and update `ENGRAM_PG_DSN` in `.env` to match.
+
+### 4. Check Connectivity
 
 ```bash
 engram doctor
 ```
 
-Run `engram doctor` at any time to check your local setup, capability switches, and connectivity.
+Run `engram doctor` at any time to check your local setup, PostgreSQL connectivity, capability switches, and LLM configuration.
 
-### 4. Run
+### 5. Run
 
 ```bash
 # Launch the full-screen terminal UI (also runs setup if .env is missing)
@@ -143,7 +151,7 @@ docker compose run --rm agent
 
 - **Keep auth tokens identical**: In PowerShell, `$env:ENGRAM_GATEWAY_AUTH_TOKEN` only applies to the current terminal. When connecting from another terminal, put the same `ENGRAM_GATEWAY_AUTH_TOKEN` in root `.env` and run `docker compose up -d --force-recreate gateway` after changing it.
 - **Container sandbox defaults to `LocalSandboxProvider` (`container` profile)**: Docker Compose runs `LocalSandboxProvider` (`ENGRAM_SANDBOX_LOCAL_PROFILE=container`, mounting the project under `/mnt/engram/project`) without needing `docker.sock`. Use `docker compose --profile sandbox-sidecar up -d` with `ENGRAM_SANDBOX_URL=http://sandbox:8080` and `DockerSandboxProvider` when you need sidecar container isolation.
-- **No manual DB DSNs needed**: Docker Compose automatically injects internal Redis and Postgres connection strings—keep them out of `.env`.
+- **Database DSNs in local vs. Docker mode**: Local mode reads `ENGRAM_PG_DSN` from `.env` (written automatically by `engram init`). Docker Compose automatically overrides `ENGRAM_PG_DSN` and `ENGRAM_REDIS_URL` with internal container service addresses.
 - **Applying Docker updates**: After editing `.env`, `docker compose up -d` is usually enough; run `docker compose up -d --build` only when image or code contents change.
 - **Local settings stay local**: `Ctrl+B` and `/guide` in the TUI only edit your local `.env` and never modify a remote gateway.
 

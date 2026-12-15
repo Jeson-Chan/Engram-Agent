@@ -61,7 +61,10 @@ def _write_fake_gateway_script(script_path: Path) -> Path:
         """
 import os, sys, asyncio
 import uvicorn
+from langgraph.checkpoint.memory import InMemorySaver
+from engram.backend.agents.runtime.run_store import InMemoryRunStore
 from engram.backend.app.gateway.main import create_app
+from engram.backend.app.gateway.session_store import InMemorySessionStore
 
 host = sys.argv[1]
 port = int(sys.argv[2])
@@ -73,6 +76,9 @@ app = create_app(
     bind_host=host,
     auth_token=token or None,
     instance_id=instance_id or None,
+    checkpointer_override=InMemorySaver(),
+    session_store_override=InMemorySessionStore(),
+    run_store_override=InMemoryRunStore(),
 )
 config = uvicorn.Config(app, host=host, port=port, log_level="warning")
 server = uvicorn.Server(config)
@@ -90,9 +96,8 @@ class TestGatewaySupervisorLifecycle:
         url = f"http://127.0.0.1:{port}"
         runtime_dir = tmp_path / ".engram"
         script = _write_fake_gateway_script(tmp_path / "fake_gw.py")
-        extra_env = {
-            "ENGRAM_GATEWAY_DB": str(tmp_path / "gw.db"),
-            "ENGRAM_CHECKPOINT_SQLITE_PATH": str(tmp_path / "cp.db"),
+        extra_env: dict[str, str] = {
+            "PYTHONPATH": str(Path(__file__).resolve().parents[6]),
         }
 
         def _make_sup() -> GatewaySupervisor:
@@ -322,12 +327,10 @@ class TestEngramRunCliCompatibility:
         assert cancelled_sessions == ["s1"]
 
     def test_remote_mode_downloads_events_and_report_and_isolates_request_params(
-        self, tmp_path, monkeypatch, capsys
+        self, tmp_path, capsys, in_memory_gateway_stores
     ):
         """端到端走真实 Gateway（模拟容器内不可见路径），验证远程落盘与全局配置零篡改。"""
         reset_checkpointer()
-        monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(tmp_path / "gw.db"))
-        monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", str(tmp_path / "cp.db"))
 
         server_logs = tmp_path / "server_logs"
         client_logs = tmp_path / "client_logs"
@@ -359,7 +362,11 @@ class TestEngramRunCliCompatibility:
                 leader_agent=SimpleNamespace(graph=graph),
             )
 
-        app = create_app(runtime_factory=_runtime_factory, auth_token="remote-tok")
+        app = create_app(
+            runtime_factory=_runtime_factory,
+            auth_token="remote-tok",
+            **in_memory_gateway_stores,
+        )
 
         # 启动临时真实 uvicorn 端口（模拟独立网关）
         port = _free_port()

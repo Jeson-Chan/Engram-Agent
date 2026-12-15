@@ -16,10 +16,22 @@ from engram.backend.app.gateway.main import create_app
 
 def _client_with_counting_factory(calls: list) -> TestClient:
     """App + 计数 stub 工厂（lifespan 调一次 bootstrap_runtime 的替身）。"""
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from engram.backend.agents.runtime.run_store import InMemoryRunStore
+    from engram.backend.app.gateway.session_store import InMemorySessionStore
+
     def factory():
         calls.append(1)
         return object()  # 会话 CRUD 不依赖 runtime；stub 足够
-    return TestClient(create_app(runtime_factory=factory))
+    return TestClient(
+        create_app(
+            runtime_factory=factory,
+            checkpointer_override=InMemorySaver(),
+            session_store_override=InMemorySessionStore(),
+            run_store_override=InMemoryRunStore(),
+        )
+    )
 
 
 def _create(client: TestClient, user_id: str = "default-user", **metadata) -> dict:
@@ -164,7 +176,7 @@ def test_list_sessions_ordered_newest_first() -> None:
 
 
 def test_delete_session_cleans_thread_dirs_and_checkpointer_without_touching_memory(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, in_memory_gateway_stores
 ) -> None:
     """DELETE /sessions/{id} 清理本地 thread 目录与 checkpointer 历史，忽略缺失目录并保留长期记忆。"""
     from pathlib import Path
@@ -172,9 +184,6 @@ def test_delete_session_cleans_thread_dirs_and_checkpointer_without_touching_mem
     from unittest.mock import MagicMock
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
 
     checkpointer = MagicMock()
     memory_store = MagicMock()
@@ -185,7 +194,7 @@ def test_delete_session_cleans_thread_dirs_and_checkpointer_without_touching_mem
         capability_registry=SimpleNamespace(memory_provider=SimpleNamespace(store=lambda: memory_store)),
     )
 
-    app = create_app(runtime_factory=lambda: runtime)
+    app = create_app(runtime_factory=lambda: runtime, **in_memory_gateway_stores)
     with TestClient(app) as client:
         sess = client.post("/sessions", json={"thread_id": "thread-del-001"}).json()
         sid = sess["session_id"]

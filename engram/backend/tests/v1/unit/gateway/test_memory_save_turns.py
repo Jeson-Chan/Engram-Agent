@@ -8,7 +8,6 @@ from unittest.mock import MagicMock
 
 import fakeredis
 import httpx
-import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage
 
@@ -83,16 +82,23 @@ def _make_app(
         run_manager=SimpleNamespace(),
         researcher_model_name="fake",
     )
-    app = create_app(runtime_factory=lambda: runtime, bind_host="127.0.0.1", auth_token="tok")
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from engram.backend.agents.runtime.run_store import InMemoryRunStore
+    from engram.backend.app.gateway.session_store import InMemorySessionStore
+
+    app = create_app(
+        runtime_factory=lambda: runtime,
+        bind_host="127.0.0.1",
+        auth_token="tok",
+        checkpointer_override=InMemorySaver(),
+        session_store_override=InMemorySessionStore(),
+        run_store_override=InMemoryRunStore(),
+    )
     return app, store
 
 
-def test_save_turns_extracts_real_turns_and_filters_injected_messages(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
+def test_save_turns_extracts_real_turns_and_filters_injected_messages() -> None:
 
     captured_prompts: list[str] = []
     llm = MagicMock()
@@ -138,10 +144,7 @@ def test_save_turns_extracts_real_turns_and_filters_injected_messages(
         assert traces[0].metadata["thread_id"] == "t-1"
 
 
-def test_save_turns_guaranteed_fallback_without_llm(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
+def test_save_turns_guaranteed_fallback_without_llm() -> None:
 
     messages = [
         HumanMessage(content="What is my preferred editor?"),
@@ -167,10 +170,7 @@ def test_save_turns_guaranteed_fallback_without_llm(monkeypatch: pytest.MonkeyPa
         assert res2 is not None and res2["saved_count"] == 1
 
 
-def test_save_turns_empty_404_503_and_async_client(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
+def test_save_turns_empty_404_503_and_async_client() -> None:
 
     app_no_mem, _ = _make_app(memory_configured=False)
     headers = {"Authorization": "Bearer tok"}

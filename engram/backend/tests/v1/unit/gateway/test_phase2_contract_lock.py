@@ -80,9 +80,7 @@ def _build_capturing_runtime(logs_root: Path, captured: dict[str, Any]):
 def _isolate_env(monkeypatch):
     reset_checkpointer()
     for key in (
-        "ENGRAM_CHECKPOINT_DSN",
         "ENGRAM_PG_DSN",
-        "ENGRAM_RUNS_PG_DSN",
         "ENGRAM_GATEWAY_AUTH_TOKEN",
         "ENGRAM_GATEWAY_HOST",
     ):
@@ -138,10 +136,8 @@ def test_openapi_locked_contract_routes():
 # ---------------------------------------------------------------------------
 
 
-def test_unified_error_envelope_codes(tmp_path, monkeypatch):
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(tmp_path / "gw.db"))
-    monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", str(tmp_path / "cp.db"))
-    app = create_app(runtime_factory=lambda: None, auth_token="env-tok")
+def test_unified_error_envelope_codes(in_memory_gateway_stores):
+    app = create_app(runtime_factory=lambda: None, auth_token="env-tok", **in_memory_gateway_stores)
     headers = {"Authorization": "Bearer env-tok"}
 
     with TestClient(app) as client:
@@ -176,13 +172,12 @@ def test_unified_error_envelope_codes(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_request_level_runtime_knobs_isolated(tmp_path, monkeypatch):
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(tmp_path / "gw.db"))
-    monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", str(tmp_path / "cp.db"))
+def test_request_level_runtime_knobs_isolated(tmp_path, in_memory_gateway_stores):
     captured: dict[str, Any] = {}
     app = create_app(
         runtime_factory=lambda: _build_capturing_runtime(tmp_path / "logs", captured),
         auth_token="k-tok",
+        **in_memory_gateway_stores,
     )
     headers = {"Authorization": "Bearer k-tok"}
 
@@ -218,13 +213,12 @@ def test_request_level_runtime_knobs_isolated(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_async_gateway_client_stream_resume_and_truncated(tmp_path, monkeypatch):
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(tmp_path / "gw.db"))
-    monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", str(tmp_path / "cp.db"))
+def test_async_gateway_client_stream_resume_and_truncated(tmp_path, in_memory_gateway_stores):
     captured: dict[str, Any] = {}
     app = create_app(
         runtime_factory=lambda: _build_capturing_runtime(tmp_path / "logs", captured),
         auth_token="async-tok",
+        **in_memory_gateway_stores,
     )
 
     async def _scenario():
@@ -299,11 +293,9 @@ def test_async_gateway_client_stream_resume_and_truncated(tmp_path, monkeypatch)
 # ---------------------------------------------------------------------------
 
 
-def test_tui_cockpit_auto_authenticates_from_runtime_state(tmp_path, monkeypatch):
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(tmp_path / "gw.db"))
-    monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", str(tmp_path / "cp.db"))
+def test_tui_cockpit_auto_authenticates_from_runtime_state(tmp_path, in_memory_gateway_stores):
     secret = "cockpit-local-256bit-token"
-    app = create_app(runtime_factory=lambda: object(), auth_token=secret)
+    app = create_app(runtime_factory=lambda: object(), auth_token=secret, **in_memory_gateway_stores)
 
     # 启动临时真实回环端口
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -449,10 +441,8 @@ def test_async_client_raises_on_connection_error_after_terminal_and_resume_exhau
     asyncio.run(_case_resume_exhausted_non_terminal())
 
 
-def test_validation_422_and_unhandled_500_safe_envelopes(tmp_path, monkeypatch):
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(tmp_path / "gw.db"))
-    monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", str(tmp_path / "cp.db"))
-    app = create_app(runtime_factory=lambda: object(), auth_token="e-tok")
+def test_validation_422_and_unhandled_500_safe_envelopes(in_memory_gateway_stores):
+    app = create_app(runtime_factory=lambda: object(), auth_token="e-tok", **in_memory_gateway_stores)
 
     @app.get("/_test_boom")
     def _boom():
@@ -474,8 +464,8 @@ def test_validation_422_and_unhandled_500_safe_envelopes(tmp_path, monkeypatch):
 
 def test_pg_session_store_lifespan_failure_cleanup_and_repeated_lifespan(monkeypatch):
     """验证 PG SessionStore：
-    1. 构造期不提前创建 SQLite 文件；
-    2. 后续启动失败时关闭已建 PGSessionStore 并恢复原始 registry；
+    1. 构造期使用轻量 InMemorySessionStore；
+    2. 后续启动失败时关闭已建 PGSessionStore、Checkpointer 与共享连接池并恢复原始 registry；
     3. 重复进入 lifespan 幂等安全，不误关旧 store。
     """
     import engram.backend.agents.runtime.pg_run_store as runs_mod
@@ -494,8 +484,15 @@ def test_pg_session_store_lifespan_failure_cleanup_and_repeated_lifespan(monkeyp
     async def _fake_close_cp(saver):
         events.append("cp_close")
 
+    def _fake_get_pool(dsn=None):
+        events.append("pool_open")
+        return object()
+
+    def _fake_close_pool():
+        events.append("pool_close")
+
     class _FakePGSessionStore:
-        def __init__(self, dsn):
+        def __init__(self, dsn=None, *, pool=None):
             events.append("pg_sess_open")
 
         def load_all(self):
@@ -505,11 +502,11 @@ def test_pg_session_store_lifespan_failure_cleanup_and_repeated_lifespan(monkeyp
             events.append("pg_sess_close")
 
     class _FailRunStore:
-        def __init__(self, dsn):
+        def __init__(self, dsn=None, *, pool=None):
             raise RuntimeError("runs db down")
 
     class _OkRunStore:
-        def __init__(self, dsn):
+        def __init__(self, dsn=None, *, pool=None):
             events.append("run_open")
 
         def mark_stale_running_as_error(self, error="gateway_restarted"):
@@ -518,23 +515,26 @@ def test_pg_session_store_lifespan_failure_cleanup_and_repeated_lifespan(monkeyp
         def close(self):
             events.append("run_close")
 
-    monkeypatch.setenv("ENGRAM_CHECKPOINT_DSN", "postgresql://fake")
+    monkeypatch.setenv("ENGRAM_PG_DSN", "postgresql://fake")
     monkeypatch.setattr(gw_mod, "create_pg_checkpointer", _fake_create_cp)
     monkeypatch.setattr(gw_mod, "close_pg_checkpointer", _fake_close_cp)
+    monkeypatch.setattr(gw_mod, "get_shared_pg_pool", _fake_get_pool)
+    monkeypatch.setattr(gw_mod, "close_shared_pg_pool", _fake_close_pool)
     monkeypatch.setattr(session_mod, "PGSessionStore", _FakePGSessionStore)
 
     app = create_app(runtime_factory=lambda: object())
-    # 构造期为轻量 InMemorySessionStore，未打开 SQLite
+    # 构造期为轻量 InMemorySessionStore
     assert isinstance(app.state.session_registry._store, session_mod.InMemorySessionStore)
     initial_registry = app.state.session_registry
 
-    # 1. 启动中途失败：清理 PGSessionStore 并恢复 initial_registry
+    # 1. 启动中途失败：清理 PGSessionStore、Checkpointer 与共享连接池并恢复 initial_registry
     monkeypatch.setattr(runs_mod, "PGRunStore", _FailRunStore)
     with pytest.raises(RuntimeError, match="runs db down"):
         with TestClient(app):
             pass
     assert app.state.session_registry is initial_registry
-    assert "pg_sess_open" in events and "pg_sess_close" in events and "cp_close" in events
+    assert "pg_sess_open" in events and "pg_sess_close" in events
+    assert "cp_close" in events and "pool_close" in events
 
     # 2. 重复进入 lifespan 两次均成功且正常清理回滚
     events.clear()
@@ -546,3 +546,5 @@ def test_pg_session_store_lifespan_failure_cleanup_and_repeated_lifespan(monkeyp
         assert app.state.session_registry is initial_registry
     assert events.count("pg_sess_open") == 2
     assert events.count("pg_sess_close") == 2
+    assert events.count("pool_open") == 2
+    assert events.count("pool_close") == 2

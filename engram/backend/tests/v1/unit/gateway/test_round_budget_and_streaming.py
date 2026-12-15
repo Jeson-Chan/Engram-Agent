@@ -223,11 +223,8 @@ def test_report_llm_synthesis_truncation_and_summary_metadata(tmp_path: Path) ->
 
 
 def test_gateway_run_started_report_and_skill_info_enrichment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, in_memory_gateway_stores: dict[str, Any],
 ) -> None:
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
 
     rec = SkillRecord(
         skill_id="sk-1",
@@ -333,7 +330,12 @@ def test_gateway_run_started_report_and_skill_info_enrichment(
         ),
     )
 
-    app = create_app(runtime_factory=lambda: runtime, bind_host="127.0.0.1", auth_token="tok")
+    app = create_app(
+        runtime_factory=lambda: runtime,
+        bind_host="127.0.0.1",
+        auth_token="tok",
+        **in_memory_gateway_stores,
+    )
     headers = {"Authorization": "Bearer tok"}
     with TestClient(app) as tc:
         sess = tc.post("/sessions", json={"user_id": "u1", "thread_id": "t-gw"}, headers=headers).json()

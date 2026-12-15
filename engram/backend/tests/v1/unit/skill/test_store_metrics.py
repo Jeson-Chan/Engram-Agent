@@ -1,4 +1,4 @@
-"""SQLiteSkillStore 打点 / 查询测试（B3）。
+"""PGSkillStore 打点 / 查询测试（B3）。
 
 覆盖 spec Scenario:
 - record_selection 递增（调 3 次 → total_selections == 3）
@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 
-from engram.backend.agents.skill.store import SQLiteSkillStore
+from engram.backend.agents.skill.store import PGSkillStore
 from engram.backend.agents.skill.types import SkillLineage, SkillRecord
 
 
@@ -39,9 +39,9 @@ def _make_record(
 
 # ── record_selection 递增 ──────────────────────────────────
 
-def test_record_selection_increments(tmp_path):
+def test_record_selection_increments(pg_pool):
     """调 record_selection 3 次 → total_selections == 3。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record()
     store.register(rec)
 
@@ -54,9 +54,9 @@ def test_record_selection_increments(tmp_path):
     store.close()
 
 
-def test_record_selection_nonexistent_silent(tmp_path):
+def test_record_selection_nonexistent_silent(pg_pool):
     """skill_id 不存在时 record_selection 静默不抛。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     # 不抛异常
     store.record_selection("nonexistent__imp_x")
     store.close()
@@ -64,9 +64,9 @@ def test_record_selection_nonexistent_silent(tmp_path):
 
 # ── record_outcome applied=True + task_completed=True ──────
 
-def test_record_outcome_applied_true_completed(tmp_path):
+def test_record_outcome_applied_true_completed(pg_pool):
     """applied=True + task_completed=True → applied+1, completions+1, fallbacks 不变。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record()
     store.register(rec)
 
@@ -82,9 +82,9 @@ def test_record_outcome_applied_true_completed(tmp_path):
 
 # ── record_outcome applied=False + task_completed=False ────
 
-def test_record_outcome_applied_false_not_completed(tmp_path):
+def test_record_outcome_applied_false_not_completed(pg_pool):
     """applied=False + task_completed=False → fallbacks+1, applied/completions 不变。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record()
     store.register(rec)
 
@@ -100,9 +100,9 @@ def test_record_outcome_applied_false_not_completed(tmp_path):
 
 # ── record_outcome applied=None（guidance-skill）──────────
 
-def test_record_outcome_applied_none_no_attribution(tmp_path):
+def test_record_outcome_applied_none_no_attribution(pg_pool):
     """applied=None（guidance-skill）→ 三计数器均不变。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record()
     store.register(rec)
 
@@ -118,9 +118,9 @@ def test_record_outcome_applied_none_no_attribution(tmp_path):
 
 # ── record_outcome applied=True + task_completed=False ─────
 
-def test_record_outcome_applied_true_not_completed(tmp_path):
+def test_record_outcome_applied_true_not_completed(pg_pool):
     """applied=True + task_completed=False → applied+1, completions/fallbacks 不变。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record()
     store.register(rec)
 
@@ -136,9 +136,9 @@ def test_record_outcome_applied_true_not_completed(tmp_path):
 
 # ── record_outcome applied=False + task_completed=True（边界）──
 
-def test_record_outcome_applied_false_completed_no_attribution(tmp_path):
+def test_record_outcome_applied_false_completed_no_attribution(pg_pool):
     """applied=False + task_completed=True → 三计数器均不变（不算 fallback 也不算 completion）。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record()
     store.register(rec)
 
@@ -154,41 +154,44 @@ def test_record_outcome_applied_false_completed_no_attribution(tmp_path):
 
 # ── record_outcome skill_judgments 插入 ────────────────────
 
-def test_record_outcome_inserts_judgment(tmp_path):
+def test_record_outcome_inserts_judgment(pg_pool):
     """record_outcome 插入 skill_judgments 行（applied NULL for None）。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    from psycopg.rows import dict_row
+
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record()
     store.register(rec)
 
     store.record_outcome(rec.skill_id, "run-1", applied=None, task_completed=True)
 
-    with store._mu:
-        row = store._conn.execute(
-            "SELECT * FROM skill_judgments WHERE skill_id=?", (rec.skill_id,)
-        ).fetchone()
+    with pg_pool.connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            row = cur.execute(
+                "SELECT * FROM skill_judgments WHERE skill_id = %s", (rec.skill_id,)
+            ).fetchone()
     assert row is not None
     assert row["run_id"] == "run-1"
-    assert row["applied"] is None  # NULL in DB
+    assert row["applied"] is None
     assert row["task_completed"] == 1
     store.close()
 
 
-def test_record_outcome_nonexistent_silent(tmp_path):
+def test_record_outcome_nonexistent_silent(pg_pool):
     """skill_id 不存在时 record_outcome 静默跳过（不插孤立 judgment）。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     store.record_outcome("nonexistent__imp_x", "run-1", applied=True, task_completed=True)
 
-    with store._mu:
-        rows = store._conn.execute("SELECT * FROM skill_judgments").fetchall()
+    with pg_pool.connection() as conn:
+        rows = conn.execute("SELECT * FROM skill_judgments").fetchall()
     assert len(rows) == 0
     store.close()
 
 
 # ── get_metrics ────────────────────────────────────────────
 
-def test_get_metrics_returns_snapshot(tmp_path):
+def test_get_metrics_returns_snapshot(pg_pool):
     """get_metrics 返回 4 计数器 + 4 rate（零除保护）。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record()
     store.register(rec)
 
@@ -212,18 +215,18 @@ def test_get_metrics_returns_snapshot(tmp_path):
     store.close()
 
 
-def test_get_metrics_nonexistent_returns_none(tmp_path):
+def test_get_metrics_nonexistent_returns_none(pg_pool):
     """get_metrics 不存在 skill_id 返 None。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     assert store.get_metrics("nope") is None
     store.close()
 
 
 # ── get_top_skills min_selections 过滤 ─────────────────────
 
-def test_get_top_skills_filters_below_min(tmp_path):
+def test_get_top_skills_filters_below_min(pg_pool):
     """selections < min_selections 的 skill 不参与排序。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     # skill_a: 10 selections, effective_rate 高
     a = _make_record(skill_id="a__imp_1", name="alpha")
     store.register(a)
@@ -243,9 +246,9 @@ def test_get_top_skills_filters_below_min(tmp_path):
     store.close()
 
 
-def test_get_top_skills_orders_by_metric_desc(tmp_path):
+def test_get_top_skills_orders_by_metric_desc(pg_pool):
     """按 effective_rate 降序排。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     # skill_a: effective_rate = 1.0 (5/5)
     a = _make_record(skill_id="a__imp_1", name="alpha")
     store.register(a)
@@ -268,9 +271,9 @@ def test_get_top_skills_orders_by_metric_desc(tmp_path):
 
 # ── health_check degraded 两分支 ───────────────────────────
 
-def test_health_check_new_skill_not_degraded(tmp_path):
+def test_health_check_new_skill_not_degraded(pg_pool):
     """selections < min → degraded=False（数据不足不判）。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record()
     store.register(rec)
     store.record_selection(rec.skill_id)  # 1 selection < min=5
@@ -283,9 +286,9 @@ def test_health_check_new_skill_not_degraded(tmp_path):
     store.close()
 
 
-def test_health_check_low_effective_rate_degraded(tmp_path):
+def test_health_check_low_effective_rate_degraded(pg_pool):
     """selections >= min 且 effective_rate < threshold → degraded=True。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record()
     store.register(rec)
     # 10 selections, 0 completions → effective_rate=0.0 < 0.4
@@ -300,9 +303,9 @@ def test_health_check_low_effective_rate_degraded(tmp_path):
     store.close()
 
 
-def test_health_check_high_effective_rate_not_degraded(tmp_path):
+def test_health_check_high_effective_rate_not_degraded(pg_pool):
     """selections >= min 且 effective_rate >= threshold → degraded=False。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record()
     store.register(rec)
     # 10 selections, 5 completions → effective_rate=0.5 >= 0.4

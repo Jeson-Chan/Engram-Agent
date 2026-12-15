@@ -9,19 +9,6 @@ from engram.backend.agents.observability.stall_tracker import StallTracker
 from engram.backend.agents.observability.situation_report import (
     build_programmatic_report,
 )
-from engram.backend.app.cli.status_bar import build_bottom_toolbar
-
-
-class TestCLIBottomToolbarActivity:
-    def test_running_shows_activity(self) -> None:
-        state = {"mode": "default", "model": "deepseek", "_running": True, "_current_activity": "bash: pip install"}
-        html = build_bottom_toolbar(state)
-        assert "pip install" in str(html)
-
-    def test_not_running_hides_activity(self) -> None:
-        state = {"mode": "default", "model": "deepseek", "_running": False, "_current_activity": "bash"}
-        html = build_bottom_toolbar(state)
-        assert "bash" not in str(html)
 
 
 class TestActivityTrackerHeartbeatIntegration:

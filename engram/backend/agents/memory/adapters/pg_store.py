@@ -78,36 +78,47 @@ class PostgresMemoryStore:
 
     def __init__(
         self,
-        dsn: str,
+        dsn: str | None = None,
         *,
+        pool: ConnectionPool | None = None,
         min_size: int = 1,
         max_size: int = 5,
         connect_timeout: float | None = None,
     ) -> None:
         timeout = _resolve_connect_timeout(connect_timeout)
-        pg_connect_timeout = max(1, int(math.ceil(timeout)))
-        self._pool = ConnectionPool(
-            conninfo=dsn,
-            min_size=min_size,
-            max_size=max_size,
-            open=True,
-            timeout=timeout,
-            kwargs={"connect_timeout": pg_connect_timeout},
-        )
+        if pool is not None:
+            self._pool = pool
+            self._owns_pool = False
+        else:
+            from engram.backend.agents.runtime.pg_pool import require_pg_dsn
+
+            effective_dsn = require_pg_dsn(dsn)
+            pg_connect_timeout = max(1, int(math.ceil(timeout)))
+            self._pool = ConnectionPool(
+                conninfo=effective_dsn,
+                min_size=min_size,
+                max_size=max_size,
+                open=True,
+                timeout=timeout,
+                kwargs={"connect_timeout": pg_connect_timeout},
+            )
+            self._owns_pool = True
         try:
             with self._pool.connection(timeout=timeout) as conn:
                 conn.execute(_SCHEMA)
                 conn.execute(_EVICTION_OUTBOX_SCHEMA)
         except Exception:
-            try:
-                self._pool.close()
-            except Exception:
-                logger.debug("Ignoring pool close error during PostgresMemoryStore init rollback", exc_info=True)
+            if self._owns_pool:
+                try:
+                    self._pool.close()
+                except Exception:
+                    logger.debug("Ignoring pool close error during PostgresMemoryStore init rollback", exc_info=True)
             raise
         logger.info("PostgresMemoryStore ready (dsn configured)")
 
     def close(self) -> None:
-        self._pool.close()
+        if self._owns_pool:
+            self._pool.close()
 
     # ---- protocol methods ----
 

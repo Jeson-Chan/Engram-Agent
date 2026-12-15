@@ -1,8 +1,9 @@
 """SkillManager 门面单测（B9）— load_startup + middleware + build_skill_manager。"""
 from __future__ import annotations
 
-
+from engram.backend.agents import skill as skill_mod
 from engram.backend.agents.skill import build_skill_manager
+from engram.backend.agents.skill.store import InMemorySkillStore, PGSkillStore
 
 
 def _write_skill(tmp_path, name: str) -> None:
@@ -14,11 +15,12 @@ def _write_skill(tmp_path, name: str) -> None:
     )
 
 
-def _env(monkeypatch, tmp_path, *, enabled=True, dirs=None):
+def _env(monkeypatch, tmp_path, *, enabled=True, dirs=None, use_in_memory=True):
     monkeypatch.setenv("ENGRAM_SKILL_ENABLED", "true" if enabled else "false")
-    monkeypatch.setenv("ENGRAM_SKILL_DB_PATH", str(tmp_path / "skills.db"))
     monkeypatch.setenv("ENGRAM_SKILL_DIRS", dirs if dirs else str(tmp_path))
-    monkeypatch.setenv("ENGRAM_SKILL_INCLUDE_BUILTIN", "false")  # 隔离 builtin，测用户 skill
+    monkeypatch.setenv("ENGRAM_SKILL_INCLUDE_BUILTIN", "false")
+    if use_in_memory:
+        monkeypatch.setattr(skill_mod, "PGSkillStore", InMemorySkillStore)
 
 
 def test_load_startup_discovers_and_builds_middleware(tmp_path, monkeypatch):
@@ -52,7 +54,7 @@ def test_load_startup_idempotent(tmp_path, monkeypatch):
     _env(monkeypatch, tmp_path)
     mgr = build_skill_manager()
     mgr.load_startup()
-    mgr.load_startup()  # 二次 discover 不重复注册
+    mgr.load_startup()
     assert len(mgr.list_skills()) == 1
 
 
@@ -60,12 +62,12 @@ def test_load_startup_includes_builtin_skills(tmp_path, monkeypatch):
     """include_builtin=true 时用户 skill + 核心 builtin skill 均加载。"""
     _write_skill(tmp_path, "skill-a")
     _env(monkeypatch, tmp_path)
-    monkeypatch.setenv("ENGRAM_SKILL_INCLUDE_BUILTIN", "true")  # 覆盖 _env 的 false
+    monkeypatch.setenv("ENGRAM_SKILL_INCLUDE_BUILTIN", "true")
     mgr = build_skill_manager()
     mgr.load_startup()
     names = {s["name"] for s in mgr.list_skills()}
     assert "skill-a" in names
-    assert "source-verification" in names  # builtin 核心 skill
+    assert "source-verification" in names
 
 
 def test_build_skill_manager_disabled_returns_none(tmp_path, monkeypatch):
@@ -79,21 +81,21 @@ def test_build_skill_manager_no_dir_returns_none(tmp_path, monkeypatch):
     assert build_skill_manager() is None
 
 
-def test_store_persistent_across_load(tmp_path, monkeypatch):
+def test_store_persistent_across_load(tmp_path, monkeypatch, pg_isolated_dsn):
     _write_skill(tmp_path, "skill-a")
-    _env(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENGRAM_PG_DSN", pg_isolated_dsn)
+    _env(monkeypatch, tmp_path, use_in_memory=False)
     mgr1 = build_skill_manager()
     mgr1.load_startup()
-    # 同 DB 重新构造 manager（模拟 switch_expert_mode 不重建 store 语义）
     mgr2 = build_skill_manager()
     mgr2.load_startup()
     assert len(mgr2.list_skills()) == 1
 
 
-def test_store_property_returns_store(tmp_path, monkeypatch):
+def test_store_property_returns_store(tmp_path, monkeypatch, pg_isolated_dsn):
     _write_skill(tmp_path, "skill-a")
-    _env(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENGRAM_PG_DSN", pg_isolated_dsn)
+    _env(monkeypatch, tmp_path, use_in_memory=False)
     mgr = build_skill_manager()
     mgr.load_startup()
-    from engram.backend.agents.skill.store import SQLiteSkillStore
-    assert isinstance(mgr.store, SQLiteSkillStore)
+    assert isinstance(mgr.store, PGSkillStore)

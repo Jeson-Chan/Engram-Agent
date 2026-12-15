@@ -34,9 +34,10 @@
 | 项目 | 要求 |
 |------|------|
 | Python | 3.12+ |
+| PostgreSQL | 必选持久层（通过 `docker compose up -d postgres` 启动或使用匹配 `ENGRAM_PG_DSN` 的本机实例） |
 | 操作系统 | Windows / Linux / macOS |
 | LLM API Key | 至少配置一个 Provider（DeepSeek / OpenAI / Qwen / Anthropic / Gemini / Zhipu 或自定义 OpenAI 兼容端点） |
-| Docker | 仅 `DockerSandboxProvider` 或 Compose 容器部署需要 |
+| Docker | 推荐用于启动本地 PostgreSQL（`docker compose up -d postgres`）；`DockerSandboxProvider` 或完整 Compose 部署必选 |
 | Node.js | 推荐 Node.js 24（用于 MCP stdio server 与 `@earendil-works/pi-coding-agent` Pi specialist） |
 
 ---
@@ -95,15 +96,17 @@ engram init
 cp .env.example .env
 ```
 
-编辑 `.env`，至少填入一个 API Key：
+编辑 `.env`，至少填入一个 API Key 并取消注释 `ENGRAM_PG_DSN`：
 
 ```env
 DEEPSEEK_API_KEY=sk-your-key-here
+ENGRAM_PG_DSN=postgresql://engram:engram@localhost:5432/engram
 ```
 
-### 5. 验证安装
+### 5. 启动 PostgreSQL 并验证安装
 
 ```bash
+docker compose up -d postgres
 engram doctor
 engram
 ```
@@ -124,7 +127,7 @@ engram doctor          # 能力三态矩阵（on / off / broken）+ 连通性检
 engram doctor --json   # 输出结构化 JSON（CI 或脚本用）
 ```
 
-`engram init` 会问一把 LLM 密钥、一把可选 Tavily 密钥，以及两个权力授予问题（MCP、沙箱）——未明确同意时两者保持**关闭**。只读类功能（记忆、Skill）按探测结论启用。Docker Compose 会注入内部 DSN（`ENGRAM_CHECKPOINT_DSN`、`ENGRAM_REDIS_URL`、`ENGRAM_MEMORY_PG_DSN`），不要把它们写进 `.env`。
+`engram init` 会问一把 LLM 密钥、一把可选 Tavily 密钥，以及两个权力授予问题（MCP、沙箱）——未明确同意时两者保持**关闭**。只读类功能（记忆、Skill）按探测结论启用，并显式写入 `ENGRAM_PG_DSN`。Docker Compose 会自动覆写容器内 `ENGRAM_PG_DSN` 与 `ENGRAM_REDIS_URL`。
 
 ### 配置热重载（`GET /config` 与 `PUT /config`）
 
@@ -160,7 +163,7 @@ Server 声明在 `.engram/mcp_servers.yaml`（见 [MCP 工具配置](#mcp-工具
 
 ### Gateway-First 架构与中间件管线
 
-所有用户入口（`engram`、`engram cli`、`engram run`）均通过 **Gateway-First** FastAPI 统一执行面（`engram/backend/app/gateway/`）运行：
+所有用户入口（`engram`、`engram run`）均通过 **Gateway-First** FastAPI 统一执行面（`engram/backend/app/gateway/`）运行：
 
 - **本地模式**（回环地址，默认 `http://127.0.0.1:8000`）：`GatewaySupervisor` 自动拉起、健康探测并托管本地网关与自动生成的 256-bit Bearer Token（持久化在 `.engram/gateway.runtime.json`），所有客户端退出后通过 `POST /internal/shutdown` 优雅回收。
 - **远端 / 容器模式**（通过 `--gateway-url <url>` 或 `ENGRAM_GATEWAY_URL` 指向非回环地址如 `https://gateway.example.com:8000` 或容器内 `http://gateway:8000`，或 `ENGRAM_DOCKER=1`）：配合 `ENGRAM_GATEWAY_AUTH_TOKEN`（`Authorization: Bearer <token>`）直连网关，跳过本地 `.env` 与首启向导。非回环与容器网关默认遵循 **Fail-closed** 鉴权策略：未配置或 Token 不匹配时，除 `GET /health` 外所有端点均返回 `401`。
@@ -307,15 +310,7 @@ engram
 | `Ctrl+Enter` / `Alt+Enter` | 在多行输入框中插入换行 |
 | `拖动` / `Shift+拖动` | 跨欢迎页与对话区选取文本（安全橙高亮）并自动复制到系统剪贴板 |
 
-### 2. 传统滚动 CLI
-
-```bash
-engram cli
-```
-
-传统 `prompt_toolkit` + `rich` 滚动交互模式，提供斜杠命令补全与底部状态栏。
-
-### 3. 单次研究（非交互）
+### 2. 单次研究（非交互）
 
 ```bash
 # 基础用法
@@ -443,7 +438,7 @@ Skill 是**研究过程知识 bundle**——prompt-level 注入，不是可执�
 ### 三层架构
 
 **Layer 1（基础层）：**
-- `SQLiteSkillStore` — 存储 + 版本 DAG + 4 计数器
+- `PGSkillStore` — PostgreSQL 存储 + 版本 DAG + 4 计数器
 - `SkillSelector` — quality filter + LLM 混合选择
 - `SkillInjectionMiddleware` — `before_model` 注入
 - `SkillMetricsMiddleware` — `wrap_tool_call` applied 标记 + `after_agent` 归因
@@ -540,7 +535,7 @@ Engram 内置 **37** 个 skill，分 5 类：
 
 ## 长期记忆
 
-Engram 实现了 5 层长期记忆系统。本地模式默认以 Markdown（`traces.md`）存储；当配置 `ENGRAM_REDIS_URL` 与 `ENGRAM_MEMORY_PG_DSN` 时自动升级为 **Redis 热层 + Postgres 冷层** 分层存储（`TieredMemoryStore`），配合 BM25/混合检索与艾宾浩斯衰减。
+Engram 实现了 5 层长期记忆系统。记忆持久层统一使用 **PostgreSQL 冷层**（`ENGRAM_PG_DSN`）；当同时配置 `ENGRAM_REDIS_URL` 时自动升级为 **Redis 热层 + Postgres 冷层** 分层存储（`TieredMemoryStore`），配合 BM25/混合检索与艾宾浩斯衰减（仅在外部存储不可用容灾或纯内存单测时降级为 Markdown `traces.md`）。
 
 ### 启用
 
@@ -560,7 +555,7 @@ ENGRAM_MEMORY_USE=default
 | `ENGRAM_MEMORY_PHASE2_ENABLED` | L5 自动沉淀 worker 开关 | `false` |
 | `ENGRAM_MEMORY_PHASE2_TURNS` | 每 N 轮触发沉淀 | `3` |
 | `ENGRAM_REDIS_URL` | 热层 Redis URL（同时开启支持崩溃恢复的巩固流） | `""` |
-| `ENGRAM_MEMORY_PG_DSN` | 冷层 Postgres DSN（与 Redis 组合时作为持久真值源） | `""` |
+| `ENGRAM_PG_DSN` | 统一 PostgreSQL DSN（Checkpoints / Sessions / Runs / 记忆冷层 / Skills / MultiAgent） | `""` |
 | `ENGRAM_MEMORY_TTL_SECONDS` | Redis 热层过期秒数（`0`=永不过期） | `86400` |
 | `ENGRAM_MEMORY_HOT_MAX_ENTRIES` | Redis 热层最大活跃条目数，超出时降温至冷层 | `50` |
 | `ENGRAM_MEMORY_HOT_MIN_STRENGTH` | Redis 热层最低强度阈值，低于时降温至冷层 | `0.35` |
@@ -883,9 +878,6 @@ docker compose --profile sandbox-sidecar up -d
 # 容器内 TUI 模式
 docker compose run --rm agent
 
-# 容器内 CLI 滚动模式
-docker compose run --rm agent cli
-
 # 单次研究
 docker compose run --rm agent run "你的问题"
 
@@ -1192,7 +1184,7 @@ A: Skill 是"研究过程知识"（know how），属于 prompt 注入，不可�
 
 **Q: Skill 自进化会修改我的 skill 文件吗？**
 
-A: 会。Layer 2 启用后 `LLMMutator` 会变异 skill 文本并创建新版本（版本 DAG）。`GitRatchet` 确保退化时自动回滚。所有记录保存在 SQLite 中，运行 `/skill info <name>` 可查看近期进化与健康度指标。
+A: 会。Layer 2 启用后 `LLMMutator` 会变异 skill 文本并创建新版本（版本 DAG）。`GitRatchet` 确保退化时自动回滚。所有记录保存在 PostgreSQL 中，运行 `/skill info <name>` 可查看近期进化与健康度指标。
 
 **Q: 如何禁用高级功能做简单对话？**
 

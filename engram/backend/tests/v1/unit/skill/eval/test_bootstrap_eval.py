@@ -12,6 +12,7 @@ from pathlib import Path
 
 
 from engram.backend.agents.skill.config import SkillConfig, SkillEvalConfig
+from engram.backend.agents.skill.store import InMemorySkillStore
 
 
 def test_eval_layer_dataclass():
@@ -38,13 +39,13 @@ def test_build_eval_layer_creates_components(tmp_path: Path):
 
     cfg = SkillConfig(
         enabled=True,
-        db_path=str(tmp_path / "test_bootstrap.db"),
+        cooldown_path=str(tmp_path / "skills.cooldown.json"),
         skill_dirs=(str(tmp_path / "skills"),),
         include_builtin=False,
         eval_config=SkillEvalConfig(enabled=True),
     )
     (tmp_path / "skills").mkdir(exist_ok=True)
-    mgr = SkillManager(cfg)
+    mgr = SkillManager(cfg, store=InMemorySkillStore())
 
     class _FakeLLM:
         def invoke(self, messages):
@@ -67,14 +68,14 @@ def test_build_eval_layer_replaces_evolution_bridge(tmp_path: Path, monkeypatch)
 
     cfg = SkillConfig(
         enabled=True,
-        db_path=str(tmp_path / "test_evo.db"),
+        cooldown_path=str(tmp_path / "skills.cooldown.json"),
         skill_dirs=(str(tmp_path / "skills"),),
         include_builtin=False,
         evolve_enabled=True,
         eval_config=SkillEvalConfig(enabled=True),
     )
     (tmp_path / "skills").mkdir(exist_ok=True)
-    mgr = SkillManager(cfg)
+    mgr = SkillManager(cfg, store=InMemorySkillStore())
 
     class _FakeLLM:
         def invoke(self, messages):
@@ -106,13 +107,13 @@ def test_build_eval_layer_judgment_disabled(tmp_path: Path):
 
     cfg = SkillConfig(
         enabled=True,
-        db_path=str(tmp_path / "test_dis.db"),
+        cooldown_path=str(tmp_path / "skills.cooldown.json"),
         skill_dirs=(str(tmp_path / "skills"),),
         include_builtin=False,
         eval_config=SkillEvalConfig(enabled=True, judgment_enabled=False),
     )
     (tmp_path / "skills").mkdir(exist_ok=True)
-    mgr = SkillManager(cfg)
+    mgr = SkillManager(cfg, store=InMemorySkillStore())
 
     class _FakeLLM:
         def invoke(self, messages):

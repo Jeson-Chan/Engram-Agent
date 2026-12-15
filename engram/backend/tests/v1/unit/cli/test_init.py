@@ -76,6 +76,7 @@ def test_init_writes_explicit_config(tmp_path: Path):
     assert "ENGRAM_MCP_ENABLED=true" in content
     assert f"ENGRAM_SANDBOX_USE={init_cmd.DOCKER_SANDBOX}" in content
     # 探测结论显式写入
+    assert "ENGRAM_PG_DSN=postgresql://engram:engram@localhost:5432/engram" in content
     assert "ENGRAM_MEMORY_USE=default" in content
     assert "ENGRAM_MEMORY_PHASE2_ENABLED=true" in content
     assert "ENGRAM_SKILL_ENABLED=true" in content
@@ -151,10 +152,11 @@ def test_no_docker_degrades_to_lightweight(tmp_path: Path):
     content = _env(tmp_path)
     assert f"ENGRAM_SANDBOX_USE={init_cmd.LOCAL_SANDBOX}" in content
     assert "ENGRAM_MEMORY_PHASE2_ENABLED=false" in content
-    # 无 Docker 时不写任何 DSN
+    # 统一写入 ENGRAM_PG_DSN，不再写废弃的旧 DSN 变量
+    assert "ENGRAM_PG_DSN=postgresql://engram:engram@localhost:5432/engram" in content
     assert "ENGRAM_CHECKPOINT_DSN" not in content
     assert "ENGRAM_MEMORY_PG_DSN" not in content
-    assert "ENGRAM_REDIS_URL" not in content
+    assert "ENGRAM_REDIS_URL=" not in content
 
 
 def test_existing_env_is_not_rewritten(tmp_path: Path, monkeypatch):

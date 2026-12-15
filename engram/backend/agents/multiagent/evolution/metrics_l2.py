@@ -1,22 +1,16 @@
-"""OrchestrationMetricsL2 - L2 evolution process metrics (11 event types).
-
-Design (42 doc S7.11 + spec.md OrchestrationMetricsL2 Requirement):
-- 11 event types: trigger / evolution_start / mutator_call / evolution_failed /
-  promotion_decision / eval_executed / eval_failed / version_rollback /
-  blocked_marked / budget_warning / budget_exceeded
-- Write to multiagent.db l2_metrics table (not ThreadState)
-- Each event: event_type + payload_json + timestamp
-- Separate from L1 OrchestrationMetrics (specialist call metrics)
-"""
+"""OrchestrationMetricsL2 - L2 evolution process metrics (11 event types, PostgreSQL)."""
 from __future__ import annotations
 
 import json
-import sqlite3
-import threading
 import uuid
-from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from engram.backend.agents.journal.events import utc_now_iso
+from engram.backend.agents.multiagent.evolution.db import ensure_multiagent_schema
+from engram.backend.agents.runtime.pg_pool import resolve_pg_pool
+
+if TYPE_CHECKING:
+    from psycopg_pool import ConnectionPool
 
 # 11 L2 event types (R7.1)
 EVENT_TRIGGER = "trigger"
@@ -45,47 +39,32 @@ _ALL_EVENT_TYPES = (
     EVENT_BUDGET_EXCEEDED,
 )
 
-_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS l2_metrics (
-    metric_id   TEXT PRIMARY KEY,
-    event_type  TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    timestamp   TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_l2_metrics_event_type ON l2_metrics(event_type);
-CREATE INDEX IF NOT EXISTS idx_l2_metrics_timestamp ON l2_metrics(timestamp);
-"""
-
 
 class OrchestrationMetricsL2:
-    """L2 evolution process metrics (11 event types, R7.1).
+    """L2 evolution process metrics (11 event types, PostgreSQL)."""
 
-    INVARIANT:
-    - Write to multiagent.db l2_metrics table (not ThreadState, INV-38)
-    - 11 event types (R7.1)
-    - No active push, user inspects via CLI (INV-39)
-    """
+    def __init__(
+        self,
+        dsn: str | None = None,
+        *,
+        pool: ConnectionPool | None = None,
+        min_size: int = 1,
+        max_size: int = 5,
+    ) -> None:
+        self._pool, self._owns_pool = resolve_pg_pool(
+            dsn, pool=pool, min_size=min_size, max_size=max_size,
+        )
+        try:
+            with self._pool.connection() as conn:
+                ensure_multiagent_schema(conn)
+        except Exception:
+            if self._owns_pool:
+                self._pool.close()
+            raise
 
-    def __init__(self, db_path: str = ".engram/multiagent.db") -> None:
-        self._db_path = db_path
-        self._lock = threading.Lock()
-        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
-
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path, timeout=30.0)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=30000")
-        return conn
-
-    def _init_schema(self) -> None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.executescript(_SCHEMA_SQL)
-                conn.commit()
-            finally:
-                conn.close()
+    def close(self) -> None:
+        if self._owns_pool:
+            self._pool.close()
 
     def record_trigger(
         self,
@@ -93,7 +72,6 @@ class OrchestrationMetricsL2:
         trigger_detail: str = "",
         profile: str = "default",
     ) -> None:
-        """Record trigger event."""
         self._record(EVENT_TRIGGER, {
             "trigger_source": trigger_source,
             "trigger_detail": trigger_detail,
@@ -106,7 +84,6 @@ class OrchestrationMetricsL2:
         artifact_type: str,
         from_version: str = "",
     ) -> None:
-        """Record evolution start event."""
         self._record(EVENT_EVOLUTION_START, {
             "experiment_id": experiment_id,
             "artifact_type": artifact_type,
@@ -121,7 +98,6 @@ class OrchestrationMetricsL2:
         latency_ms: float = 0.0,
         retries: int = 0,
     ) -> None:
-        """Record EvolutionMutator LLM call."""
         self._record(EVENT_MUTATOR_CALL, {
             "llm_model": llm_model,
             "input_tokens": input_tokens,
@@ -136,7 +112,6 @@ class OrchestrationMetricsL2:
         experiment_id: str = "",
         detail: str = "",
     ) -> None:
-        """Record evolution failure (llm_timeout / json_parse / schema_mismatch / illegal_field)."""
         self._record(EVENT_EVOLUTION_FAILED, {
             "failure_type": failure_type,
             "experiment_id": experiment_id,
@@ -151,7 +126,6 @@ class OrchestrationMetricsL2:
         ci_low: float = 0.0,
         ci_high: float = 0.0,
     ) -> None:
-        """Record PromotionGate decision (accept / reject)."""
         self._record(EVENT_PROMOTION_DECISION, {
             "decision": decision,
             "candidate_score": candidate_score,
@@ -167,7 +141,6 @@ class OrchestrationMetricsL2:
         eval_duration_ms: float = 0.0,
         eval_skipped_count: int = 0,
     ) -> None:
-        """Record eval execution."""
         self._record(EVENT_EVAL_EXECUTED, {
             "eval_method": eval_method,
             "sample_count": sample_count,
@@ -180,7 +153,6 @@ class OrchestrationMetricsL2:
         eval_failure_type: str,
         detail: str = "",
     ) -> None:
-        """Record eval failure (task_timeout / sandbox_error / overall_timeout)."""
         self._record(EVENT_EVAL_FAILED, {
             "eval_failure_type": eval_failure_type,
             "detail": detail,
@@ -192,7 +164,6 @@ class OrchestrationMetricsL2:
         rollback_to: str = "",
         reason: str = "",
     ) -> None:
-        """Record version rollback."""
         self._record(EVENT_VERSION_ROLLBACK, {
             "rollback_from": rollback_from,
             "rollback_to": rollback_to,
@@ -205,7 +176,6 @@ class OrchestrationMetricsL2:
         blocked_type: str = "evolution",
         auto_release_at: str = "",
     ) -> None:
-        """Record blocked marking (evolution_blocked / eval_blocked)."""
         self._record(EVENT_BLOCKED_MARKED, {
             "blocked_pattern": blocked_pattern,
             "blocked_type": blocked_type,
@@ -218,7 +188,6 @@ class OrchestrationMetricsL2:
         usage_percent: float = 0.0,
         remaining_cost_usd: float = 0.0,
     ) -> None:
-        """Record budget 80% warning."""
         self._record(EVENT_BUDGET_WARNING, {
             "specialist_name": specialist_name,
             "usage_percent": usage_percent,
@@ -231,42 +200,36 @@ class OrchestrationMetricsL2:
         exceeded_dimension: str = "cost_usd",
         fallback_target: str = "lead",
     ) -> None:
-        """Record budget exceeded + fallback."""
         self._record(EVENT_BUDGET_EXCEEDED, {
             "specialist_name": specialist_name,
             "exceeded_dimension": exceeded_dimension,
             "fallback_target": fallback_target,
         })
 
-    def _record(self, event_type: str, payload: dict) -> None:
-        """Write event to l2_metrics table (not ThreadState, INV-38)."""
+    def _record(self, event_type: str, payload: dict[str, Any]) -> None:
         metric_id = f"m2_{uuid.uuid4().hex[:12]}"
         payload_json = json.dumps(payload, sort_keys=True)
         now = utc_now_iso()
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute(
-                    """INSERT INTO l2_metrics (metric_id, event_type, payload_json, timestamp)
-                        VALUES (?, ?, ?, ?)""",
-                    (metric_id, event_type, payload_json, now),
-                )
-                conn.commit()
-            finally:
-                conn.close()
+        with self._pool.connection() as conn, conn.transaction():
+            conn.execute(
+                """
+                INSERT INTO l2_metrics (metric_id, event_type, payload_json, timestamp)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (metric_id, event_type, payload_json, now),
+            )
 
-    def query_by_event_type(self, event_type: str, limit: int = 100) -> list[dict]:
-        """Query metrics by event_type (CLI inspect, INV-39)."""
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    """SELECT metric_id, event_type, payload_json, timestamp
-                        FROM l2_metrics WHERE event_type=? ORDER BY timestamp DESC LIMIT ?""",
-                    (event_type, limit),
-                ).fetchall()
-            finally:
-                conn.close()
+    def query_by_event_type(self, event_type: str, limit: int = 100) -> list[dict[str, Any]]:
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT metric_id, event_type, payload_json, timestamp
+                FROM l2_metrics
+                WHERE event_type = %s
+                ORDER BY timestamp DESC LIMIT %s
+                """,
+                (event_type, limit),
+            ).fetchall()
         return [
             {
                 "metric_id": r[0],
@@ -279,5 +242,4 @@ class OrchestrationMetricsL2:
 
     @property
     def event_types(self) -> tuple[str, ...]:
-        """11 L2 event types (R7.1)."""
         return _ALL_EVENT_TYPES

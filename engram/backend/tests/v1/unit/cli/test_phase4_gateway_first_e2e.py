@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import asyncio
 from dataclasses import dataclass
-from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,7 +13,6 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage
-from rich.console import Console
 
 from engram.backend.agents.mcp.guards.credential_sanitizer import CredentialSanitizer
 from engram.backend.agents.middlewares.steer_queue import get_steer_queues
@@ -173,15 +171,16 @@ class _FakeGatewayRuntime:
 
 
 def test_tui_end_to_end_over_real_gateway(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, in_memory_gateway_stores: dict[str, Any]
 ) -> None:
     """EngramTUI 端到端走真实 Gateway：/status → /rounds → SSE 对话 → Steer → /report → 历史回放。"""
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
-
     rt = _FakeGatewayRuntime(tmp_path)
-    app_asgi = create_app(runtime_factory=lambda: rt, bind_host="127.0.0.1", auth_token="p4-tok")
+    app_asgi = create_app(
+        runtime_factory=lambda: rt,
+        bind_host="127.0.0.1",
+        auth_token="p4-tok",
+        **in_memory_gateway_stores,
+    )
 
     with TestClient(app_asgi) as sync_tc:
         core_sync = GatewayClient("http://testserver", token="p4-tok", client=sync_tc)
@@ -254,69 +253,8 @@ def test_tui_end_to_end_over_real_gateway(
         asyncio.run(_run())
 
 
-def test_cli_interactive_end_to_end_over_real_gateway(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`engram cli` 交互主循环经由真实 Gateway 完成 /tools、/mcp reload、对话流与 /report。"""
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
-
-    rt = _FakeGatewayRuntime(tmp_path)
-    app_asgi = create_app(runtime_factory=lambda: rt, bind_host="127.0.0.1", auth_token="cli-tok")
-
-    scripted_inputs = iter([
-        "/tools",
-        "/mcp reload",
-        "hello interactive cli",
-        "/report CLI Summary",
-        "/exit",
-    ])
-
-    async def _fake_input() -> str:
-        return next(scripted_inputs)
-
-    buf = StringIO()
-    con = Console(file=buf, force_terminal=False, width=120)
-
-    with TestClient(app_asgi) as sync_tc:
-        transport = httpx.ASGITransport(app=app_asgi)
-
-        async def _run() -> int:
-            raw_async = httpx.AsyncClient(
-                transport=transport,
-                base_url="http://testserver",
-                headers={"Authorization": "Bearer cli-tok"},
-            )
-            return await cli_main._run_chat_async(
-                gateway_url="http://testserver",
-                gateway_token="cli-tok",
-                provider=None,
-                model=None,
-                is_remote=False,
-                client_factory=lambda url, token=None: GatewayClient(
-                    url, token=token, client=sync_tc
-                ),
-                async_client_factory=lambda url, token=None: AsyncGatewayClient(
-                    url, token=token, client=raw_async
-                ),
-                input_fn=_fake_input,
-                console=con,
-            )
-
-        rc = asyncio.run(_run())
-
-    assert rc == 0
-    out = buf.getvalue()
-    assert "web_search" in out
-    assert "MCP tools reloaded" in out
-    assert rt.reload_calls == 1
-    assert "Gateway reply to: hello interactive cli" in out
-    assert "Synthesized Report" in out
-
-
 def test_remote_gateway_url_skips_local_env_wizard(monkeypatch: pytest.MonkeyPatch) -> None:
-    """远端 `--gateway-url` 模式下 `engram` 与 `engram cli` 均跳过本机 .env 向导。"""
+    """远端 `--gateway-url` 模式下 `engram` 跳过本机 .env 向导，且废弃的 `cli` 子命令已移除。"""
     wizard_called = False
     chat_calls: list[dict[str, Any]] = []
 
@@ -333,12 +271,13 @@ def test_remote_gateway_url_skips_local_env_wizard(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(cli_main, "run_chat", _fake_run_chat)
 
     rc_tui = cli_main.main(["--gateway-url", "https://gw.example.com"])
-    rc_cli = cli_main.main(["cli", "--gateway-url", "https://gw.example.com"])
     assert rc_tui == 0
-    assert rc_cli == 0
     assert wizard_called is False
-    assert chat_calls[0]["is_remote"] is True and chat_calls[0]["legacy"] is False
-    assert chat_calls[1]["is_remote"] is True and chat_calls[1]["legacy"] is True
+    assert chat_calls[0]["is_remote"] is True
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli_main.main(["cli"])
+    assert exc_info.value.code == 2
 
 
 def test_clients_have_zero_in_process_bootstrap_or_stream_service_imports() -> None:

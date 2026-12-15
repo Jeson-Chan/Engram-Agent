@@ -15,8 +15,8 @@ docs/e2e-baseline.md）。
     python -m engram.backend.app.demo.seed           # seed（幂等）
     python -m engram.backend.app.demo.seed --clean   # 只清 demo 数据
 
-需要 compose 起的 PG/Redis（ENGRAM_RUNS_PG_DSN / ENGRAM_MEMORY_PG_DSN /
-ENGRAM_REDIS_URL / ENGRAM_MEMORY_USE=default）；缺失时给出可操作错误。
+需要 compose 起的 PG/Redis（ENGRAM_PG_DSN / ENGRAM_REDIS_URL /
+ENGRAM_MEMORY_USE=default）；缺失时给出可操作错误。
 """
 
 from __future__ import annotations
@@ -57,22 +57,19 @@ DEMO_REPORT = """# LangGraph 分层记忆研究（上周）
 
 ## 演示要点
 
-1. 刷新页面 → 会话与历史消息恢复（SQLite 会话映射 + checkpointer）。
+1. 刷新页面 → 会话与历史消息恢复（PostgreSQL 会话映射 + checkpointer）。
 2. Memory Explorer → 热层/冷层/遗忘/巩固计数与强度条。
 3. 断线重连 → Last-Event-ID 补发，缺口超限显式提示。
 """
 
 
 def _require_env() -> dict[str, str]:
-    """演示环境前置：PG（runs + memory）+ Redis（热层）。缺失给出可操作提示。"""
-    runs_dsn = os.environ.get("ENGRAM_RUNS_PG_DSN", "").strip()
-    memory_dsn = os.environ.get("ENGRAM_MEMORY_PG_DSN", "").strip()
+    """演示环境前置：PostgreSQL（ENGRAM_PG_DSN）+ Redis（热层）。缺失给出可操作提示。"""
+    pg_dsn = os.environ.get("ENGRAM_PG_DSN", "").strip()
     redis_url = os.environ.get("ENGRAM_REDIS_URL", "").strip()
     missing = []
-    if not runs_dsn:
-        missing.append("ENGRAM_RUNS_PG_DSN")
-    if not memory_dsn:
-        missing.append("ENGRAM_MEMORY_PG_DSN")
+    if not pg_dsn:
+        missing.append("ENGRAM_PG_DSN")
     if not redis_url:
         missing.append("ENGRAM_REDIS_URL")
     if missing:
@@ -91,7 +88,7 @@ def _require_env() -> dict[str, str]:
     from engram.backend.agents.memory.config import get_memory_config, set_memory_config
 
     set_memory_config(replace(get_memory_config(), redis_url=redis_url))
-    return {"runs": runs_dsn, "memory": memory_dsn, "redis": redis_url}
+    return {"pg": pg_dsn, "redis": redis_url}
 
 
 def _memory_ids() -> list[str]:
@@ -136,21 +133,22 @@ def seed_memory() -> list[str]:
 
 
 def seed_session() -> None:
-    """网关会话映射（SQLite gateway.db，幂等 upsert）。"""
+    """网关会话映射（PostgreSQL sessions 表，幂等 upsert）。"""
     from engram.backend.app.gateway.registry import SessionRecord
-    from engram.backend.app.gateway.session_store import build_default_session_store
+    from engram.backend.app.gateway.session_store import PGSessionStore
 
-    store = build_default_session_store()
-    record = SessionRecord(
-        session_id=DEMO_SESSION_ID,
-        thread_id=DEMO_THREAD_ID,
-        user_id=DEMO_USER_ID,
-        created_at="2026-11-10T09:00:00",
-        metadata={"title": "上周的 LangGraph 记忆研究", "demo": True},
-    )
-    record.status = "active"
-    store.save(record)
-    if hasattr(store, "close"):
+    store = PGSessionStore(os.environ["ENGRAM_PG_DSN"])
+    try:
+        record = SessionRecord(
+            session_id=DEMO_SESSION_ID,
+            thread_id=DEMO_THREAD_ID,
+            user_id=DEMO_USER_ID,
+            created_at="2026-11-10T09:00:00",
+            metadata={"title": "上周的 LangGraph 记忆研究", "demo": True},
+        )
+        record.status = "active"
+        store.save(record)
+    finally:
         store.close()
 
 
@@ -184,7 +182,7 @@ def seed_run(logs_root: Path) -> str:
     ]:
         journal.append(event_type, payload)
 
-    store = PGRunStore(os.environ["ENGRAM_RUNS_PG_DSN"])
+    store = PGRunStore(os.environ["ENGRAM_PG_DSN"])
     try:
         record = {
             "run_id": DEMO_RUN_ID,
@@ -223,23 +221,23 @@ def clean_demo() -> None:
 
         set_memory_config(replace(get_memory_config(), redis_url=redis_url))
 
-    # 1) 会话映射（SQLite）
-    from engram.backend.app.gateway.session_store import build_default_session_store
+    # 1) 会话映射（PostgreSQL）
+    pg_dsn = os.environ.get("ENGRAM_PG_DSN", "").strip()
+    if pg_dsn:
+        from engram.backend.app.gateway.session_store import PGSessionStore
 
-    store = build_default_session_store()
-    try:
-        store.delete(DEMO_SESSION_ID)
-        removed.append(f"session {DEMO_SESSION_ID}")
-    finally:
-        if hasattr(store, "close"):
+        store = PGSessionStore(pg_dsn)
+        try:
+            store.delete(DEMO_SESSION_ID)
+            removed.append(f"session {DEMO_SESSION_ID}")
+        finally:
             store.close()
 
     # 2) 运行历史（PG runs 表）+ 产物目录
-    runs_dsn = os.environ.get("ENGRAM_RUNS_PG_DSN", "").strip()
-    if runs_dsn:
+    if pg_dsn:
         from engram.backend.agents.runtime.pg_run_store import PGRunStore
 
-        store_runs = PGRunStore(runs_dsn)
+        store_runs = PGRunStore(pg_dsn)
         try:
             with store_runs._pool.connection() as conn:
                 conn.execute("DELETE FROM runs WHERE run_id = %s", (DEMO_RUN_ID,))
@@ -255,7 +253,7 @@ def clean_demo() -> None:
         removed.append(f"artifacts {demo_dir}")
 
     # 3) 记忆（固定 trace id 删除——只删 demo id，不碰其它数据）
-    if os.environ.get("ENGRAM_MEMORY_PG_DSN", "").strip():
+    if pg_dsn:
         provider_store = None
         try:
             from engram.backend.agents.memory.strategies.default.strategy import (
@@ -303,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     ids = seed_memory()
     print(f"  ✓ {len(ids)} 条记忆（user={DEMO_USER_ID}, thread={DEMO_THREAD_ID}）")
     seed_session()
-    print(f"  ✓ 会话 {DEMO_SESSION_ID}（SQLite gateway.db）")
+    print(f"  ✓ 会话 {DEMO_SESSION_ID}（PostgreSQL sessions 表）")
     logs_root = _logs_root()
     report = seed_run(logs_root)
     print(f"  ✓ run {DEMO_RUN_ID}（PG 运行历史 + 事件日志 + 报告）")

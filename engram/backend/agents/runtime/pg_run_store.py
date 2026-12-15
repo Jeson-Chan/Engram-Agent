@@ -21,43 +21,63 @@ from typing import Any
 
 from psycopg_pool import ConnectionPool
 
+from engram.backend.agents.runtime.pg_pool import (
+    ensure_component_schema,
+    resolve_pg_pool,
+)
+
 logger = logging.getLogger(__name__)
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS runs (
-    run_id       TEXT PRIMARY KEY,
-    thread_id    TEXT NOT NULL,
-    user_id      TEXT,
-    status       TEXT NOT NULL DEFAULT 'pending',
-    created_at   TEXT NOT NULL,
-    updated_at   TEXT NOT NULL,
-    started_at   TEXT,
-    finished_at  TEXT,
-    model_name   TEXT,
-    error        TEXT,
-    total_tokens BIGINT,
-    metadata     JSONB NOT NULL DEFAULT '{}'::jsonb,
-    report_path  TEXT
-);
-CREATE INDEX IF NOT EXISTS runs_thread_idx ON runs (thread_id, created_at);
-"""
+_SCHEMA_VERSION = 1
+
+_SCHEMA_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS runs (
+        run_id       TEXT PRIMARY KEY,
+        thread_id    TEXT NOT NULL,
+        user_id      TEXT,
+        status       TEXT NOT NULL DEFAULT 'pending',
+        created_at   TEXT NOT NULL,
+        updated_at   TEXT NOT NULL,
+        started_at   TEXT,
+        finished_at  TEXT,
+        model_name   TEXT,
+        error        TEXT,
+        total_tokens BIGINT,
+        metadata     JSONB NOT NULL DEFAULT '{}'::jsonb,
+        report_path  TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS runs_thread_idx ON runs (thread_id, created_at)",
+)
 
 
 class PGRunStore:
     """运行记录持久层（upsert 投影 + 查询）。"""
 
-    def __init__(self, dsn: str, *, min_size: int = 1, max_size: int = 5) -> None:
-        self._pool = ConnectionPool(
-            conninfo=dsn, min_size=min_size, max_size=max_size, open=True,
+    def __init__(
+        self,
+        dsn: str | None = None,
+        *,
+        pool: ConnectionPool | None = None,
+        min_size: int = 1,
+        max_size: int = 5,
+    ) -> None:
+        self._pool, self._owns_pool = resolve_pg_pool(
+            dsn, pool=pool, min_size=min_size, max_size=max_size,
         )
-        with self._pool.connection() as conn:
-            # psycopg execute 不支持多语句——逐条执行
-            for stmt in [s2.strip() for s2 in _SCHEMA.split(chr(59)) if s2.strip()]:
-                conn.execute(stmt)
+        try:
+            with self._pool.connection() as conn:
+                ensure_component_schema(conn, "runs", _SCHEMA_VERSION, _SCHEMA_STATEMENTS)
+        except Exception:
+            if self._owns_pool:
+                self._pool.close()
+            raise
         logger.info("PGRunStore ready")
 
     def close(self) -> None:
-        self._pool.close()
+        if self._owns_pool:
+            self._pool.close()
 
     # ---- 写（upsert 投影；record 为 RunRecord.to_dict 形态） ----
 

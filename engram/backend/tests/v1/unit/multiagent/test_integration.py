@@ -9,7 +9,7 @@ from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 
 from engram.backend.agents.multiagent.middleware import OrchestrationMiddleware
-from engram.backend.agents.multiagent.metrics import MultiAgentMetricsStore
+from engram.backend.agents.multiagent.metrics import InMemoryMultiAgentMetricsStore
 from engram.backend.agents.multiagent.registry import SpecialistRegistry
 from engram.backend.agents.multiagent.summarizers.context.codex_context_summarizer import (
     CodexContextSummarizer,
@@ -28,9 +28,9 @@ from engram.backend.agents.multiagent.types import (
 
 
 @pytest.fixture
-def integration_setup(tmp_path):
+def integration_setup():
     """End-to-end setup: specialist + tool + middleware + metrics."""
-    metrics = MultiAgentMetricsStore(str(tmp_path / "integration.db"))
+    metrics = InMemoryMultiAgentMetricsStore()
 
     # Mock specialist that returns raw output
     mock_specialist = MagicMock()

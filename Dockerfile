@@ -42,7 +42,6 @@ VOLUME ["/app/.engram", "/app/skills"]
 # 默认环境变量（可被 -e 或 .env 覆盖）
 # 容器内默认 Local sandbox（container 安全档位）；如需 Sidecar 隔离沙箱设 ENGRAM_SANDBOX_URL
 ENV ENGRAM_DOCKER=1 \
-    ENGRAM_SKILL_DB_PATH=/app/.engram/skills.db \
     ENGRAM_MCP_CONFIG_PATH=/app/.engram/mcp_servers.yaml \
     ENGRAM_MEMORY_STORAGE_PATH=/app/.engram/memory \
     ENGRAM_MEMORY_USE=default \

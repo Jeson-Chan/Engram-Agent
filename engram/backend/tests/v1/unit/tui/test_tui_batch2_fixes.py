@@ -19,7 +19,6 @@ from textual.selection import Selection
 from textual.widgets import Input, ListView, Static
 
 from engram.backend.app.cli.commands import handle_command
-from engram.backend.app.cli.main import _run_chat_async
 from engram.backend.app.client.gateway_client import (
     GatewayAuthError,
     GatewayClientError,
@@ -798,80 +797,6 @@ def test_buffer_truncated_uses_newest_runs_first_and_removed_commands() -> None:
 
     asyncio.run(check_tui_trunc())
 
-    # CLI main.py buffer_truncated (uses runs[0])
-    class _CliSyncStub:
-        def __init__(self, _url: str, token: str | None = None) -> None:
-            self.token = token
-
-        def status(self) -> dict[str, Any]:
-            return {"model": "m", "provider": "p", "mode": "lightweight", "tools": []}
-
-        def runs(self, session_id: str) -> list[dict[str, Any]]:
-            return [{"run_id": f"thread-run-{i}", "status": "success"} for i in range(6)]
-
-        def close(self) -> None:
-            return None
-
-    class _CliAsyncStub:
-        def __init__(self, _url: str, token: str | None = None) -> None:
-            self.token = token
-
-        async def status(self) -> dict[str, Any]:
-            return {
-                "model": "m",
-                "provider": "p",
-                "mode": "lightweight",
-                "tools": [],
-                "skills": [],
-                "models": [],
-                "mcp_tool_count": 0,
-                "context_window": 128000,
-                "default_max_loop_steps": 10,
-            }
-
-        async def create_session(self, **kwargs: Any) -> dict[str, Any]:
-            return {"session_id": "cli-sess", "thread_id": "cli-thread"}
-
-        async def stream_execution(self, session_id: str, **kwargs: Any):
-            yield SSEFrame(event="buffer_truncated", data={"dropped": 1})
-
-        async def get_runs(self, session_id: str) -> list[dict[str, Any]]:
-            return [
-                {"run_id": "cli-run-newest", "status": "success"},
-                {"run_id": "cli-run-oldest", "status": "error"},
-            ]
-
-        async def get_messages(self, session_id: str) -> list[dict[str, Any]]:
-            return [{"role": "assistant", "content": "snapshot answer"}]
-
-        async def aclose(self) -> None:
-            return None
-
-    async def check_cli_trunc() -> None:
-        cli_buf = StringIO()
-        cli_con = Console(file=cli_buf, width=120, force_terminal=False)
-        inputs = iter(["hello", "/exit"])
-
-        async def _next_line() -> str:
-            return next(inputs)
-
-        rc = await _run_chat_async(
-            gateway_url="http://127.0.0.1:1",
-            gateway_token=None,
-            provider=None,
-            model=None,
-            client_factory=_CliSyncStub,
-            async_client_factory=_CliAsyncStub,
-            input_fn=_next_line,
-            console=cli_con,
-        )
-        assert rc == 0
-        cli_out = cli_buf.getvalue()
-        assert "cli-run-newest" in cli_out
-        assert "cli-run-oldest" not in cli_out
-
-    asyncio.run(check_cli_trunc())
-
 
 # ---------------------------------------------------------------------------
 # 11. ConversationLog selection extraction (CJK cell-width) & highlight
@@ -1029,13 +954,11 @@ def test_clipboard_helper_calls_osc52_and_native(monkeypatch: Any) -> None:
 
 def test_uniform_tool_highlight_and_always_on_thought_fold() -> None:
     """All runtime tools highlight in amber yellow (#EAB308) and thought folding works unconditionally."""
-    from engram.backend.app.cli.stream_handler import _tool_color
     from engram.backend.app.tui import theme
     from engram.backend.app.tui.conversation import _tool_style
 
     for tool_name in ("read_file", "write_file", "bash", "delegate_to_pi", "mcp__demo"):
         assert _tool_style(tool_name) == theme.ACCENT_WARN
-        assert _tool_color(tool_name) == "#EAB308"
 
     async def check_thought_fold() -> None:
         app = EngramTUI()

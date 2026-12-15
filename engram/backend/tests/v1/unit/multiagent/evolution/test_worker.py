@@ -19,7 +19,12 @@ from engram.backend.agents.multiagent.evolution.evolution_mutator import (
     EvolutionResult as MutatorResult,
 )
 from engram.backend.agents.multiagent.evolution.failure_focuser import FailureFocuser
-from engram.backend.agents.multiagent.evolution.metrics_l2 import OrchestrationMetricsL2
+from engram.backend.agents.multiagent.evolution.metrics_l2 import (
+    EVENT_BLOCKED_MARKED,
+    EVENT_EVOLUTION_FAILED,
+    EVENT_EVOLUTION_START,
+    EVENT_PROMOTION_DECISION,
+)
 from engram.backend.agents.multiagent.evolution.metrics_view import (
     GlobalMetricsSnapshot,
 )
@@ -33,8 +38,52 @@ from engram.backend.agents.multiagent.evolution.types import (
     PromotionDecision,
     TriggerSource,
 )
-from engram.backend.agents.multiagent.evolution.version_dag import VersionDAG
 from engram.backend.agents.multiagent.evolution.worker import L2EvolutionWorker
+
+
+class _InMemoryVersionDAG:
+    """In-memory VersionDAG stand-in for pure worker orchestration unit tests."""
+
+    def __init__(self) -> None:
+        self._active: dict[type, object] = {}
+        self._hashes: list[str] = []
+
+    def get_active(self, artifact_cls, template_id: str = "default"):
+        return self._active.get(artifact_cls)
+
+    def commit(self, artifact, eval_result, *, decision: str = "accept", **_kw) -> str:
+        if decision == "accept":
+            self._active[type(artifact)] = artifact
+        self._hashes.append(repr(artifact))
+        return f"art_{len(self._hashes)}"
+
+    def hash_exists_in_recent(self, artifact_hash: str, window: int = 5) -> bool:
+        return artifact_hash in self._hashes[-window:]
+
+
+class _InMemoryMetricsL2:
+    """In-memory OrchestrationMetricsL2 stand-in for pure worker orchestration unit tests."""
+
+    def __init__(self) -> None:
+        self._events: list[dict] = []
+
+    def _rec(self, event_type: str, payload: dict) -> None:
+        self._events.append({"event_type": event_type, "payload": payload})
+
+    def record_evolution_start(self, experiment_id: str, artifact_type: str, from_version: str = "") -> None:
+        self._rec(EVENT_EVOLUTION_START, {"experiment_id": experiment_id, "artifact_type": artifact_type, "from_version": from_version})
+
+    def record_evolution_failed(self, failure_type: str, experiment_id: str, detail: str = "") -> None:
+        self._rec(EVENT_EVOLUTION_FAILED, {"failure_type": failure_type, "experiment_id": experiment_id, "detail": detail})
+
+    def record_promotion_decision(self, decision: str, candidate_score: float, baseline_score: float, ci_low: float, ci_high: float) -> None:
+        self._rec(EVENT_PROMOTION_DECISION, {"decision": decision, "candidate_score": candidate_score, "baseline_score": baseline_score, "ci_low": ci_low, "ci_high": ci_high})
+
+    def record_blocked_marked(self, blocked_pattern: str, blocked_type: str, auto_release_at: str) -> None:
+        self._rec(EVENT_BLOCKED_MARKED, {"blocked_pattern": blocked_pattern, "blocked_type": blocked_type, "auto_release_at": auto_release_at})
+
+    def query_by_event_type(self, event_type: str, limit: int = 50) -> list[dict]:
+        return [e for e in self._events if e["event_type"] == event_type][:limit]
 
 
 class _MockMetricsView:
@@ -81,14 +130,13 @@ def _ctx_json(skeleton="s2"):
 
 
 @pytest.fixture
-def worker_setup(tmp_path):
-    db_path = str(tmp_path / "test_worker.db")
+def worker_setup():
     mv = _MockMetricsView(
         failure_cats={FailureCategory.CONTEXT_INSUFFICIENT: 5}
     )
     focuser = FailureFocuser()
     # Pre-commit v1 to VersionDAG
-    version_dag = VersionDAG(db_path=db_path)
+    version_dag = _InMemoryVersionDAG()
     v1 = ContextSummaryTemplate(
         version="v1", template_id="default",
         extractors=(), filters=(), max_tokens=2000, prompt_skeleton="s1",
@@ -103,7 +151,7 @@ def worker_setup(tmp_path):
     mutator = EvolutionMutator(llm_caller=caller, max_retries=2)
     # Gate with no evaluator (floor eval)
     gate = PromotionGate(evaluator=None, version_dag=version_dag)
-    metrics_l2 = OrchestrationMetricsL2(db_path=db_path)
+    metrics_l2 = _InMemoryMetricsL2()
     q: queue.Queue = queue.Queue()
     worker = L2EvolutionWorker(
         task_queue=q,

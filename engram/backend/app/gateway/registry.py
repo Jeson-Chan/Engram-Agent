@@ -5,9 +5,8 @@ thread_id 是 agent 侧一切按会话隔离状态（LangGraph checkpointer /
 记忆 recall/update）的作用域键，由本注册表分配、后续 chat/research
 端点透传给 AppRuntime.run_question(thread_id=...)。
 
-仅内存实现（issue 03 范围）；持久化随 PG checkpointer issue 演进。
-→ E2E 缺陷 F 修复：可选注入 SessionStore（默认 SQLite .engram/gateway.db，
-见 session_store.py）；store=None 保持纯内存（测试/旧行为）。
+持久化由 PGSessionStore（见 session_store.py，共享 ENGRAM_PG_DSN 连接池）提供；
+store=None 保持纯内存（测试路径）。
 thread_dir / thread_journal 的磁盘创建推迟到会话首次真正跑 run
 （issue 04），创建会话保持纯内存快速路径。
 """
@@ -42,8 +41,8 @@ class SessionRegistry:
     FastAPI 的同步端点跑在线程池里，create/list/delete 可能并发——
     一把 Lock 保护 dict 即可（CRUD 微秒级，无竞争热点）。
 
-    store（E2E 缺陷 F）：可选持久后端（SqliteSessionStore 等）——
-    create/delete 落盘，构造时回灌；store=None 保持纯内存（旧行为）。
+    store：可选持久后端（PGSessionStore / InMemorySessionStore）——
+    create/delete 落盘，构造时回灌；store=None 保持纯内存。
     """
 
     def __init__(self, store: Any = None) -> None:
@@ -71,7 +70,7 @@ class SessionRegistry:
         TUI 先建 thread 再注册，两侧用同一线程键）；缺省生成。
         幂等：同 thread_id 已注册时返回既有记录（不重复建）。
 
-        review medium：先落盘再进内存——save() 失败（SQLite 锁/盘满）时
+        先落盘再进内存——save() 失败（如 PostgreSQL 不可用）时
         端点 500 且内存不残留幽灵会话（否则重启后凭空消失）。
         """
         if thread_id is not None:

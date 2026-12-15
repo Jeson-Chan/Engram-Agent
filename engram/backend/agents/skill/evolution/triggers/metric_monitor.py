@@ -97,13 +97,8 @@ class MetricMonitorTrigger:
         }
         self._save_cooldown_state()
 
-    def _resolve_cooldown_path(self, store: Any) -> Path | None:
-        if self._cooldown_path is not None:
-            return self._cooldown_path
-        db_path = getattr(store, "db_path", None)
-        if db_path is not None and str(db_path) != ":memory:":
-            return Path(db_path).with_suffix(".cooldown.json")
-        return None
+    def _resolve_cooldown_path(self, _store: Any) -> Path | None:
+        return self._cooldown_path
 
     def _ensure_cooldown_loaded(self, store: Any) -> None:
         path = self._resolve_cooldown_path(store)

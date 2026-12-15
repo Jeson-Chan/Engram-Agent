@@ -18,7 +18,7 @@ import pytest
 from rich.console import Console
 from textual.widgets import Select, Static
 
-from engram.backend.app.cli.banner import _ACCENT_COLOR, _LETTER_COLOR, _SHADOW_COLOR, render_logo
+from engram.backend.app.cli.banner import _LETTER_COLOR, _SHADOW_COLOR, render_logo
 from engram.backend.app.cli.command_completer import completion_candidates
 from engram.backend.app.cli.commands import get_registry, handle_command
 from engram.backend.app.i18n import (
@@ -332,7 +332,6 @@ def test_lang_command_and_settings_hot_reload_and_brutalist_ui(
 def test_logo_stencil_and_responsive_tui_resize() -> None:
     assert _LETTER_COLOR == "#F2F2EE"
     assert _SHADOW_COLOR == "#3A3F47"
-    assert _ACCENT_COLOR == "#EA580C"
 
     full = render_logo(compact=False)
     compact = render_logo(compact=True)

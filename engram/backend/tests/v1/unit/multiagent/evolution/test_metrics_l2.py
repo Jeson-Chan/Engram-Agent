@@ -30,9 +30,8 @@ from engram.backend.agents.multiagent.evolution.metrics_l2 import (
 
 
 @pytest.fixture
-def metrics(tmp_path):
-    db_path = str(tmp_path / "test_l2_metrics.db")
-    return OrchestrationMetricsL2(db_path=db_path)
+def metrics(pg_pool):
+    return OrchestrationMetricsL2(pool=pg_pool)
 
 
 # -- 11 event types -----------------------------------------------------------
@@ -198,7 +197,7 @@ def test_record_budget_exceeded(metrics):
 # -- not ThreadState ----------------------------------------------------------
 
 
-def test_metrics_not_modify_threadstate(metrics):
+def test_metrics_not_modify_threadstate():
     """Metrics write to db, not ThreadState (INV-38)."""
     import ast
 
@@ -223,12 +222,12 @@ def test_metrics_not_modify_threadstate(metrics):
 # -- persistence --------------------------------------------------------------
 
 
-def test_persistence_across_sessions(metrics, tmp_path):
-    """Process restart - metrics preserved (SQLite)."""
+def test_persistence_across_sessions(metrics, pg_pool):
+    """Process restart - metrics preserved (PostgreSQL)."""
     metrics.record_trigger("periodic", "6h", "default")
 
     # New instance (simulates restart)
-    metrics2 = OrchestrationMetricsL2(db_path=metrics._db_path)
+    metrics2 = OrchestrationMetricsL2(pool=pg_pool)
     rows = metrics2.query_by_event_type(EVENT_TRIGGER)
     assert len(rows) == 1
     assert rows[0]["payload"]["trigger_source"] == "periodic"

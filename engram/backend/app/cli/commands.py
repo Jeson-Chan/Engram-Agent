@@ -341,7 +341,7 @@ def _cmd_guide(ctx: CommandContext) -> None:
     ctx.state["pending_guide"] = True
     ctx.console.print(
         "[green]/guide 向导将在对话区上方打开（TUI）。[/green]"
-        "[dim]（传统滚动 CLI 请运行 engram init 完成配置引导）[/dim]"
+        "[dim]（首次初始化也可在终端运行 engram init 完成配置引导）[/dim]"
     )
 
 

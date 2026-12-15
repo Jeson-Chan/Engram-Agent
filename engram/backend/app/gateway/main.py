@@ -31,11 +31,11 @@ from engram.backend.agents.runtime.checkpointer import (
 from engram.backend.agents.runtime.pg_checkpointer import (
     close_pg_checkpointer,
     create_pg_checkpointer,
-    pg_dsn_from_env,
 )
-from engram.backend.agents.runtime.sqlite_checkpointer import (
-    close_sqlite_checkpointer,
-    create_sqlite_checkpointer,
+from engram.backend.agents.runtime.pg_pool import (
+    close_shared_pg_pool,
+    get_shared_pg_pool,
+    require_pg_dsn,
 )
 from engram.backend.app.bootstrap import AppRuntime, bootstrap_runtime
 from engram.backend.app.gateway.auth import (
@@ -62,81 +62,91 @@ def create_app(
     bind_host: str | None = None,
     auth_token: str | None = None,
     instance_id: str | None = None,
+    checkpointer_override: Any = None,
+    session_store_override: Any = None,
+    run_store_override: Any = None,
 ) -> FastAPI:
     """构建网关应用。
 
     runtime_factory=None → 生产路径用 bootstrap_runtime；
-    测试注入 stub 工厂（lifespan 调用一次，供后续 chat/research 端点用）。
-    SessionRegistry 在构造期创建（轻量纯内存），不依赖 lifespan 触发——
+    测试可注入 stub 工厂及 ``*_override`` 存储替身（生产默认均为 ``None``，
+    强制校验 ``ENGRAM_PG_DSN`` 并连接 PostgreSQL，不可达时 fail-fast）。
+    SessionRegistry 在构造期使用轻量占位或注入的 ``session_store_override``，
     不进 with 块的 TestClient 也能正常服务会话 CRUD。
     """
     factory = runtime_factory or bootstrap_runtime
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        # 持久 checkpointer：PG DSN 配置时建 AsyncPostgresSaver（不可达直接报错，
-        # 绝不静默切回 SQLite）；未配 PG 时建本地 AsyncSqliteSaver（.engram/checkpoints.db）。
-        import os
-
-        pg_saver = None
-        sqlite_saver = None
-        dsn = pg_dsn_from_env()
-        if dsn:
-            pg_saver = await create_pg_checkpointer(dsn)
-            set_checkpointer(pg_saver)
-        else:
-            cp_path = os.environ.get("ENGRAM_CHECKPOINT_SQLITE_PATH", "").strip() or None
-            if cp_path is None and os.environ.get("ENGRAM_GATEWAY_DB", "").strip() == "memory":
-                cp_path = ":memory:"
-            sqlite_saver = await create_sqlite_checkpointer(cp_path)
-            set_checkpointer(sqlite_saver)
-
-        # 统一 RunStore 持久层与 PG SessionStore：PG DSN 配置时严格走 Postgres
-        # （sessions + runs + checkpoints 全部落 PG，不可达直接报错，绝不静默降级），
-        # 未配 PG 时走本地单写入者 SQLite（.engram/gateway.db + .engram/checkpoints.db）。
-        # 保留 previous_registry 以便启动失败或重复进入 lifespan 时安全回滚，绝不误关旧 store。
+        pg_saver: Any = None
         run_store: Any = None
         pg_session_store: Any = None
+        opened_shared_pool = False
+        shared_pool: Any = None
         previous_registry = app.state.session_registry
-        runs_dsn = (
-            os.environ.get("ENGRAM_RUNS_PG_DSN", "").strip()
-            or dsn
+
+        needs_pg = (
+            checkpointer_override is None
+            or session_store_override is None
+            or run_store_override is None
         )
+        dsn = require_pg_dsn() if needs_pg else None
+
         try:
-            if dsn and os.environ.get("ENGRAM_GATEWAY_DB", "").strip() != "memory":
+            if checkpointer_override is not None:
+                set_checkpointer(checkpointer_override)
+            else:
+                pg_saver = await create_pg_checkpointer(dsn)
+                set_checkpointer(pg_saver)
+
+            if session_store_override is None or run_store_override is None:
+                shared_pool = await asyncio.to_thread(get_shared_pg_pool, dsn)
+                opened_shared_pool = True
+
+            if session_store_override is not None:
+                app.state.session_registry = SessionRegistry(store=session_store_override)
+            else:
                 from engram.backend.app.gateway.session_store import PGSessionStore
 
-                pg_session_store = await asyncio.to_thread(PGSessionStore, dsn)
+                pg_session_store = await asyncio.to_thread(
+                    PGSessionStore, pool=shared_pool,
+                )
                 app.state.session_registry = SessionRegistry(store=pg_session_store)
 
-            if runs_dsn:
+            if run_store_override is not None:
+                run_store = run_store_override
+            else:
                 from engram.backend.agents.runtime.pg_run_store import PGRunStore
 
-                run_store = await asyncio.to_thread(PGRunStore, runs_dsn)
-            else:
-                from engram.backend.agents.runtime.run_store import (
-                    SqliteRunStore,
-                    default_sqlite_runs_path,
-                )
+                run_store = await asyncio.to_thread(PGRunStore, pool=shared_pool)
 
-                run_store = await asyncio.to_thread(
-                    SqliteRunStore, default_sqlite_runs_path(),
-                )
             # 启动自愈：将上次异常退出遗留的 running 运行统一标为 error
             if run_store is not None and hasattr(run_store, "mark_stale_running_as_error"):
                 await asyncio.to_thread(
                     run_store.mark_stale_running_as_error, "gateway_restarted",
                 )
-        except Exception:
+        except BaseException:
             app.state.session_registry = previous_registry
             if pg_session_store is not None:
-                await asyncio.to_thread(pg_session_store.close)
-            if run_store is not None:
-                await asyncio.to_thread(run_store.close)
+                try:
+                    await asyncio.to_thread(pg_session_store.close)
+                except Exception:
+                    logger.debug("Ignoring pg_session_store close error during startup rollback", exc_info=True)
+            if run_store is not None and run_store_override is None:
+                try:
+                    await asyncio.to_thread(run_store.close)
+                except Exception:
+                    logger.debug("Ignoring run_store close error during startup rollback", exc_info=True)
             if pg_saver is not None:
-                await close_pg_checkpointer(pg_saver)
-            if sqlite_saver is not None:
-                await close_sqlite_checkpointer(sqlite_saver)
+                try:
+                    await close_pg_checkpointer(pg_saver)
+                except Exception:
+                    logger.debug("Ignoring pg_saver close error during startup rollback", exc_info=True)
+            if opened_shared_pool:
+                try:
+                    await asyncio.to_thread(close_shared_pg_pool)
+                except Exception:
+                    logger.debug("Ignoring shared PG pool close error during startup rollback", exc_info=True)
             reset_checkpointer()
             raise
 
@@ -153,12 +163,12 @@ def create_app(
             app.state.session_registry = previous_registry
             if pg_session_store is not None:
                 await asyncio.to_thread(pg_session_store.close)
-            if run_store is not None:
+            if run_store is not None and run_store_override is None:
                 await asyncio.to_thread(run_store.close)
             if pg_saver is not None:
                 await close_pg_checkpointer(pg_saver)
-            if sqlite_saver is not None:
-                await close_sqlite_checkpointer(sqlite_saver)
+            if opened_shared_pool:
+                await asyncio.to_thread(close_shared_pg_pool)
             reset_checkpointer()
 
     app = FastAPI(
@@ -229,17 +239,14 @@ def create_app(
     app.state.execution_registry = RunExecutionRegistry()
     app.state.runtime_mutation_lock = asyncio.Lock()
 
-    # PG DSN 配置时构造期先用轻量内存占位，待 lifespan 统一建/收 PGSessionStore，
-    # 避免 PG 模式下在构造期提前打开多余 SQLite 文件句柄；未配 PG 时默认本地 SQLite。
-    from engram.backend.app.gateway.session_store import (
-        InMemorySessionStore,
-        build_default_session_store,
-    )
+    # 构造期使用轻量内存占位或显式注入的 session_store_override；
+    # 生产路径进入 lifespan 后会强制连接 PostgreSQL 并替换为 PGSessionStore。
+    from engram.backend.app.gateway.session_store import InMemorySessionStore
 
     initial_store = (
-        InMemorySessionStore()
-        if pg_dsn_from_env()
-        else build_default_session_store()
+        session_store_override
+        if session_store_override is not None
+        else InMemorySessionStore()
     )
     app.state.session_registry = SessionRegistry(store=initial_store)
     from engram.backend.app.gateway.config_api import mount_config_routes
@@ -253,7 +260,7 @@ def create_app(
     mount_mcp_routes(app)
     mount_skill_routes(app)
     app.state.runtime = None  # lifespan 填充；会话 CRUD 不依赖它
-    app.state.run_store = None  # lifespan 填充（PG 或本地 SQLite）
+    app.state.run_store = run_store_override  # lifespan 填充（PG 或测试注入）
 
     @app.get("/health")
     def health() -> dict:

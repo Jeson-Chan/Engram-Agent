@@ -108,11 +108,14 @@ def test_full_skill_assembly(tmp_path, monkeypatch):
         "---\nname: skill-a\ndescription: d\n---\nbody", encoding="utf-8",
     )
     monkeypatch.setenv("ENGRAM_SKILL_ENABLED", "true")
-    monkeypatch.setenv("ENGRAM_SKILL_DB_PATH", str(tmp_path / "skills.db"))
     monkeypatch.setenv("ENGRAM_SKILL_DIRS", str(tmp_path))
     monkeypatch.setenv("ENGRAM_SKILL_INCLUDE_BUILTIN", "false")  # 隔离 builtin
 
+    from engram.backend.agents import skill as skill_mod
     from engram.backend.agents.skill import build_skill_manager
+    from engram.backend.agents.skill.store import InMemorySkillStore
+
+    monkeypatch.setattr(skill_mod, "PGSkillStore", InMemorySkillStore)
 
     mgr = build_skill_manager()
     assert mgr is not None
@@ -131,7 +134,6 @@ def test_full_skill_assembly(tmp_path, monkeypatch):
 
 def test_disabled_skill_no_middleware_in_chain(tmp_path, monkeypatch):
     monkeypatch.setenv("ENGRAM_SKILL_ENABLED", "false")
-    monkeypatch.setenv("ENGRAM_SKILL_DB_PATH", str(tmp_path / "skills.db"))
     monkeypatch.setenv("ENGRAM_SKILL_DIRS", str(tmp_path))
     from engram.backend.agents.skill import build_skill_manager
 

@@ -171,6 +171,7 @@ def render_env(
     lines += [
         "",
         "# 探测结论（显式写入；运行时只读这些值，不再探测）",
+        "ENGRAM_PG_DSN=postgresql://engram:engram@localhost:5432/engram",
         "ENGRAM_MEMORY_USE=default",
         f"ENGRAM_MEMORY_PHASE2_ENABLED={'true' if phase2 else 'false'}",
         "ENGRAM_SKILL_ENABLED=true",
@@ -184,7 +185,7 @@ def render_env(
             continue
         mark = "可用" if result.available else "不可用"
         lines.append(f"# {name}: {mark} — {result.detail}")
-    lines.append("# Docker compose 部署会注入 DSN（checkpoint/Redis/memory PG），无需写进本文件。")
+    lines.append("# Docker compose 部署会自动覆写 ENGRAM_PG_DSN / ENGRAM_REDIS_URL 为容器内地址。")
     lines.append("")
     return "\n".join(lines)
 
@@ -273,10 +274,10 @@ def run_init(
 
     console.print(f"\n[green]✓ 已生成 {env_path}[/green]")
     if probe_results.get("docker") and probe_results["docker"].available:
-        console.print("[bold]下一步:[/bold] docker compose up -d && engram doctor")
+        console.print("[bold]下一步:[/bold] docker compose up -d postgres && engram doctor")
     else:
         console.print(
-            "[bold]未探测到 Docker：[/bold]本地轻量形态（Markdown 记忆，无 PG 会话持久化）。\n"
-            "直接运行 `engram` 开始；体检用 `engram doctor`。"
+            "[bold]未探测到 Docker：[/bold]请确保本地 PostgreSQL 已启动并与 ENGRAM_PG_DSN 匹配。\n"
+            "然后运行 `engram doctor` 校验连通性，再用 `engram` 启动 TUI。"
         )
     return 0

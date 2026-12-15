@@ -428,10 +428,7 @@ class AppRuntime:
                 os.environ[key] = value
 
         restart_only_keys = {
-            "ENGRAM_CHECKPOINT_DSN",
-            "ENGRAM_CHECKPOINT_SQLITE_PATH",
-            "ENGRAM_RUNS_PG_DSN",
-            "ENGRAM_MEMORY_PG_DSN",
+            "ENGRAM_PG_DSN",
             "ENGRAM_REDIS_URL",
             "ENGRAM_GATEWAY_HOST",
             "ENGRAM_GATEWAY_PORT",

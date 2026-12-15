@@ -5,12 +5,12 @@ from io import StringIO
 from pathlib import Path
 from typing import Any
 
-import pytest
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from rich.console import Console
 
 from engram.backend.agents.skill import SkillConfig, SkillManager
+from engram.backend.agents.skill.store import InMemorySkillStore
 from engram.backend.app.cli.commands import CommandContext, _cmd_skill, handle_command
 from engram.backend.app.client.gateway_client import GatewayClient
 from engram.backend.app.gateway.main import create_app
@@ -150,27 +150,28 @@ def test_handle_command_dispatches_evolve_new() -> None:
 
 
 def test_manual_skill_evolve_lazy_builds_through_gateway(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, in_memory_gateway_stores: dict[str, Any]
 ) -> None:
     """ENGRAM_SKILL_ENABLED=true 且 evolve_enabled=False 时，经由 Gateway /skills/evolve 按需构建可用。"""
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
-
     (tmp_path / "skills").mkdir()
     cfg = SkillConfig(
         enabled=True,
-        db_path=str(tmp_path / "skills.db"),
+        cooldown_path=str(tmp_path / "skills.cooldown.json"),
         skill_dirs=(str(tmp_path / "skills"),),
         include_builtin=False,
         evolve_enabled=False,
     )
-    mgr = SkillManager(cfg)
+    mgr = SkillManager(cfg, store=InMemorySkillStore())
     assert mgr.get_evolution_manager() is None
 
     fake_reg = type("Reg", (), {"get_model": lambda self, name: FakeListChatModel(responses=["ok"])})()
     rt = type("R", (), {"skill_manager": mgr, "capability_registry": fake_reg, "thread_journal": None})()
-    app = create_app(runtime_factory=lambda: rt, bind_host="127.0.0.1", auth_token="tok")
+    app = create_app(
+        runtime_factory=lambda: rt,
+        bind_host="127.0.0.1",
+        auth_token="tok",
+        **in_memory_gateway_stores,
+    )
 
     with TestClient(app) as tc:
         gw = GatewayClient("http://testserver", token="tok", client=tc)
@@ -184,19 +185,26 @@ def test_manual_skill_evolve_lazy_builds_through_gateway(
 
 
 def test_manual_skill_evolve_reports_missing_model_and_disabled_module(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, in_memory_gateway_stores: dict[str, Any]
 ) -> None:
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
-
     (tmp_path / "skills").mkdir()
-    mgr = SkillManager(SkillConfig(
-        enabled=True, db_path=str(tmp_path / "skills.db"),
-        skill_dirs=(str(tmp_path / "skills"),), include_builtin=False, evolve_enabled=False,
-    ))
+    mgr = SkillManager(
+        SkillConfig(
+            enabled=True,
+            cooldown_path=str(tmp_path / "skills.cooldown.json"),
+            skill_dirs=(str(tmp_path / "skills"),),
+            include_builtin=False,
+            evolve_enabled=False,
+        ),
+        store=InMemorySkillStore(),
+    )
     rt_no_model = type("R", (), {"skill_manager": mgr, "capability_registry": None, "thread_journal": None})()
-    app1 = create_app(runtime_factory=lambda: rt_no_model, bind_host="127.0.0.1", auth_token="tok")
+    app1 = create_app(
+        runtime_factory=lambda: rt_no_model,
+        bind_host="127.0.0.1",
+        auth_token="tok",
+        **in_memory_gateway_stores,
+    )
     with TestClient(app1) as tc1:
         gw1 = GatewayClient("http://testserver", token="tok", client=tc1)
         buf1 = StringIO()
@@ -204,7 +212,12 @@ def test_manual_skill_evolve_reports_missing_model_and_disabled_module(
         assert "researcher model not configured" in buf1.getvalue()
 
     rt_no_mgr = type("R", (), {"skill_manager": None})()
-    app2 = create_app(runtime_factory=lambda: rt_no_mgr, bind_host="127.0.0.1", auth_token="tok")
+    app2 = create_app(
+        runtime_factory=lambda: rt_no_mgr,
+        bind_host="127.0.0.1",
+        auth_token="tok",
+        **in_memory_gateway_stores,
+    )
     with TestClient(app2) as tc2:
         gw2 = GatewayClient("http://testserver", token="tok", client=tc2)
         buf2 = StringIO()

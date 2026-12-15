@@ -128,13 +128,8 @@ async def test_async_client_timeout_and_auth_errors_and_capabilities_refresh() -
 
 
 def test_execution_init_offloads_blocking_calls_to_worker_thread(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, in_memory_gateway_stores: dict[str, object]
 ) -> None:
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", ":memory:")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_CHECKPOINT_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
 
     loop_thread_ids: list[int] = []
     init_thread_ids: list[int] = []
@@ -176,7 +171,7 @@ def test_execution_init_offloads_blocking_calls_to_worker_thread(
         switch_model=lambda p, m: init_thread_ids.append(threading.get_ident()) or runtime,
     )
 
-    app = create_app(runtime_factory=lambda: runtime)
+    app = create_app(runtime_factory=lambda: runtime, **in_memory_gateway_stores)
     with TestClient(app) as client:
         sess = client.post("/sessions", json={}).json()
         resp = client.post(

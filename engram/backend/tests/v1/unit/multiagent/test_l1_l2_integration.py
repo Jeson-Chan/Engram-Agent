@@ -20,7 +20,10 @@ from engram.backend.agents.multiagent.config import (
     MultiAgentConfig,
 )
 from engram.backend.agents.multiagent.evolution.metrics_view import MetricsView
-from engram.backend.agents.multiagent.metrics import MultiAgentMetricsStore
+from engram.backend.agents.multiagent.metrics import (
+    InMemoryMultiAgentMetricsStore,
+    MultiAgentMetricsStore,
+)
 from engram.backend.agents.multiagent.middleware import OrchestrationMiddleware
 from engram.backend.agents.multiagent.summarizers.result.base import BaseResultSummarizer
 from engram.backend.agents.multiagent.types import SpecialistResult
@@ -29,15 +32,21 @@ from engram.backend.agents.multiagent.types import SpecialistResult
 # -- MetricsView Protocol implementation ---------------------------------------
 
 
-def test_metrics_store_implements_metrics_view(tmp_path):
-    """MultiAgentMetricsStore implements MetricsView Protocol (isinstance True)."""
-    store = MultiAgentMetricsStore(db_path=str(tmp_path / "test.db"))
+def test_in_memory_metrics_store_implements_metrics_view():
+    """InMemoryMultiAgentMetricsStore implements MetricsView Protocol."""
+    store = InMemoryMultiAgentMetricsStore()
     assert isinstance(store, MetricsView)
 
 
-def test_get_specialist_metrics_returns_dict(tmp_path):
+def test_metrics_store_implements_metrics_view(pg_pool):
+    """MultiAgentMetricsStore implements MetricsView Protocol (isinstance True)."""
+    store = MultiAgentMetricsStore(pool=pg_pool)
+    assert isinstance(store, MetricsView)
+
+
+def test_get_specialist_metrics_returns_dict(pg_pool):
     """get_specialist_metrics returns dict snapshot or None."""
-    store = MultiAgentMetricsStore(db_path=str(tmp_path / "test.db"))
+    store = MultiAgentMetricsStore(pool=pg_pool)
     store.record_selection("codex")
     store.record_invoked("codex")
     store.record_completion("codex")
@@ -49,15 +58,15 @@ def test_get_specialist_metrics_returns_dict(tmp_path):
     assert snap["completion_rate"] == 1.0
 
 
-def test_get_specialist_metrics_none_for_unknown(tmp_path):
+def test_get_specialist_metrics_none_for_unknown(pg_pool):
     """get_specialist_metrics returns None for unknown specialist."""
-    store = MultiAgentMetricsStore(db_path=str(tmp_path / "test.db"))
+    store = MultiAgentMetricsStore(pool=pg_pool)
     assert store.get_specialist_metrics("unknown") is None
 
 
-def test_get_global_metrics_returns_dict(tmp_path):
+def test_get_global_metrics_returns_dict(pg_pool):
     """get_global_metrics returns dict with totals."""
-    store = MultiAgentMetricsStore(db_path=str(tmp_path / "test.db"))
+    store = MultiAgentMetricsStore(pool=pg_pool)
     store.record_selection("codex")
     store.record_invoked("codex")
     snap = store.get_global_metrics()
@@ -66,16 +75,16 @@ def test_get_global_metrics_returns_dict(tmp_path):
     assert snap["total_selections"] == 1
 
 
-def test_get_failure_categories_empty(tmp_path):
+def test_get_failure_categories_empty(pg_pool):
     """get_failure_categories returns empty dict when no failures recorded."""
-    store = MultiAgentMetricsStore(db_path=str(tmp_path / "test.db"))
+    store = MultiAgentMetricsStore(pool=pg_pool)
     cats = store.get_failure_categories()
     assert cats == {}
 
 
-def test_get_failure_categories_with_data(tmp_path):
+def test_get_failure_categories_with_data(pg_pool):
     """get_failure_categories returns counts by category."""
-    store = MultiAgentMetricsStore(db_path=str(tmp_path / "test.db"))
+    store = MultiAgentMetricsStore(pool=pg_pool)
     store.record_judgment(
         "run1", "codex", success=False,
         failure_category="context_insufficient",
@@ -89,9 +98,9 @@ def test_get_failure_categories_with_data(tmp_path):
     assert cats.get(FailureCategory.CONTEXT_INSUFFICIENT) == 2
 
 
-def test_list_specialists(tmp_path):
+def test_list_specialists(pg_pool):
     """list_specialists returns names with records."""
-    store = MultiAgentMetricsStore(db_path=str(tmp_path / "test.db"))
+    store = MultiAgentMetricsStore(pool=pg_pool)
     store.record_selection("codex")
     store.record_selection("claude")
     names = store.list_specialists()

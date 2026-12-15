@@ -118,7 +118,7 @@ def build_default_provider(
     # - 均不可达或未配置 -> 回退 MarkdownFileStore
     if store is None:
         redis_url = config.redis_url
-        pg_dsn = os.environ.get("ENGRAM_MEMORY_PG_DSN", "").strip()
+        pg_dsn = os.environ.get("ENGRAM_PG_DSN", "").strip()
         hot = None
         cold = None
 

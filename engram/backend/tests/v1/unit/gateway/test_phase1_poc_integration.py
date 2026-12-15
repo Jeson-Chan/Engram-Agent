@@ -2,7 +2,7 @@
 
 覆盖：
 1. 闭合安全边界中间件（非回环默认拒绝 401、Bearer Token 校验、/health 公开无密钥）
-2. SqliteRunStore 约束（busy_timeout=5000、journal_mode=delete、user_version 迁移前 .bak 备份、PG 不可达绝不静默降级）
+2. PGRunStore 约束（共享 PostgreSQL 连接池 + PG 不可达绝不静默降级）
 3. 会话创建 -> SSE 对话 -> 单调 seq -> 幂等 idempotency_key 附着与 409 冲突
 4. 断线 Last-Event-ID / after_seq 续传与缓冲淘汰 buffer_truncated 信号
 5. 取消与完成竞争的原子终态锁（先入终态者胜出，不被覆写）
@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated, Any, TypedDict
@@ -22,14 +21,16 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, BaseMessage
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
 from engram.backend.agents.config.loader import load_config
 from engram.backend.agents.runtime.checkpointer import get_checkpointer, reset_checkpointer
 from engram.backend.agents.runtime.run_manager import RunManager
-from engram.backend.agents.runtime.run_store import SqliteRunStore, build_run_store
+from engram.backend.agents.runtime.run_store import InMemoryRunStore, build_run_store
 from engram.backend.app.gateway.main import create_app
+from engram.backend.app.gateway.session_store import InMemorySessionStore
 from engram.backend.app.gateway.stream_buffer import RunStreamBuffer
 
 
@@ -128,9 +129,7 @@ def _parse_sse(text: str) -> list[dict[str, Any]]:
 @pytest.fixture(autouse=True)
 def _clean_env_and_cp(monkeypatch):
     reset_checkpointer()
-    monkeypatch.delenv("ENGRAM_CHECKPOINT_DSN", raising=False)
     monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
     monkeypatch.delenv("ENGRAM_GATEWAY_AUTH_TOKEN", raising=False)
     monkeypatch.delenv("ENGRAM_GATEWAY_HOST", raising=False)
     yield
@@ -143,13 +142,12 @@ def _clean_env_and_cp(monkeypatch):
 
 
 class TestAuthBoundary:
-    def test_non_loopback_without_token_is_fail_closed_401(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(tmp_path / "gw.db"))
-        monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", str(tmp_path / "cp.db"))
+    def test_non_loopback_without_token_is_fail_closed_401(self, tmp_path, in_memory_gateway_stores):
         app = create_app(
             runtime_factory=lambda: _build_stub_runtime(tmp_path / "logs"),
             bind_host="0.0.0.0",
             auth_token="",
+            **in_memory_gateway_stores,
         )
         with TestClient(app) as client:
             health = client.get("/health")
@@ -164,14 +162,13 @@ class TestAuthBoundary:
             assert r.status_code == 401
             assert r.json()["code"] == "unauthorized"
 
-    def test_non_loopback_with_token_requires_matching_bearer(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(tmp_path / "gw.db"))
-        monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", str(tmp_path / "cp.db"))
+    def test_non_loopback_with_token_requires_matching_bearer(self, tmp_path, in_memory_gateway_stores):
         secret = "tok-super-secret-256bit"
         app = create_app(
             runtime_factory=lambda: _build_stub_runtime(tmp_path / "logs"),
             bind_host="0.0.0.0",
             auth_token=secret,
+            **in_memory_gateway_stores,
         )
         with TestClient(app) as client:
             assert client.get("/health").status_code == 200
@@ -187,14 +184,13 @@ class TestAuthBoundary:
             assert secret not in ok.text
             assert secret not in client.get("/health").text
 
-    def test_loopback_with_token_enforces_bearer(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(tmp_path / "gw.db"))
-        monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", str(tmp_path / "cp.db"))
+    def test_loopback_with_token_enforces_bearer(self, tmp_path, in_memory_gateway_stores):
         secret = "loopback-instance-token"
         app = create_app(
             runtime_factory=lambda: _build_stub_runtime(tmp_path / "logs"),
             bind_host="127.0.0.1",
             auth_token=secret,
+            **in_memory_gateway_stores,
         )
         with TestClient(app) as client:
             assert client.get("/sessions").status_code == 401
@@ -202,7 +198,9 @@ class TestAuthBoundary:
                 "/sessions", headers={"Authorization": f"Bearer {secret}"}
             ).status_code == 200
 
-    def test_compose_and_bare_uvicorn_0_0_0_0_cannot_bypass_auth(self, tmp_path, monkeypatch):
+    def test_compose_and_bare_uvicorn_0_0_0_0_cannot_bypass_auth(
+        self, tmp_path, monkeypatch, in_memory_gateway_stores
+    ):
         """验证 Compose 入口配置与裸 uvicorn --host 0.0.0.0（未设 ENGRAM_GATEWAY_HOST）均 Fail-closed 401。"""
         import yaml
         from engram.backend.app.gateway.auth import resolve_auth_config
@@ -239,12 +237,11 @@ class TestAuthBoundary:
 
         # 4. 纵深防御：即使 app 配置为 127.0.0.1 且无 token，若 ASGI scope 实际监听 0.0.0.0，
         # 中间件依然拒绝所有非 /health 请求返回 401
-        monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(tmp_path / "gw.db"))
-        monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", str(tmp_path / "cp.db"))
         app = create_app(
             runtime_factory=lambda: _build_stub_runtime(tmp_path / "logs"),
             bind_host="127.0.0.1",
             auth_token="",
+            **in_memory_gateway_stores,
         )
 
         async def _check_scope():
@@ -261,35 +258,37 @@ class TestAuthBoundary:
 
 
 # ---------------------------------------------------------------------------
-# 2. SqliteRunStore 约束 & PG 故障绝不静默降级
+# 2. RunStore 契约：缺失 DSN 报错 & PG 故障绝不静默降级
 # ---------------------------------------------------------------------------
 
 
 class TestRunStoreContracts:
-    def test_sqlite_run_store_pragmas_and_bak_before_migration(self, tmp_path):
-        db = tmp_path / "gateway.db"
-        # 模拟遗留 v0 数据库（已有表但 user_version == 0）
-        conn = sqlite3.connect(str(db))
-        conn.execute("CREATE TABLE legacy_marker (id INTEGER PRIMARY KEY)")
-        conn.commit()
-        conn.close()
+    def test_build_run_store_requires_pg_dsn(self, monkeypatch):
+        monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
+        with pytest.raises(RuntimeError, match="ENGRAM_PG_DSN"):
+            build_run_store()
 
-        store = SqliteRunStore(db)
-        try:
-            assert store._conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
-            assert store._conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
-            assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 1
-        finally:
-            store.close()
-
-        # 升级迁移前自动生成 .bak 备份
-        assert (tmp_path / "gateway.db.bak").is_file()
-        assert (tmp_path / "gateway.db.v0.bak").is_file()
-
-    def test_pg_unreachable_never_falls_back_to_sqlite(self):
-        # 显式配置不可达 PG DSN 时直接报错，绝不静默返回 SqliteRunStore
+    def test_pg_unreachable_never_falls_back(self):
         with pytest.raises(Exception):
             build_run_store(pg_dsn="postgresql://invalid:invalid@127.0.0.1:1/nonexistent?connect_timeout=1")
+
+    def test_pg_run_store_roundtrip_and_stale_heal(self, pg_pool):
+        store = build_run_store(pool=pg_pool)
+        store.upsert({
+            "run_id": "run-pg-1",
+            "thread_id": "th-1",
+            "user_id": "u1",
+            "status": "running",
+            "created_at": "2026-12-04T10:00:00+08:00",
+            "updated_at": "2026-12-04T10:00:01+08:00",
+            "started_at": "2026-12-04T10:00:01+08:00",
+        })
+        healed = store.mark_stale_running_as_error("gateway_restarted")
+        assert healed == 1
+        rec = store.get_run("run-pg-1")
+        assert rec is not None
+        assert rec["status"] == "error"
+        assert rec["error"] == "gateway_restarted"
 
 
 # ---------------------------------------------------------------------------
@@ -298,12 +297,11 @@ class TestRunStoreContracts:
 
 
 class TestStreamAndRecovery:
-    def test_sse_monotonic_seq_and_last_event_id_replay(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(tmp_path / "gw.db"))
-        monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", str(tmp_path / "cp.db"))
+    def test_sse_monotonic_seq_and_last_event_id_replay(self, tmp_path, in_memory_gateway_stores):
         app = create_app(
             runtime_factory=lambda: _build_stub_runtime(tmp_path / "logs", reply_text="reply"),
             auth_token="t1",
+            **in_memory_gateway_stores,
         )
         headers = {"Authorization": "Bearer t1"}
         with TestClient(app) as client:
@@ -384,10 +382,7 @@ class TestStreamAndRecovery:
 
         asyncio.run(_scenario())
 
-    def test_concurrent_conflict_409_and_idempotency_attach(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(tmp_path / "gw.db"))
-        monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", str(tmp_path / "cp.db"))
-
+    def test_concurrent_conflict_409_and_idempotency_attach(self, tmp_path, in_memory_gateway_stores):
         async def _scenario():
             started = asyncio.Event()
             gate = asyncio.Event()
@@ -399,6 +394,7 @@ class TestStreamAndRecovery:
                     gate_event=gate,
                 ),
                 auth_token="tok",
+                **in_memory_gateway_stores,
             )
             headers = {"Authorization": "Bearer tok"}
             async with app.router.lifespan_context(app):
@@ -443,10 +439,7 @@ class TestStreamAndRecovery:
 
         asyncio.run(_scenario())
 
-    def test_cancel_beats_completion_atomic_terminal_lock(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(tmp_path / "gw.db"))
-        monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", str(tmp_path / "cp.db"))
-
+    def test_cancel_beats_completion_atomic_terminal_lock(self, tmp_path, in_memory_gateway_stores):
         async def _scenario():
             started = asyncio.Event()
             gate = asyncio.Event()
@@ -458,6 +451,7 @@ class TestStreamAndRecovery:
                     gate_event=gate,
                 ),
                 auth_token="tok",
+                **in_memory_gateway_stores,
             )
             headers = {"Authorization": "Bearer tok"}
             async with app.router.lifespan_context(app):
@@ -505,19 +499,21 @@ class TestStreamAndRecovery:
 
 class TestGatewayRestartRecovery:
     def test_restart_recovers_sessions_messages_runs_and_heals_stale_running(
-        self, tmp_path, monkeypatch
+        self, tmp_path
     ):
-        gw_db = tmp_path / "gateway.db"
-        cp_db = tmp_path / "checkpoints.db"
         logs_root = tmp_path / "logs"
-        monkeypatch.setenv("ENGRAM_GATEWAY_DB", str(gw_db))
-        monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", str(cp_db))
         headers = {"Authorization": "Bearer restart-tok"}
+        shared_cp = InMemorySaver()
+        shared_sessions = InMemorySessionStore()
+        shared_runs = InMemoryRunStore()
 
         # --- 进程 1：创建会话、完成一轮 SSE research，并写入一条模拟崩溃遗留的 running 记录 ---
         app1 = create_app(
             runtime_factory=lambda: _build_stub_runtime(logs_root, reply_text="persisted-answer"),
             auth_token="restart-tok",
+            checkpointer_override=shared_cp,
+            session_store_override=shared_sessions,
+            run_store_override=shared_runs,
         )
         with TestClient(app1) as c1:
             sess = c1.post("/sessions", json={"user_id": "alice"}, headers=headers).json()
@@ -543,11 +539,14 @@ class TestGatewayRestartRecovery:
                 "started_at": "2026-12-04T10:00:01+08:00",
             })
 
-        # --- 进程 2（模拟完整重启）：全新 create_app，共享同一 SQLite DB 与 Checkpoint DB ---
+        # --- 进程 2（模拟完整重启）：全新 create_app，共享同一持久化存储 ---
         reset_checkpointer()
         app2 = create_app(
             runtime_factory=lambda: _build_stub_runtime(logs_root, reply_text="after-restart"),
             auth_token="restart-tok",
+            checkpointer_override=shared_cp,
+            session_store_override=shared_sessions,
+            run_store_override=shared_runs,
         )
         with TestClient(app2) as c2:
             # 1. Session 完整恢复
@@ -583,24 +582,17 @@ class TestGatewayRestartRecovery:
             assert frames[0]["data"]["action"] == "reload_from_snapshot"
 
     def test_pg_restart_recovers_sessions_messages_runs_and_heals_stale_running(
-        self, tmp_path, monkeypatch
+        self, tmp_path, pg_isolated_dsn, monkeypatch
     ):
         """真实 Postgres 端到端恢复测试（需 ENGRAM_TEST_PG_DSN）：
         验证 PGSessionStore + PGRunStore + AsyncPostgresSaver 跨网关重启完整恢复与自愈。"""
-        import os
         import uuid
-
-        pg_dsn = os.environ.get("ENGRAM_TEST_PG_DSN", "").strip()
-        if not pg_dsn:
-            pytest.skip("ENGRAM_TEST_PG_DSN not set; live Postgres required")
 
         from engram.backend.app.gateway.entry import ensure_compatible_loop_policy
         from engram.backend.app.gateway.session_store import PGSessionStore
 
         ensure_compatible_loop_policy()
-        monkeypatch.setenv("ENGRAM_CHECKPOINT_DSN", pg_dsn)
-        monkeypatch.setenv("ENGRAM_RUNS_PG_DSN", pg_dsn)
-        monkeypatch.delenv("ENGRAM_GATEWAY_DB", raising=False)
+        monkeypatch.setenv("ENGRAM_PG_DSN", pg_isolated_dsn)
 
         logs_root = tmp_path / "pg_logs"
         headers = {"Authorization": "Bearer pg-restart-tok"}
@@ -672,16 +664,11 @@ class TestGatewayRestartRecovery:
                     assert runs[crashed_run_id]["status"] == "error"
                     assert runs[crashed_run_id]["error"] == "gateway_restarted"
 
-                    # 清理测试产生的 session
                     assert (await c2.delete(f"/sessions/{created_sid}")).status_code == 204
 
-            # 清理测试产生的 runs 记录
-            import psycopg
+        try:
+            from asyncio import SelectorEventLoop
 
-            with psycopg.connect(pg_dsn, autocommit=True) as conn:
-                conn.execute(
-                    "DELETE FROM runs WHERE run_id = ANY(%s)",
-                    ([r for r in (created_run_id, crashed_run_id) if r],),
-                )
-
-        asyncio.run(_run_pg_e2e())
+            asyncio.run(_run_pg_e2e(), loop_factory=SelectorEventLoop)
+        except TypeError:
+            asyncio.run(_run_pg_e2e())

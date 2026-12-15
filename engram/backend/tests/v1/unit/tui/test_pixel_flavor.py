@@ -63,7 +63,7 @@ def test_theme_brutalist_accents_zero_aurora() -> None:
 def test_banner_colors_brutalist() -> None:
     assert banner._LETTER_COLOR == "#F2F2EE"
     assert banner._SHADOW_COLOR == "#3A3F47"
-    assert banner._ACCENT_COLOR == "#EA580C"
+    assert not hasattr(banner, "_ACCENT_COLOR")
 
 
 # ── side_panel Brutalist Spec Sheet 词法 ──────────────────────

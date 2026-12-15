@@ -10,6 +10,7 @@ from langchain_core.tools import BaseTool
 
 from engram.backend.agents.agent_tools.mcp_metadata import tag_mcp_tool
 from engram.backend.agents.capabilities.registry import CapabilityRegistry
+from engram.backend.agents.multiagent.metrics import InMemoryMultiAgentMetricsStore
 from engram.backend.app.bootstrap import _filter_registry_for_subagent, bootstrap_runtime
 
 
@@ -101,7 +102,6 @@ def test_bootstrap_subagent_factory_tracks_runtime_switches_and_tool_groups(
     monkeypatch.setenv("ENGRAM_SKILL_ENABLED", "false")
     monkeypatch.setenv("ENGRAM_MULTIAGENT_ENABLED", "true")
     monkeypatch.setenv("ENGRAM_MULTIAGENT_SPECIALISTS", "subagent")
-    monkeypatch.setenv("ENGRAM_MULTIAGENT_DB_PATH", str(tmp_path / "ma.db"))
     monkeypatch.setenv("ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS", "core")
     monkeypatch.setenv("ENGRAM_LOGS_ROOT", str(tmp_path / "logs"))
 
@@ -123,6 +123,9 @@ def test_bootstrap_subagent_factory_tracks_runtime_switches_and_tool_groups(
     ), patch(
         "engram.backend.agents.leader.factory.create_agent",
         side_effect=_fake_create_agent,
+    ), patch(
+        "engram.backend.agents.multiagent.bootstrap.MultiAgentMetricsStore",
+        side_effect=lambda *a, **kw: InMemoryMultiAgentMetricsStore(),
     ):
         runtime = bootstrap_runtime(expert_mode=False, provider="deepseek", model="m1")
         assert runtime.multiagent_config is not None
@@ -183,7 +186,6 @@ def test_bootstrap_subagent_factory_picks_up_mcp_reload_when_mcp_group_enabled(
     monkeypatch.setenv("ENGRAM_SKILL_ENABLED", "false")
     monkeypatch.setenv("ENGRAM_MULTIAGENT_ENABLED", "true")
     monkeypatch.setenv("ENGRAM_MULTIAGENT_SPECIALISTS", "subagent")
-    monkeypatch.setenv("ENGRAM_MULTIAGENT_DB_PATH", str(tmp_path / "ma_mcp.db"))
     monkeypatch.setenv("ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS", "core,mcp")
     monkeypatch.setenv("ENGRAM_LOGS_ROOT", str(tmp_path / "logs"))
 
@@ -202,6 +204,9 @@ def test_bootstrap_subagent_factory_picks_up_mcp_reload_when_mcp_group_enabled(
     ), patch(
         "engram.backend.agents.leader.factory.create_agent",
         side_effect=_fake_create_agent,
+    ), patch(
+        "engram.backend.agents.multiagent.bootstrap.MultiAgentMetricsStore",
+        side_effect=lambda *a, **kw: InMemoryMultiAgentMetricsStore(),
     ):
         runtime = bootstrap_runtime(expert_mode=False, provider="deepseek", model="m1")
         sub_spec = runtime.multiagent_setup.specialist_registry.get("subagent")
@@ -231,7 +236,6 @@ def test_bootstrap_subagent_factory_mounts_pi_but_never_subagent_or_verifier(
     monkeypatch.setenv("ENGRAM_SKILL_ENABLED", "false")
     monkeypatch.setenv("ENGRAM_MULTIAGENT_ENABLED", "true")
     monkeypatch.setenv("ENGRAM_MULTIAGENT_SPECIALISTS", "subagent,pi")
-    monkeypatch.setenv("ENGRAM_MULTIAGENT_DB_PATH", str(tmp_path / "ma_pi.db"))
     monkeypatch.setenv("ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS", "core")
     monkeypatch.setenv("ENGRAM_LOGS_ROOT", str(tmp_path / "logs"))
 
@@ -270,6 +274,9 @@ def test_bootstrap_subagent_factory_mounts_pi_but_never_subagent_or_verifier(
     ), patch(
         "engram.backend.agents.multiagent.credentials.pi_credential.PiCredentialProvider.get_credential",
         return_value=fake_cred,
+    ), patch(
+        "engram.backend.agents.multiagent.bootstrap.MultiAgentMetricsStore",
+        side_effect=lambda *a, **kw: InMemoryMultiAgentMetricsStore(),
     ):
         runtime = bootstrap_runtime(expert_mode=True, provider="deepseek", model="m1")
         lead_call = captured_create_calls[-1]

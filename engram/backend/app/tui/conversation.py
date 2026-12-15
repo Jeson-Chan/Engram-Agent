@@ -1,11 +1,6 @@
 """ConversationLog — 可滚动对话区 Widget（textual RichLog）。
 
 渲染 StreamEvent → rich renderable，写入 RichLog 自动滚动。
-Thought 折叠 + 计时逻辑与 ``app/cli/stream_handler.py`` 的 StreamRenderer 一致，
-但输出目标是 RichLog.write() 而非 console.print()。
-
-复用 ``stream_handler`` 的 ``_tool_color`` / ``_truncate_args`` / ``_result_summary``
-helper，避免逻辑重复——TUI 与 CLI 渲染口径完全一致。
 """
 
 from __future__ import annotations
@@ -25,13 +20,24 @@ from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import RichLog
 
-from engram.backend.app.cli.stream_handler import (
-    _result_summary,
-    _truncate_args,
-)
 from engram.backend.app.i18n import t
 from engram.backend.app.schemas.stream_events import StreamEvent
 from engram.backend.app.tui import theme
+
+
+def _truncate_args(args: dict | None) -> str:
+    if not args:
+        return ""
+    items = [f"{k}={str(v)[:50]}" for k, v in args.items() if k != "type"]
+    return ", ".join(items)[:120]
+
+
+def _result_summary(result: str | None) -> str:
+    if not result:
+        return "ok"
+    if len(result) <= 80:
+        return result
+    return result[:77] + "..."
 
 # 仅左侧重竖条的 box——Industrial Brutalism 混凝土底 + 安全橙重型左框线（┃）。
 _LEFT_BAR = Box(

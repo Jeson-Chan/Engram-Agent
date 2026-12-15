@@ -14,8 +14,8 @@ from engram.backend.agents.multiagent.metrics import (
 
 
 @pytest.fixture
-def store(tmp_path):
-    return MultiAgentMetricsStore(str(tmp_path / "test.db"))
+def store(pg_pool):
+    return MultiAgentMetricsStore(pool=pg_pool)
 
 
 # ---------------------------------------------------------------------------
@@ -190,40 +190,35 @@ def test_health_check_empty(store):
 # ---------------------------------------------------------------------------
 
 
-def test_schema_migration_creates_tables(tmp_path):
-    db_path = str(tmp_path / "multiagent.db")
-    MultiAgentMetricsStore(db_path)
+def test_schema_migration_creates_tables(pg_pool):
+    MultiAgentMetricsStore(pool=pg_pool)
 
-    import sqlite3
-    conn = sqlite3.connect(db_path)
-    tables = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table'"
-    ).fetchall()
-    conn.close()
+    with pg_pool.connection() as conn:
+        tables = conn.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()"
+        ).fetchall()
 
     table_names = [t[0] for t in tables]
     assert "specialist_records" in table_names
     assert "specialist_judgments" in table_names
 
 
-def test_schema_migration_sets_user_version(tmp_path):
-    db_path = str(tmp_path / "multiagent.db")
-    MultiAgentMetricsStore(db_path)
+def test_schema_migration_sets_user_version(pg_pool):
+    from engram.backend.agents.runtime.pg_pool import get_component_schema_version
 
-    import sqlite3
-    conn = sqlite3.connect(db_path)
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    conn.close()
+    MultiAgentMetricsStore(pool=pg_pool)
+
+    with pg_pool.connection() as conn:
+        version = get_component_schema_version(conn, "multiagent")
 
     assert version == 3  # L3 schema upgrade (v2 -> v3)
 
 
-def test_idempotent_init(tmp_path):
-    db_path = str(tmp_path / "multiagent.db")
-    store1 = MultiAgentMetricsStore(db_path)
+def test_idempotent_init(pg_pool):
+    store1 = MultiAgentMetricsStore(pool=pg_pool)
     store1.record_selection("codex")
 
-    store2 = MultiAgentMetricsStore(db_path)
+    store2 = MultiAgentMetricsStore(pool=pg_pool)
     m = store2.get_metrics("codex")
     assert m is not None
     assert m.total_selections == 1

@@ -25,7 +25,6 @@ from engram.backend.agents.skill.config import (
 # 所有 ENGRAM_SKILL_* 环境变量名
 _SKILL_ENV_KEYS = [
     "ENGRAM_SKILL_ENABLED",
-    "ENGRAM_SKILL_DB_PATH",
     "ENGRAM_SKILL_DIRS",
     "ENGRAM_SKILL_MAX_INJECT",
     "ENGRAM_SKILL_QUALITY_THRESHOLD",
@@ -44,7 +43,7 @@ class TestSkillConfigDefaults:
     def test_default_values(self):
         cfg = SkillConfig()
         assert cfg.enabled is False
-        assert cfg.db_path == ".engram/skills.db"
+        assert cfg.cooldown_path == ".engram/skills.cooldown.json"
         assert cfg.skill_dirs == ("skills/",)
         assert cfg.max_inject == 3
         assert cfg.quality_threshold == 0.3
@@ -59,10 +58,10 @@ class TestSkillConfigFrozen:
         with pytest.raises(dataclasses.FrozenInstanceError):
             cfg.enabled = False  # type: ignore[misc]
 
-    def test_modify_db_path_raises_frozen(self):
+    def test_modify_cooldown_path_raises_frozen(self):
         cfg = SkillConfig()
         with pytest.raises(dataclasses.FrozenInstanceError):
-            cfg.db_path = "other.db"  # type: ignore[misc]
+            cfg.cooldown_path = "other.json"  # type: ignore[misc]
 
     def test_modify_max_inject_raises_frozen(self):
         cfg = SkillConfig()
@@ -78,8 +77,8 @@ class TestLoadSkillConfigNoEnv:
         cfg = load_skill_config()
         assert cfg.enabled is False
         # load_skill_config 锚定相对路径到项目根（CWD 无关），dataclass 默认值仍相对
-        assert cfg.db_path == _anchor(".engram/skills.db")
-        assert Path(cfg.db_path).is_absolute()
+        assert cfg.cooldown_path == _anchor(".engram/skills.cooldown.json")
+        assert Path(cfg.cooldown_path).is_absolute()
         assert cfg.skill_dirs == (_anchor("skills"),)
         assert all(Path(d).is_absolute() for d in cfg.skill_dirs)
         assert cfg.max_inject == 3
@@ -185,14 +184,3 @@ class TestLoadSkillConfigMinSelections:
         monkeypatch.setenv("ENGRAM_SKILL_MIN_SELECTIONS", "xyz")
         cfg = load_skill_config()
         assert cfg.min_selections == 5
-
-
-class TestLoadSkillConfigDbPath:
-    """Scenario: ENGRAM_SKILL_DB_PATH 覆盖"""
-
-    def test_db_path_override(self, monkeypatch):
-        _clear_skill_env(monkeypatch)
-        monkeypatch.setenv("ENGRAM_SKILL_DB_PATH", "custom/skills.db")
-        cfg = load_skill_config()
-        assert cfg.db_path == _anchor("custom/skills.db")
-        assert Path(cfg.db_path).is_absolute()

@@ -1,24 +1,16 @@
-"""command_completer — ``/`` 命令补全（CLI prompt_toolkit + TUI 浮层共用）。
+"""command_completer — ``/`` 命令补全候选规则（供 TUI 补全浮层使用）。
 
-共享候选规则（command-completion D2，两端同构）：
+候选规则：
 - 命令名位（``/`` 开头、无空格）→ 注册表命令名前缀过滤（带描述）
 - ``/skill <arg>`` → 子命令（无参组/带参组，单一来源）优先，无命中补 skill 名
 - ``/model <arg>`` → provider 列表
 - ``/effort <arg>`` → off/low/medium/high
 - ``/prompt <arg>`` → list/show/reload
 - 其他命令参数位 → 无候选
-
-CLI 用 ``SlashCommandCompleter`` 包装为 prompt_toolkit Completion；
-TUI 用 ``completion_candidates`` 直接驱动补全浮层。
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Any
-
-from prompt_toolkit.completion import Completer, Completion
-from prompt_toolkit.document import Document
 
 from engram.backend.app.cli.registry import CommandRegistry, CommandSpec
 from engram.backend.app.i18n import t
@@ -56,8 +48,7 @@ class CompletionCandidate:
     """一条补全候选：text = 待补全词，meta = 展示用说明。
 
     ``insertable=False`` 是纯展示提示（``/rounds``、``/window`` 的 ``<n>``）：
-    TUI 浮层可用于提示取值，但 Enter/Tab 不得把它写进输入框；CLI 端
-    prompt_toolkit 没有纯展示补全的概念，直接跳过。
+    TUI 浮层可用于提示取值，但 Enter/Tab 不得把它写进输入框。
     """
 
     text: str
@@ -295,55 +286,3 @@ def completion_candidates(
         return []
 
     return []
-
-
-class SlashCommandCompleter(Completer):
-    """prompt_toolkit 适配层：共享 ``completion_candidates`` 驱动 CLI 补全。"""
-
-    def __init__(
-        self,
-        registry: CommandRegistry,
-        skill_provider: Callable[[], list[str]] | None = None,
-        provider_provider: Callable[[], list[str]] | None = None,
-        mode_provider: Callable[[], str] | None = None,
-    ) -> None:
-        self._registry = registry
-        self._skill_provider = skill_provider
-        self._provider_provider = provider_provider
-        self._mode_provider = mode_provider
-
-    def get_completions(self, document: Document, complete_event: Any) -> Iterator[Completion]:
-        def _safe(fn: Callable[[], list[str]] | None) -> list[str]:
-            if fn is None:
-                return []
-            try:
-                return fn() or []
-            except Exception:
-                return []
-
-        expert_mode: bool | None = None
-        if self._mode_provider is not None:
-            try:
-                expert_mode = self._mode_provider() == "expert"
-            except Exception:
-                expert_mode = None
-
-        candidates = completion_candidates(
-            document.text_before_cursor,
-            self._registry,
-            skill_names=_safe(self._skill_provider),
-            providers=_safe(self._provider_provider),
-            expert_mode=expert_mode,
-        )
-        if not candidates:
-            return
-        word = document.get_word_before_cursor(WORD=True)
-        for c in candidates:
-            if not c.insertable:
-                continue
-            yield Completion(
-                text=c.text,
-                start_position=-len(word),
-                display=c.text,
-                display_meta=c.meta,
-            )

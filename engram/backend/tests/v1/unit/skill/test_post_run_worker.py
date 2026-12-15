@@ -10,6 +10,7 @@ from engram.backend.agents.skill.eval.analyzers.skill_judgment_analyzer import (
     SkillJudgmentAnalyzer,
 )
 from engram.backend.agents.skill.eval.analyzers.task_quality_judge import TaskQualityJudge
+from engram.backend.agents.skill.store import InMemorySkillStore
 from engram.backend.agents.skill.types import SkillLineage, SkillRecord
 from engram.backend.agents.skill.worker import SkillPostRunTask, SkillPostRunWorker
 
@@ -47,13 +48,13 @@ def test_post_run_worker_runs_eval_avoids_double_count_and_triggers_cycle(tmp_pa
     (tmp_path / "skills").mkdir()
     cfg = SkillConfig(
         enabled=True,
-        db_path=str(tmp_path / "skills.db"),
+        cooldown_path=str(tmp_path / "skills.cooldown.json"),
         skill_dirs=(str(tmp_path / "skills"),),
         include_builtin=False,
         evolve_enabled=True,
         eval_config=SkillEvalConfig(enabled=True),
     )
-    mgr = SkillManager(cfg)
+    mgr = SkillManager(cfg, store=InMemorySkillStore())
     mgr.store.register(SkillRecord(
         skill_id="tool_s__imp", name="tool_s", path="/p1", content_hash="h1",
         lineage=SkillLineage(origin="IMPORTED"), allowed_tools=("web_search",),
@@ -113,13 +114,13 @@ def test_post_run_worker_and_metrics_skip_background_evolve_when_evolve_disabled
     (tmp_path / "skills").mkdir()
     cfg = SkillConfig(
         enabled=True,
-        db_path=str(tmp_path / "skills.db"),
+        cooldown_path=str(tmp_path / "skills.cooldown.json"),
         skill_dirs=(str(tmp_path / "skills"),),
         include_builtin=False,
         evolve_enabled=False,
         eval_config=SkillEvalConfig(enabled=True),
     )
-    mgr = SkillManager(cfg)
+    mgr = SkillManager(cfg, store=InMemorySkillStore())
     evo = _FakeEvoMgr()
     mgr.set_evolution_manager(evo)
     llm = _MockEvalLLM()

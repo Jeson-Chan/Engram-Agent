@@ -114,11 +114,11 @@ GUIDE_STEPS: tuple[GuideStep, ...] = (
         input_fields=(
             GuideField("ENGRAM_REDIS_URL", "Redis URL（留空=不启用热层）",
                        default=DEFAULT_REDIS_URL),
-            GuideField("ENGRAM_MEMORY_PG_DSN", "Postgres DSN（留空=不启用冷层）",
+            GuideField("ENGRAM_PG_DSN", "Postgres DSN（核心持久层连接串）",
                        default=DEFAULT_PG_DSN),
         ),
         extra_probe_keys=("redis", "pg"),
-        extra_write_keys=(("ENGRAM_REDIS_URL", ""), ("ENGRAM_MEMORY_PG_DSN", "")),
+        extra_write_keys=(("ENGRAM_REDIS_URL", ""), ("ENGRAM_PG_DSN", "")),
     ),
     GuideStep(
         key="memory", title="长期记忆",

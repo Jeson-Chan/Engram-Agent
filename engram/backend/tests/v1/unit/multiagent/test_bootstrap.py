@@ -14,6 +14,7 @@ from engram.backend.agents.multiagent.config import (
     STARTUP_ONLY_FIELDS,
     load_multiagent_config,
 )
+from engram.backend.agents.multiagent.metrics import InMemoryMultiAgentMetricsStore
 
 
 # ---------------------------------------------------------------------------
@@ -64,7 +65,7 @@ def test_config_frozen():
 def test_startup_only_fields():
     assert "enabled" in STARTUP_ONLY_FIELDS
     assert "specialists_use" in STARTUP_ONLY_FIELDS
-    assert "metrics_db_path" in STARTUP_ONLY_FIELDS
+    assert "metrics_db_path" not in STARTUP_ONLY_FIELDS
 
 
 def test_load_config_enabled_by_default(monkeypatch):
@@ -105,29 +106,27 @@ def test_setup_disabled_is_empty_setup():
 # ---------------------------------------------------------------------------
 
 
-def test_setup_enabled_creates_metrics_and_middleware(tmp_path):
+def test_setup_enabled_creates_metrics_and_middleware():
     config = MultiAgentConfig(
         enabled=True,
         specialists_use=(),
-        metrics_db_path=str(tmp_path / "test.db"),
     )
-    setup = setup_multiagent(config)
+    setup = setup_multiagent(config, metrics_store=InMemoryMultiAgentMetricsStore())
     assert setup.metrics_store is not None
     assert setup.orchestration_middleware is not None
     assert setup.specialist_registry is not None
 
 
-def test_setup_enabled_no_specialists_no_tools(tmp_path):
+def test_setup_enabled_no_specialists_no_tools():
     config = MultiAgentConfig(
         enabled=True,
         specialists_use=(),
-        metrics_db_path=str(tmp_path / "test.db"),
     )
-    setup = setup_multiagent(config)
+    setup = setup_multiagent(config, metrics_store=InMemoryMultiAgentMetricsStore())
     assert setup.specialist_tools == ()
 
 
-def test_setup_credential_missing_disables_specialist(tmp_path, monkeypatch):
+def test_setup_credential_missing_disables_specialist(monkeypatch):
     """codex/claude credential missing → specialist disabled."""
     monkeypatch.delenv("CODEX_AUTH_PATH", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_CREDENTIALS_PATH", raising=False)
@@ -137,37 +136,38 @@ def test_setup_credential_missing_disables_specialist(tmp_path, monkeypatch):
     config = MultiAgentConfig(
         enabled=True,
         specialists_use=("codex", "claude"),
-        metrics_db_path=str(tmp_path / "test.db"),
     )
-    setup = setup_multiagent(config)
+    setup = setup_multiagent(config, metrics_store=InMemoryMultiAgentMetricsStore())
     # No tools generated (credentials missing)
     assert len(setup.specialist_tools) == 0
     # Registry empty (no specialists registered)
     assert len(setup.specialist_registry) == 0
 
 
-def test_setup_subagent_no_credential_needed(tmp_path):
+def test_setup_subagent_no_credential_needed():
     """subagent doesn't need credentials."""
     config = MultiAgentConfig(
         enabled=True,
         specialists_use=("subagent",),
-        metrics_db_path=str(tmp_path / "test.db"),
     )
-    setup = setup_multiagent(config)
+    setup = setup_multiagent(config, metrics_store=InMemoryMultiAgentMetricsStore())
     assert len(setup.specialist_tools) == 1
     assert setup.specialist_tools[0].name == "delegate_to_subagent"
     assert len(setup.specialist_registry) == 1
 
 
-def test_setup_subagent_with_agent_factory(tmp_path):
+def test_setup_subagent_with_agent_factory():
     mock_factory = MagicMock(return_value=MagicMock())
     config = MultiAgentConfig(
         enabled=True,
         specialists_use=("subagent",),
         max_concurrent=4,
-        metrics_db_path=str(tmp_path / "test.db"),
     )
-    setup = setup_multiagent(config, agent_factory=mock_factory)
+    setup = setup_multiagent(
+        config,
+        agent_factory=mock_factory,
+        metrics_store=InMemoryMultiAgentMetricsStore(),
+    )
     # subagent specialist → one delegate_to_subagent tool (not two)
     assert len(setup.specialist_tools) == 1
     assert setup.specialist_tools[0].name == "delegate_to_subagent"
@@ -177,26 +177,28 @@ def test_setup_subagent_with_agent_factory(tmp_path):
     assert sub_spec._runtime._max_concurrent == 4
 
 
-def test_setup_standalone_subagent_passes_max_concurrent(tmp_path):
+def test_setup_standalone_subagent_passes_max_concurrent():
     mock_factory = MagicMock(return_value=MagicMock())
     config = MultiAgentConfig(
         enabled=True,
         specialists_use=(),
         max_concurrent=5,
-        metrics_db_path=str(tmp_path / "test.db"),
     )
-    setup = setup_multiagent(config, agent_factory=mock_factory)
+    setup = setup_multiagent(
+        config,
+        agent_factory=mock_factory,
+        metrics_store=InMemoryMultiAgentMetricsStore(),
+    )
     assert setup.subagent_provider is not None
     assert setup.subagent_provider._max_concurrent == 5
 
 
-def test_setup_unknown_specialist_skipped(tmp_path):
+def test_setup_unknown_specialist_skipped():
     config = MultiAgentConfig(
         enabled=True,
         specialists_use=("unknown_specialist",),
-        metrics_db_path=str(tmp_path / "test.db"),
     )
-    setup = setup_multiagent(config)
+    setup = setup_multiagent(config, metrics_store=InMemoryMultiAgentMetricsStore())
     assert len(setup.specialist_tools) == 0
     assert len(setup.specialist_registry) == 0
 

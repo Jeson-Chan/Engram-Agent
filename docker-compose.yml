@@ -3,9 +3,8 @@
 # 用法:
 #   docker compose up -d                       # 默认：Gateway-First 网关(8000) + postgres + redis + 巩固 worker
 #   docker compose run --rm agent              # 容器内 TUI 交互（经由 http://gateway:8000 连接）
-#   docker compose run --rm agent cli          # 传统 CLI 滚动模式
 #   docker compose run --rm agent run "问题"   # 单次研究
-#   engram --gateway-url http://127.0.0.1:8000 # 宿主机 TUI/CLI 直接连接容器网关
+#   engram --gateway-url http://127.0.0.1:8000 # 宿主机 TUI 直接连接容器网关
 #
 # 配置:
 #   1. 推荐先在宿主机运行 `engram init` 生成 .env（密钥 + MCP/沙箱授权开关）
@@ -14,7 +13,7 @@
 #      - 未设置非空 Token 时，除 GET /health 外所有端点均返回 401（不硬编码默认密码）。
 #      - 可在 .env 写入 ENGRAM_GATEWAY_AUTH_TOKEN=... 或启动时通过环境变量传入。
 #   3. compose 用户无需在 .env 配置任何 DSN：
-#      ENGRAM_CHECKPOINT_DSN / ENGRAM_REDIS_URL / ENGRAM_MEMORY_PG_DSN
+#      ENGRAM_PG_DSN / ENGRAM_REDIS_URL
 #      均由各服务的 environment: 注入（容器内地址 postgres / redis）。
 #   4. 宿主机连接示例（无需本地重复拉起网关）：
 #      export ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token
@@ -61,12 +60,10 @@ services:
       - ENGRAM_MEMORY_USE=${ENGRAM_MEMORY_USE:-default}
       - ENGRAM_MEMORY_PHASE2_ENABLED=${ENGRAM_MEMORY_PHASE2_ENABLED:-true}
       - ENGRAM_MULTIAGENT_ENABLED=${ENGRAM_MULTIAGENT_ENABLED:-true}
-      # LangGraph 会话状态持久层（issue 05）——指向 compose 内 postgres
-      - ENGRAM_CHECKPOINT_DSN=postgresql://engram:engram@postgres:5432/engram
-      # 记忆热层（issue 06）——指向 compose 内 redis；不设则回退 Markdown 存储
+      # 统一 PostgreSQL 持久层（Checkpoints / Sessions / Runs / Memory / Skills / MultiAgent）
+      - ENGRAM_PG_DSN=postgresql://engram:engram@postgres:5432/engram
+      # 记忆热层（可选）——指向 compose 内 redis
       - ENGRAM_REDIS_URL=redis://redis:6379/0
-      # 记忆冷层（issue 07）——Postgres 全量沉淀；冷热齐备走 TieredMemoryStore
-      - ENGRAM_MEMORY_PG_DSN=postgresql://engram:engram@postgres:5432/engram
     depends_on:
       gateway:
         condition: service_healthy
@@ -82,8 +79,7 @@ services:
       # Docker sandbox 模式：挂载宿主机 docker.sock（Linux/Mac）
       # - /var/run/docker.sock:/var/run/docker.sock
     # 默认无 command，走 ENTRYPOINT 的 engram（TUI 模式）
-    # 覆盖示例: docker compose run --rm agent cli
-    #           docker compose run --rm agent run "研究问题"
+    # 覆盖示例: docker compose run --rm agent run "研究问题"
 
   # 网关服务（Gateway-First FastAPI 执行面 + Swagger）：监听 8000。
   # 统一承载对话/研究 SSE 流、steer/cancel、会话/记忆/MCP/Skill 端点与 /docs。
@@ -115,12 +111,10 @@ services:
       - ENGRAM_MEMORY_USE=${ENGRAM_MEMORY_USE:-default}
       - ENGRAM_MEMORY_PHASE2_ENABLED=${ENGRAM_MEMORY_PHASE2_ENABLED:-true}
       - ENGRAM_MULTIAGENT_ENABLED=${ENGRAM_MULTIAGENT_ENABLED:-true}
-      # 会话状态持久层（issue 05）
-      - ENGRAM_CHECKPOINT_DSN=postgresql://engram:engram@postgres:5432/engram
-      # 记忆热层（issue 06）
+      # 统一 PostgreSQL 持久层（Checkpoints / Sessions / Runs / Memory / Skills / MultiAgent）
+      - ENGRAM_PG_DSN=postgresql://engram:engram@postgres:5432/engram
+      # 记忆热层（可选）
       - ENGRAM_REDIS_URL=redis://redis:6379/0
-      # 记忆冷层（issue 07）
-      - ENGRAM_MEMORY_PG_DSN=postgresql://engram:engram@postgres:5432/engram
     depends_on:
       postgres:
         condition: service_healthy
@@ -137,8 +131,8 @@ services:
       timeout: 5s
       retries: 6
 
-  # Postgres — LangGraph checkpointer 持久层（issue 05）。
-  # agent 通过 ENGRAM_CHECKPOINT_DSN 注入连接；重启后同一会话状态读回。
+  # Postgres — 统一 SQL 持久层（Checkpoints / Sessions / Runs / Memory / Skills / MultiAgent）。
+  # 所有服务通过 ENGRAM_PG_DSN 注入连接；重启后完整恢复全部状态。
   postgres:
     image: postgres:16-alpine
     container_name: engram-postgres
@@ -186,7 +180,7 @@ services:
     environment:
       - ENGRAM_REDIS_URL=redis://redis:6379/0
       - ENGRAM_MEMORY_USE=${ENGRAM_MEMORY_USE:-default}
-      - ENGRAM_MEMORY_PG_DSN=postgresql://engram:engram@postgres:5432/engram
+      - ENGRAM_PG_DSN=postgresql://engram:engram@postgres:5432/engram
     volumes:
       - ./.env:/app/.env
     depends_on:

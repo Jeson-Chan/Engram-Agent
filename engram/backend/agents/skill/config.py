@@ -2,7 +2,7 @@
 
 INVARIANT:
 - ENGRAM_SKILL_ENABLED 缺省 false（opt-in，与 MCP 一致）→ build_skill_manager 返 None，既有行为不影响
-- ENGRAM_SKILL_DB_PATH 缺省 .engram/skills.db，相对项目根
+- Skill 存储统一走 PostgreSQL（ENGRAM_PG_DSN）
 - ENGRAM_SKILL_DIRS 逗号分隔多个扫描目录，缺省 ("skills/",)
 - ENGRAM_SKILL_MAX_INJECT 缺省 3，单轮最多注入 skill 数
 - ENGRAM_SKILL_QUALITY_THRESHOLD 缺省 0.3，quality filter 淘汰阈值
@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 # 项目根——config.py 位于 engram/backend/agents/skill/，parents[4] 即项目根。
-# db_path / skill_dirs 默认相对路径，锚定到项目根后 CWD 无关，避免从非项目根
+# cooldown_path / skill_dirs 默认相对路径，锚定到项目根后 CWD 无关，避免从非项目根
 # 启动时 skill 模块因找不到 skills/ 目录或 .env 被误跳过（与 logs_root 同款处理）。
 _PROJECT_ROOT = Path(__file__).parents[4]
 
@@ -34,14 +34,14 @@ class SkillConfig:
     """Skill 模块顶层配置。
 
     enabled: 是否启用 skill 模块（缺省 false，false 时 build_skill_manager 返 None）
-    db_path: SQLite 路径（相对项目根）
+    cooldown_path: 演化冷却持久化 JSON 路径（相对项目根）
     skill_dirs: skill 扫描目录元组
     max_inject: 单轮最多注入 skill 数
     quality_threshold: quality filter 淘汰阈值（effective_rate < threshold 且 selections >= min）
     min_selections: 淘汰判定最少 selections（anti-loop，给新 skill 数据积累机会）
     """
     enabled: bool = False
-    db_path: str = ".engram/skills.db"
+    cooldown_path: str = ".engram/skills.cooldown.json"
     skill_dirs: tuple[str, ...] = ("skills/",)
     include_builtin: bool = True
     max_inject: int = 3
@@ -83,7 +83,7 @@ def load_skill_config() -> SkillConfig:
     int/float 转换失败时用默认值，不抛异常。
     """
     enabled = os.environ.get("ENGRAM_SKILL_ENABLED", "false").lower() == "true"
-    db_path = _anchor(os.environ.get("ENGRAM_SKILL_DB_PATH", ".engram/skills.db"))
+    cooldown_path = _anchor(".engram/skills.cooldown.json")
     include_builtin = os.environ.get("ENGRAM_SKILL_INCLUDE_BUILTIN", "true").lower() == "true"
     evolve_enabled = os.environ.get("ENGRAM_SKILL_EVOLVE_ENABLED", "false").lower() == "true"
     # H8: hub 配置（默认 true opt-in）
@@ -187,7 +187,7 @@ def load_skill_config() -> SkillConfig:
 
     return SkillConfig(
         enabled=enabled,
-        db_path=db_path,
+        cooldown_path=cooldown_path,
         skill_dirs=skill_dirs,
         include_builtin=include_builtin,
         max_inject=max_inject,

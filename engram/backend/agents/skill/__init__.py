@@ -9,12 +9,13 @@ from typing import Any
 
 from engram.backend.agents.skill.config import SkillConfig, load_skill_config
 from engram.backend.agents.skill.selector import SkillSelector
-from engram.backend.agents.skill.store import SQLiteSkillStore, SkillStore
+from engram.backend.agents.skill.store import InMemorySkillStore, PGSkillStore, SkillStore
 
 __all__ = [
     "SkillConfig",
     "SkillStore",
-    "SQLiteSkillStore",
+    "PGSkillStore",
+    "InMemorySkillStore",
     "SkillSelector",
     "SkillManager",
     "build_skill_manager",
@@ -40,9 +41,9 @@ class SkillManager:
     - middleware 类 lazy import（避免 skill→middlewares→skill 循环）
     """
 
-    def __init__(self, config: SkillConfig) -> None:
+    def __init__(self, config: SkillConfig, store: SkillStore | None = None) -> None:
         self._config = config
-        self._store = SQLiteSkillStore(config.db_path)
+        self._store: SkillStore = store if store is not None else PGSkillStore()
         self._selector: SkillSelector | None = None
         self._injection: Any = None
         self._metrics: Any = None
@@ -83,12 +84,7 @@ class SkillManager:
 
         root = project_root or Path(__file__).resolve().parents[4]
         cfg = self._config
-        db_path = getattr(self._store, "db_path", None)
-        cooldown_path = (
-            Path(db_path).with_suffix(".cooldown.json")
-            if db_path is not None and str(db_path) != ":memory:"
-            else None
-        )
+        cooldown_path = Path(cfg.cooldown_path) if cfg.cooldown_path else None
         triggers = [
             MetricMonitorTrigger(
                 threshold=cfg.evolve_threshold,

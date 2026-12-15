@@ -87,7 +87,7 @@ class MultiAgentSetup:
 
     specialist_registry: SpecialistRegistry | None
     subagent_provider: SubagentRuntime | None
-    metrics_store: MultiAgentMetricsStore | None
+    metrics_store: Any | None
     orchestration_middleware: OrchestrationMiddleware | None
     specialist_tools: tuple[BaseTool, ...]
     # L2 evolution layer (None when config.l2.enabled=false)
@@ -255,6 +255,12 @@ def setup_multiagent(
     config: MultiAgentConfig,
     agent_factory: Callable[[], Any] | None = None,
     sandbox_provider: Any = None,
+    *,
+    metrics_store: Any = None,
+    pool: Any = None,
+    version_dag: Any = None,
+    budget_guard: Any = None,
+    metrics_l2: Any = None,
 ) -> MultiAgentSetup:
     """装配 multi-agent orchestration。
 
@@ -270,7 +276,7 @@ def setup_multiagent(
         else None
     )
 
-    metrics = MultiAgentMetricsStore(config.metrics_db_path)
+    metrics = metrics_store if metrics_store is not None else MultiAgentMetricsStore(pool=pool)
 
     # L2 evolution layer assembly (lazy-loaded only when enabled=true)
     l2_setup = None
@@ -278,7 +284,14 @@ def setup_multiagent(
     if getattr(l2_cfg, "enabled", False):
         from engram.backend.agents.multiagent.evolution.bootstrap import setup_l2
 
-        l2_setup = setup_l2(config, metrics)
+        l2_setup = setup_l2(
+            config,
+            metrics,
+            pool=pool if pool is not None else getattr(metrics, "_pool", None),
+            version_dag=version_dag,
+            budget_guard=budget_guard,
+            metrics_l2=metrics_l2,
+        )
 
     orch_mw = OrchestrationMiddleware(
         metrics_store=metrics,

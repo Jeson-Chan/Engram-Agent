@@ -96,7 +96,7 @@ def test_settings_provider_switch_preserves_drafts_and_saves_cleanly(
         "TAVILY_API_KEY",
         "ENGRAM_SANDBOX_USE",
         "ENGRAM_REDIS_URL",
-        "ENGRAM_MEMORY_PG_DSN",
+        "ENGRAM_PG_DSN",
         "ENGRAM_MEMORY_PHASE2_TURNS",
         "ENGRAM_SKILL_ENABLED",
         "ENGRAM_MCP_ENABLED",
@@ -165,7 +165,7 @@ def test_settings_provider_switch_preserves_drafts_and_saves_cleanly(
     # 未触碰的可选空字段不污染 .env
     assert "TAVILY_API_KEY" not in saved
     assert "ENGRAM_REDIS_URL" not in saved
-    assert "ENGRAM_MEMORY_PG_DSN" not in saved
+    assert "ENGRAM_PG_DSN" not in saved
 
 
 def test_settings_handles_custom_sandbox_and_docker_notice(
@@ -223,7 +223,7 @@ def test_guide_sandbox_cycles_docker_and_phase2_turns_and_dual_inputs(
         "ENGRAM_MCP_ENABLED",
         "ENGRAM_SANDBOX_USE",
         "ENGRAM_REDIS_URL",
-        "ENGRAM_MEMORY_PG_DSN",
+        "ENGRAM_PG_DSN",
         "ENGRAM_MEMORY_USE",
         "ENGRAM_MEMORY_PHASE2_ENABLED",
         "ENGRAM_MEMORY_PHASE2_TURNS",

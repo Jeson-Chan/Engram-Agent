@@ -24,7 +24,7 @@ def test_scan_resolves_helper_calls_and_env_constants():
     vars_ = cs.scan(cs.project_root())
     # _env_bool("ENGRAM_MULTIAGENT_ENABLED", True)
     assert vars_["ENGRAM_MULTIAGENT_ENABLED"].default_text() == "True"
-    # _ENV_KEYS = ("ENGRAM_CHECKPOINT_DSN", "ENGRAM_PG_DSN")
+    # _ENV_KEYS = (PG_DSN_ENV,) -> ENGRAM_PG_DSN
     assert "ENGRAM_PG_DSN" in vars_
 
 
@@ -76,10 +76,8 @@ def test_env_example_is_minimal():
         "ZHIPU_API_KEY", "ZHIPU_BASE_URL", "ZHIPU_MODEL",
         "CUSTOM_API_KEY", "CUSTOM_BASE_URL", "CUSTOM_MODEL",
         # 进阶示例（全部注释态）
+        "ENGRAM_PG_DSN",
         "ENGRAM_REDIS_URL",
-        "ENGRAM_MEMORY_PG_DSN",
-        "ENGRAM_CHECKPOINT_DSN",
-        "ENGRAM_RUNS_PG_DSN",
         "ENGRAM_MEMORY_USE",
         "ENGRAM_MEMORY_PHASE2_ENABLED",
         "ENGRAM_SKILL_ENABLED",

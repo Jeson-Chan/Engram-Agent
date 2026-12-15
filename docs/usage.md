@@ -34,9 +34,10 @@
 | Item | Requirement |
 |------|-------------|
 | Python | 3.12+ |
+| PostgreSQL | Required persistence layer (`docker compose up -d postgres` or a local PostgreSQL instance matching `ENGRAM_PG_DSN`) |
 | OS | Windows / Linux / macOS |
 | LLM API Key | At least one configured provider (e.g. DeepSeek, OpenAI, Qwen, Anthropic, Gemini, Zhipu, or Custom OpenAI-compatible) |
-| Docker | Only required for `DockerSandboxProvider` or Compose deployment |
+| Docker | Recommended for local PostgreSQL (`docker compose up -d postgres`); required for `DockerSandboxProvider` or full Compose deployment |
 | Node.js | Node.js 24 recommended (for MCP stdio servers and `@earendil-works/pi-coding-agent` Pi specialist) |
 
 ---
@@ -95,15 +96,17 @@ Or copy `.env.example` manually:
 cp .env.example .env
 ```
 
-Edit `.env` — fill in at least one API key:
+Edit `.env` — fill in at least one API key and uncomment `ENGRAM_PG_DSN`:
 
 ```env
 DEEPSEEK_API_KEY=sk-your-key-here
+ENGRAM_PG_DSN=postgresql://engram:engram@localhost:5432/engram
 ```
 
-### 5. Verify
+### 5. Start PostgreSQL & Verify
 
 ```bash
+docker compose up -d postgres
 engram doctor
 engram
 ```
@@ -123,7 +126,7 @@ engram doctor          # capability matrix (on / off / broken) + connectivity
 engram doctor --json   # JSON output for CI or scripts
 ```
 
-`engram init` asks for an LLM key, an optional Tavily key, and two power-granting questions (MCP, sandbox). Both stay **off** unless you say yes. Read-only features (memory, skills) are enabled from probe results. Docker Compose injects internal DSNs (`ENGRAM_CHECKPOINT_DSN`, `ENGRAM_REDIS_URL`, `ENGRAM_MEMORY_PG_DSN`); keep them out of `.env`.
+`engram init` asks for an LLM key, an optional Tavily key, and two power-granting questions (MCP, sandbox). Both stay **off** unless you say yes. Read-only features (memory, skills) are enabled from probe results, and `ENGRAM_PG_DSN` is written explicitly. Docker Compose injects internal DSNs (`ENGRAM_PG_DSN`, `ENGRAM_REDIS_URL`) automatically.
 
 ### Live Config Reload (`GET /config` & `PUT /config`)
 
@@ -159,7 +162,7 @@ Servers are declared in `.engram/mcp_servers.yaml` (see [MCP Tools](#mcp-tools))
 
 ### Gateway-First Architecture & Middleware Pipeline
 
-All user entrypoints (`engram`, `engram cli`, `engram run`) run through the **Gateway-First** FastAPI execution surface (`engram/backend/app/gateway/`):
+All user entrypoints (`engram`, `engram run`) run through the **Gateway-First** FastAPI execution surface (`engram/backend/app/gateway/`):
 
 - **Local mode** (loopback URL, default `http://127.0.0.1:8000`): `GatewaySupervisor` transparently starts, health-checks, and manages a loopback gateway with an auto-generated 256-bit Bearer token persisted in `.engram/gateway.runtime.json`, and shuts it down cleanly via `POST /internal/shutdown` when all clients exit.
 - **Remote / Container mode** (`--gateway-url <url>` or `ENGRAM_GATEWAY_URL` pointing to a non-loopback host such as `https://gateway.example.com:8000` or in-container `http://gateway:8000`, or `ENGRAM_DOCKER=1`): connects directly with `ENGRAM_GATEWAY_AUTH_TOKEN` (`Authorization: Bearer <token>`), skipping local `.env` and the first-run wizard. Non-loopback and container gateways enforce **fail-closed** authentication: if `ENGRAM_GATEWAY_AUTH_TOKEN` is missing or mismatched, every endpoint except `GET /health` returns `401`.
@@ -306,15 +309,7 @@ Textual full-screen dual-state layout — always-welcome view (press `Ctrl+K` an
 | `Ctrl+Enter` / `Alt+Enter` | Insert newline in multi-line input |
 | `Drag` / `Shift+Drag` | Select text across welcome view & conversation log (safety-orange highlight) and auto-copy to system clipboard |
 
-### 2. CLI Scrolling
-
-```bash
-engram cli
-```
-
-Traditional `prompt_toolkit` + `rich` scrolling mode. Slash-command completion + bottom toolbar.
-
-### 3. Single Research (non-interactive)
+### 2. Single Research (non-interactive)
 
 ```bash
 # Basic
@@ -442,7 +437,7 @@ Skills are **research process knowledge bundles** — prompt-level injections, n
 ### Three-Layer Architecture
 
 **Layer 1 (Base):**
-- `SQLiteSkillStore` — storage + version DAG + 4 counter metrics
+- `PGSkillStore` — PostgreSQL storage + version DAG + 4 counter metrics
 - `SkillSelector` — quality filter + LLM hybrid selection
 - `SkillInjectionMiddleware` — `before_model` injection
 - `SkillMetricsMiddleware` — `wrap_tool_call` applied marking + `after_agent` attribution
@@ -539,7 +534,7 @@ Engram ships with **37** builtin skills across 5 categories:
 
 ## Long-Term Memory
 
-Engram implements a 5-layer long-term memory system. Memory traces default to Markdown (`traces.md`) in local mode, and seamlessly upgrade to a tiered **Redis hot tier + Postgres cold tier** (`TieredMemoryStore`) when `ENGRAM_REDIS_URL` and `ENGRAM_MEMORY_PG_DSN` are configured, with BM25/hybrid retrieval and Ebbinghaus decay.
+Engram implements a 5-layer long-term memory system. Memory traces use **PostgreSQL cold tier** (`ENGRAM_PG_DSN`), and seamlessly upgrade to a tiered **Redis hot tier + Postgres cold tier** (`TieredMemoryStore`) when `ENGRAM_REDIS_URL` is also configured, with BM25/hybrid retrieval and Ebbinghaus decay (falling back to Markdown `traces.md` only in degraded/unit-test environments).
 
 ### Enable
 
@@ -559,7 +554,7 @@ ENGRAM_MEMORY_USE=default
 | `ENGRAM_MEMORY_PHASE2_ENABLED` | L5 auto-consolidation worker | `false` |
 | `ENGRAM_MEMORY_PHASE2_TURNS` | Consolidation trigger every N turns | `3` |
 | `ENGRAM_REDIS_URL` | Hot-tier Redis URL (also enables crash-resilient consolidation stream) | `""` |
-| `ENGRAM_MEMORY_PG_DSN` | Cold-tier Postgres DSN (durability truth when combined with Redis) | `""` |
+| `ENGRAM_PG_DSN` | Unified PostgreSQL DSN (checkpoints, sessions, runs, memory cold tier, skills, multi-agent) | `""` |
 | `ENGRAM_MEMORY_TTL_SECONDS` | Redis hot-tier TTL in seconds (`0` = no expiry) | `86400` |
 | `ENGRAM_MEMORY_HOT_MAX_ENTRIES` | Max active traces retained in Redis hot tier before cool-down | `50` |
 | `ENGRAM_MEMORY_HOT_MIN_STRENGTH` | Minimum strength threshold in Redis hot tier; weaker traces cool down | `0.35` |
@@ -882,9 +877,6 @@ docker compose --profile sandbox-sidecar up -d
 # TUI mode (containerized agent service)
 docker compose run --rm agent
 
-# CLI scrolling mode
-docker compose run --rm agent cli
-
 # Single research
 docker compose run --rm agent run "your question"
 
@@ -1191,7 +1183,7 @@ A: Skills are "research process knowledge" (know how) — prompt-level injection
 
 **Q: Will skill evolution modify my skill files?**
 
-A: Yes. When Layer 2 is enabled, `LLMMutator` varies skill text and creates new versions (version DAG). `GitRatchet` ensures auto-rollback on degradation. All changes are recorded in SQLite — run `/skill info <name>` to view recent evolutions and health metrics.
+A: Yes. When Layer 2 is enabled, `LLMMutator` varies skill text and creates new versions (version DAG). `GitRatchet` ensures auto-rollback on degradation. All changes are recorded in PostgreSQL — run `/skill info <name>` to view recent evolutions and health metrics.
 
 **Q: How to disable all advanced features for simple chat?**
 

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from engram.backend.app.cli.banner import _ACCENT_COLOR, _LETTER_COLOR, _SHADOW_COLOR, render_banner, render_logo
+from engram.backend.app.cli.banner import _LETTER_COLOR, _SHADOW_COLOR, render_logo
 from engram.backend.app.cli.command_completer import completion_candidates
 from engram.backend.app.cli.commands import get_registry, handle_command
 from engram.backend.app.i18n import get_locale, set_locale, t
@@ -124,18 +124,12 @@ def test_per_command_completion_candidates() -> None:
 def test_banner_and_brutalist_theme_widgets() -> None:
     assert _LETTER_COLOR == "#F2F2EE"
     assert _SHADOW_COLOR == "#3A3F47"
-    assert _ACCENT_COLOR == "#EA580C"
 
     logo = render_logo()
     compact_logo = render_logo(compact=True)
     assert logo.plain.count("\n") == 5
     assert compact_logo.plain.count("\n") == 5
     assert max(len(line) for line in compact_logo.plain.splitlines()) < 50
-
-    set_locale("en")
-    banner_en = render_banner("ENGRAM")
-    assert "ENGRAM // SYS.V1.0" in banner_en.plain
-    assert "Long-term memory research agent" in banner_en.plain
 
     assert theme.BG == "#0E0F10"
     assert theme.BORDER_FOCUS == "#F97316"

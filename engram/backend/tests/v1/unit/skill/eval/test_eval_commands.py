@@ -13,6 +13,7 @@ from engram.backend.agents.skill import SkillManager
 from engram.backend.agents.skill.config import SkillConfig
 from engram.backend.agents.skill.eval.types import SkillJudgment
 from engram.backend.agents.skill.evolution.types import EvolutionRecord
+from engram.backend.agents.skill.store import InMemorySkillStore
 from engram.backend.app.client.gateway_client import GatewayClient
 from engram.backend.app.gateway.main import create_app
 
@@ -21,12 +22,12 @@ from engram.backend.app.gateway.main import create_app
 def mgr(tmp_path: Path) -> SkillManager:
     cfg = SkillConfig(
         enabled=True,
-        db_path=str(tmp_path / "test_cmd.db"),
+        cooldown_path=str(tmp_path / "skills.cooldown.json"),
         skill_dirs=(str(tmp_path / "skills"),),
         include_builtin=False,
     )
     (tmp_path / "skills").mkdir(exist_ok=True)
-    m = SkillManager(cfg)
+    m = SkillManager(cfg, store=InMemorySkillStore())
     skill_md = tmp_path / "skills" / "test-skill" / "SKILL.md"
     skill_md.parent.mkdir(parents=True, exist_ok=True)
     skill_md.write_text("---\nname: test-skill\ndescription: test\n---\n# Test\nbody", encoding="utf-8")
@@ -46,17 +47,19 @@ class _Ctx:
         return self._buf.getvalue()
 
 
-def _gateway_for_mgr(mgr: SkillManager | None, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
+def _gateway_for_mgr(mgr: SkillManager | None, in_memory_gateway_stores: dict):
     rt = SimpleNamespace(skill_manager=mgr)
-    app = create_app(runtime_factory=lambda: rt, bind_host="127.0.0.1", auth_token="tok")
+    app = create_app(
+        runtime_factory=lambda: rt,
+        bind_host="127.0.0.1",
+        auth_token="tok",
+        **in_memory_gateway_stores,
+    )
     return app
 
 
 def test_info_specific_skill_aggregates_health_evolution_and_judgments(
-    mgr: SkillManager, monkeypatch: pytest.MonkeyPatch
+    mgr: SkillManager, in_memory_gateway_stores: dict
 ) -> None:
     from engram.backend.app.cli.commands import _cmd_skill
 
@@ -86,7 +89,7 @@ def test_info_specific_skill_aggregates_health_evolution_and_judgments(
         timestamp="2026-07-21T10:00:00Z",
     ))
 
-    app = _gateway_for_mgr(mgr, monkeypatch)
+    app = _gateway_for_mgr(mgr, in_memory_gateway_stores)
     with TestClient(app) as tc:
         gw = GatewayClient("http://testserver", token="tok", client=tc)
         ctx = _Ctx("info test-skill", gw)
@@ -98,10 +101,10 @@ def test_info_specific_skill_aggregates_health_evolution_and_judgments(
     assert "t1" in output
 
 
-def test_info_all_skills(mgr: SkillManager, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_info_all_skills(mgr: SkillManager, in_memory_gateway_stores: dict) -> None:
     from engram.backend.app.cli.commands import _cmd_skill
 
-    app = _gateway_for_mgr(mgr, monkeypatch)
+    app = _gateway_for_mgr(mgr, in_memory_gateway_stores)
     with TestClient(app) as tc:
         gw = GatewayClient("http://testserver", token="tok", client=tc)
         ctx = _Ctx("info", gw)
@@ -111,10 +114,10 @@ def test_info_all_skills(mgr: SkillManager, monkeypatch: pytest.MonkeyPatch) -> 
     assert "Skill 健康概览" in output
 
 
-def test_info_skill_not_found(mgr: SkillManager, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_info_skill_not_found(mgr: SkillManager, in_memory_gateway_stores: dict) -> None:
     from engram.backend.app.cli.commands import _cmd_skill
 
-    app = _gateway_for_mgr(mgr, monkeypatch)
+    app = _gateway_for_mgr(mgr, in_memory_gateway_stores)
     with TestClient(app) as tc:
         gw = GatewayClient("http://testserver", token="tok", client=tc)
         ctx = _Ctx("info nonexistent", gw)
@@ -123,10 +126,10 @@ def test_info_skill_not_found(mgr: SkillManager, monkeypatch: pytest.MonkeyPatch
     assert "not found" in output.lower()
 
 
-def test_info_no_skill_manager(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_info_no_skill_manager(in_memory_gateway_stores: dict) -> None:
     from engram.backend.app.cli.commands import _cmd_skill
 
-    app = _gateway_for_mgr(None, monkeypatch)
+    app = _gateway_for_mgr(None, in_memory_gateway_stores)
     with TestClient(app) as tc:
         gw = GatewayClient("http://testserver", token="tok", client=tc)
         ctx = _Ctx("info", gw)

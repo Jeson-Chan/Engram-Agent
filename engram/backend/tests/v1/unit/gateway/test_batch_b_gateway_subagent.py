@@ -176,13 +176,8 @@ def _make_run_manager(tmp_path: Path):
 
 
 def test_execution_api_emits_subagent_events_across_to_thread(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, in_memory_gateway_stores: dict[str, Any]
 ) -> None:
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", ":memory:")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_CHECKPOINT_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
 
     class _FakeSubAgent:
         def invoke(self, state: dict[str, Any], config: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -215,7 +210,7 @@ def test_execution_api_emits_subagent_events_across_to_thread(
         leader_agent=SimpleNamespace(graph=_Graph()),
     )
 
-    app = create_app(runtime_factory=lambda: runtime)
+    app = create_app(runtime_factory=lambda: runtime, **in_memory_gateway_stores)
     with TestClient(app) as client:
         sess = client.post("/sessions", json={}).json()
         resp = client.post(
@@ -241,13 +236,8 @@ def test_execution_api_emits_subagent_events_across_to_thread(
 
 @pytest.mark.asyncio
 async def test_cancel_endpoint_propagates_thread_cancel_event_to_subagent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, in_memory_gateway_stores: dict[str, Any]
 ) -> None:
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.setenv("ENGRAM_CHECKPOINT_SQLITE_PATH", ":memory:")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_CHECKPOINT_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
 
     subagent_started = threading.Event()
     subagent_cancelled = threading.Event()
@@ -301,7 +291,7 @@ async def test_cancel_endpoint_propagates_thread_cancel_event_to_subagent(
         leader_agent=SimpleNamespace(graph=_Graph()),
     )
 
-    app = create_app(runtime_factory=lambda: runtime)
+    app = create_app(runtime_factory=lambda: runtime, **in_memory_gateway_stores)
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
@@ -353,7 +343,9 @@ async def test_cancel_endpoint_propagates_thread_cancel_event_to_subagent(
             assert any(f.event == "cancelled" for f in frames)
 
 
-def test_status_returns_multiagent_metadata_and_specialist_tools() -> None:
+def test_status_returns_multiagent_metadata_and_specialist_tools(
+    in_memory_gateway_stores: dict[str, Any],
+) -> None:
     reg = SpecialistRegistry()
     reg.register(SimpleNamespace(name="subagent", capabilities=SimpleNamespace(has=lambda _: True)))
 
@@ -380,7 +372,7 @@ def test_status_returns_multiagent_metadata_and_specialist_tools() -> None:
         multiagent_setup=ma_setup,
     )
 
-    app = create_app(runtime_factory=lambda: runtime)
+    app = create_app(runtime_factory=lambda: runtime, **in_memory_gateway_stores)
     with TestClient(app) as client:
         resp = client.get("/status")
 

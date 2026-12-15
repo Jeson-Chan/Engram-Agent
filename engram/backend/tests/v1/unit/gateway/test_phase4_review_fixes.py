@@ -16,11 +16,9 @@ from rich.console import Console
 from engram.backend.agents.mcp.guards.credential_sanitizer import CredentialSanitizer
 from engram.backend.app.cli import main as cli_main
 from engram.backend.app.cli.commands import handle_command
-from engram.backend.app.cli.stream_handler import StreamRenderer
 from engram.backend.app.client.gateway_client import (
     GatewayClient,
     GatewayRunError,
-    SSEFrame,
 )
 from engram.backend.app.gateway.main import create_app
 from engram.backend.app.gateway.views import runtime_status_from_runtime
@@ -33,13 +31,9 @@ from engram.backend.app.tui.cockpit import (
 
 
 def test_mcp_reload_passes_refresh_false_and_delete_sanitizes_errors(
-    monkeypatch: pytest.MonkeyPatch,
+    in_memory_gateway_stores: dict[str, Any],
 ) -> None:
     """Standards High 1 & Spec Low 2: _reload_runtime_mcp 传 refresh=False，DELETE 异常脱敏。"""
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
-
     reload_refresh_args: list[bool] = []
     sanitizer = CredentialSanitizer()
     secret = "TopSecretDeleteToken8899"
@@ -73,7 +67,12 @@ def test_mcp_reload_passes_refresh_false_and_delete_sanitizes_errors(
             return self
 
     rt = _Rt()
-    app = create_app(runtime_factory=lambda: rt, bind_host="127.0.0.1", auth_token="tok")
+    app = create_app(
+        runtime_factory=lambda: rt,
+        bind_host="127.0.0.1",
+        auth_token="tok",
+        **in_memory_gateway_stores,
+    )
     headers = {"Authorization": "Bearer tok"}
     with TestClient(app) as tc:
         r_add = tc.post(
@@ -93,13 +92,9 @@ def test_mcp_reload_passes_refresh_false_and_delete_sanitizes_errors(
 
 
 def test_session_thread_id_and_report_path_traversal_blocked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, in_memory_gateway_stores: dict[str, Any]
 ) -> None:
     """Standards High 2: 拒绝非法 thread_id 路径穿越，保护 report 落盘边界。"""
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
-
     rt = SimpleNamespace(
         thread_id="safe-default",
         config=SimpleNamespace(
@@ -107,7 +102,12 @@ def test_session_thread_id_and_report_path_traversal_blocked(
             reporting=SimpleNamespace(save_artifact=True),
         ),
     )
-    app = create_app(runtime_factory=lambda: rt, bind_host="127.0.0.1", auth_token="tok")
+    app = create_app(
+        runtime_factory=lambda: rt,
+        bind_host="127.0.0.1",
+        auth_token="tok",
+        **in_memory_gateway_stores,
+    )
     headers = {"Authorization": "Bearer tok"}
     with TestClient(app) as tc:
         for bad_tid in ("../../escaped", "/tmp/escaped", "a/b", "a\\b"):
@@ -138,15 +138,16 @@ def test_status_redacts_startup_warning_dsn_secrets() -> None:
 
 
 def test_gateway_client_escapes_path_segments_against_traversal(
-    monkeypatch: pytest.MonkeyPatch,
+    in_memory_gateway_stores: dict[str, Any],
 ) -> None:
     """Standards High 4: URL 路径段百分号转义，防止 ../ 越权访问其他路由。"""
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
-
     rt = SimpleNamespace(mcp_manager=SimpleNamespace(list_servers=lambda: []))
-    app = create_app(runtime_factory=lambda: rt, bind_host="127.0.0.1", auth_token="tok")
+    app = create_app(
+        runtime_factory=lambda: rt,
+        bind_host="127.0.0.1",
+        auth_token="tok",
+        **in_memory_gateway_stores,
+    )
 
     with TestClient(app) as tc:
         gw = GatewayClient("http://testserver", token="tok", client=tc)
@@ -231,15 +232,18 @@ def test_tui_memory_panel_uses_user_id_and_inspector_uses_gateway_capabilities()
 
 def test_cockpit_client_distinguishes_401_and_503_from_offline(
     monkeypatch: pytest.MonkeyPatch,
+    in_memory_gateway_stores: dict[str, Any],
 ) -> None:
     """Standards Medium 5: cockpit.GatewayClient 区分 401/503 与真离线。"""
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
     monkeypatch.setenv("ENGRAM_MEMORY_USE", "")
 
     rt = SimpleNamespace()
-    app = create_app(runtime_factory=lambda: rt, bind_host="127.0.0.1", auth_token="good-tok")
+    app = create_app(
+        runtime_factory=lambda: rt,
+        bind_host="127.0.0.1",
+        auth_token="good-tok",
+        **in_memory_gateway_stores,
+    )
     with TestClient(app) as tc:
         bad_core = GatewayClient("http://testserver", token="wrong-tok", client=tc)
         bad_cockpit = CockpitGatewayClient(base_url="http://testserver", core_client=bad_core)
@@ -255,12 +259,10 @@ def test_cockpit_client_distinguishes_401_and_503_from_offline(
 
 
 @pytest.mark.asyncio
-async def test_skill_api_lock_reason_and_503_mapping(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_skill_api_lock_reason_and_503_mapping(
+    in_memory_gateway_stores: dict[str, Any],
+) -> None:
     """Standards Medium 4 & Spec Medium 1: 并发初始化串行、rejected 含脱敏 reason、存储错误返 503。"""
-    monkeypatch.setenv("ENGRAM_GATEWAY_DB", "memory")
-    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
-    monkeypatch.delenv("ENGRAM_RUNS_PG_DSN", raising=False)
-
     init_count = 0
 
     class _Evo:
@@ -299,7 +301,12 @@ async def test_skill_api_lock_reason_and_503_mapping(monkeypatch: pytest.MonkeyP
         capability_registry=SimpleNamespace(get_model=lambda _role: object()),
         thread_journal=None,
     )
-    app = create_app(runtime_factory=lambda: rt, bind_host="127.0.0.1", auth_token="tok")
+    app = create_app(
+        runtime_factory=lambda: rt,
+        bind_host="127.0.0.1",
+        auth_token="tok",
+        **in_memory_gateway_stores,
+    )
 
     with TestClient(app):
         transport = httpx.ASGITransport(app=app)
@@ -343,7 +350,7 @@ def test_commands_handle_gateway_errors_and_never_activate_unverified_skill() ->
 
 
 def test_gateway_url_before_subcommand_preserved(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Spec Medium 3: `engram --gateway-url <url> cli|run` 不被子解析器 default=None 覆盖。"""
+    """Spec Medium 3: `engram --gateway-url <url> [run]` 不被子解析器 default=None 覆盖。"""
     wizard_called = False
     seen_chat: list[dict[str, Any]] = []
     seen_run: list[Any] = []
@@ -355,73 +362,10 @@ def test_gateway_url_before_subcommand_preserved(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(cli_main, "run_chat", lambda **kw: seen_chat.append(kw) or 0)
     monkeypatch.setattr(cli_main, "_run_via_gateway", lambda args: seen_run.append(args) or 0)
 
-    assert cli_main.main(["--gateway-url", "https://gw.example.com", "cli"]) == 0
+    assert cli_main.main(["--gateway-url", "https://gw.example.com"]) == 0
     assert seen_chat[-1]["gateway_url"] == "https://gw.example.com"
     assert seen_chat[-1]["is_remote"] is True
 
     assert cli_main.main(["--gateway-url", "https://gw.example.com", "run", "hello"]) == 0
     assert seen_run[-1].gateway_url == "https://gw.example.com"
     assert wizard_called is False
-
-
-def test_cli_buffer_truncated_fetches_snapshot_and_renders_steer_sandbox() -> None:
-    """Spec Medium 2: CLI 渲染 steer_injected/sandbox_update，且 buffer_truncated 回查 runs+messages。"""
-    buf = StringIO()
-    con = Console(file=buf, force_terminal=False, width=120)
-    cli_state: dict[str, Any] = {}
-    renderer = StreamRenderer(console=con, cli_state=cli_state)
-    renderer.render({"type": "steer_injected", "content": "focus 2026", "tool_name": None, "tool_args": None, "tool_result": None, "msg_id": None})
-    renderer.render({"type": "sandbox_update", "content": "sb-42", "tool_name": None, "tool_args": None, "tool_result": None, "msg_id": None})
-    assert "Steer injected" in buf.getvalue()
-    assert cli_state["sandbox_id"] == "sb-42"
-
-    class _TruncAsyncGw:
-        def __init__(self, url: str, token: str | None = None) -> None:
-            self.queried_runs = False
-            self.queried_msgs = False
-
-        async def status(self) -> dict[str, Any]:
-            return {"model": "m1", "mode": "lightweight", "tools": [], "skills": [], "models": []}
-
-        async def create_session(self, **kw: Any) -> dict[str, Any]:
-            return {"session_id": "s1", "thread_id": "t1"}
-
-        async def stream_execution(self, *args: Any, **kw: Any):
-            yield SSEFrame(event="buffer_truncated", data={"run_id": "r-trunc"})
-
-        async def get_runs(self, sid: str) -> list[dict[str, Any]]:
-            self.queried_runs = True
-            return [{"run_id": "r-trunc", "status": "success"}]
-
-        async def get_messages(self, sid: str) -> list[dict[str, Any]]:
-            self.queried_msgs = True
-            return [{"role": "assistant", "content": "Recovered snapshot answer"}]
-
-        async def aclose(self) -> None:
-            return None
-
-    created_async: list[_TruncAsyncGw] = []
-    inputs = iter(["ask something", "/exit"])
-
-    async def _inp() -> str:
-        return next(inputs)
-
-    out_buf = StringIO()
-    rc = asyncio.run(
-        cli_main._run_chat_async(
-            gateway_url="http://testserver",
-            gateway_token="tok",
-            provider=None,
-            model=None,
-            client_factory=lambda u, token=None: SimpleNamespace(close=lambda: None),
-            async_client_factory=lambda u, token=None: (
-                created_async.append(_TruncAsyncGw(u, token)) or created_async[-1]
-            ),
-            input_fn=_inp,
-            console=Console(file=out_buf, force_terminal=False, width=120),
-        )
-    )
-    assert rc == 0
-    assert created_async[0].queried_runs is True
-    assert created_async[0].queried_msgs is True
-    assert "Recovered snapshot answer" in out_buf.getvalue()

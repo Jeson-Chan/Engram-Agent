@@ -29,6 +29,7 @@ from engram.backend.agents.multiagent.bootstrap import (
     setup_multiagent,
 )
 from engram.backend.agents.multiagent.config import MultiAgentConfig
+from engram.backend.agents.multiagent.metrics import InMemoryMultiAgentMetricsStore
 from engram.backend.agents.multiagent.runtimes.subagent_runtime import SubagentRuntime
 
 
@@ -42,7 +43,11 @@ def test_agent_factory_injected():
     ma_config = MultiAgentConfig(enabled=True, specialists_use=("subagent",))
     factory = MagicMock(return_value=MagicMock())
 
-    setup_multiagent(ma_config, agent_factory=factory)
+    setup_multiagent(
+        ma_config,
+        agent_factory=factory,
+        metrics_store=InMemoryMultiAgentMetricsStore(),
+    )
 
     # 验证 subagent provider 的 runtime 有 agent_factory
     # setup_multiagent 返 MultiAgentSetup，subagent_provider 是 SubagentRuntime

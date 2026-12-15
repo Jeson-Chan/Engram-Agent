@@ -1,9 +1,8 @@
-"""Phase 3B 阻断性持久闭环门禁测试 — SQLiteSkillStore 迁移备份、演化重启保留、在线退化回滚与串行队列容错。"""
+"""Phase 3B 阻断性持久闭环门禁测试 — 演化重启保留、在线退化回滚与串行队列容错。"""
 from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 import threading
 from pathlib import Path
 
@@ -18,123 +17,12 @@ from engram.backend.agents.skill.evolution.gates.score_delta_gate import ScoreDe
 from engram.backend.agents.skill.evolution.manager import EvolutionManager
 from engram.backend.agents.skill.evolution.mutators.llm_mutator import LLMMutator
 from engram.backend.agents.skill.evolution.types import EvalResult, EvolutionContext
-from engram.backend.agents.skill.store import SKILL_SCHEMA_VERSION, SQLiteSkillStore
+from engram.backend.agents.skill.store import InMemorySkillStore
 from engram.backend.agents.skill.types import SkillLineage, SkillRecord
 from engram.backend.agents.skill.worker import SkillPostRunTask, SkillPostRunWorker
 
-# ── 1. SQLiteSkillStore PRAGMA + 迁移前 .bak 备份保护 ────────────────────
 
-
-def test_sqlite_skill_store_pragmas_and_no_spurious_backup_on_fresh_db(tmp_path: Path) -> None:
-    """全新 skills.db 启用 busy_timeout=5000、journal_mode=DELETE 与最新 user_version，且不产空备份。"""
-    db_path = tmp_path / "skills.db"
-    store = SQLiteSkillStore(db_path)
-    try:
-        timeout = store._conn.execute("PRAGMA busy_timeout").fetchone()[0]
-        journal_mode = store._conn.execute("PRAGMA journal_mode").fetchone()[0]
-        version = store._conn.execute("PRAGMA user_version").fetchone()[0]
-        assert timeout == 5000
-        assert journal_mode.lower() == "delete"
-        assert version == SKILL_SCHEMA_VERSION
-        assert not (tmp_path / "skills.db.bak").exists()
-        assert not (tmp_path / "skills.db.v0.bak").exists()
-    finally:
-        store.close()
-
-
-def test_sqlite_skill_store_legacy_migration_creates_bak_and_preserves_records(
-    tmp_path: Path,
-) -> None:
-    """旧版（user_version=1）物理 skills.db 升级前自动生成 .v1.bak 与 .bak，且既有记录无损保留。"""
-    db_path = tmp_path / "skills.db"
-    conn = sqlite3.connect(str(db_path))
-    conn.execute("PRAGMA user_version = 1")
-    conn.execute(
-        """
-        CREATE TABLE skill_records (
-            skill_id            TEXT PRIMARY KEY,
-            name                TEXT NOT NULL,
-            path                TEXT NOT NULL,
-            content_hash        TEXT NOT NULL,
-            is_active           INTEGER NOT NULL DEFAULT 1,
-            generation          INTEGER NOT NULL DEFAULT 0,
-            origin              TEXT NOT NULL DEFAULT 'IMPORTED',
-            created_by          TEXT,
-            description         TEXT NOT NULL DEFAULT '',
-            allowed_tools       TEXT NOT NULL DEFAULT '[]',
-            enabled             INTEGER NOT NULL DEFAULT 1,
-            total_selections    INTEGER NOT NULL DEFAULT 0,
-            total_applied       INTEGER NOT NULL DEFAULT 0,
-            total_completions   INTEGER NOT NULL DEFAULT 0,
-            total_fallbacks     INTEGER NOT NULL DEFAULT 0,
-            created_at          TEXT NOT NULL,
-            last_updated        TEXT NOT NULL
-        )
-        """
-    )
-    conn.execute(
-        """
-        INSERT INTO skill_records (
-            skill_id, name, path, content_hash, is_active, generation, origin,
-            description, allowed_tools, enabled, total_selections, total_applied,
-            total_completions, total_fallbacks, created_at, last_updated
-        ) VALUES (
-            'legacy__v0', 'legacy-skill', '/skills/legacy/SKILL.md', 'hash0',
-            1, 0, 'IMPORTED', 'legacy desc', '["web_search"]', 1,
-            8, 6, 5, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
-        )
-        """
-    )
-    conn.commit()
-    conn.close()
-
-    store = SQLiteSkillStore(db_path)
-    try:
-        # 迁移前自动备份 .v1.bak 与 .bak
-        v1_bak = tmp_path / "skills.db.v1.bak"
-        latest_bak = tmp_path / "skills.db.bak"
-        assert v1_bak.is_file() and v1_bak.stat().st_size > 0
-        assert latest_bak.is_file() and latest_bak.stat().st_size > 0
-
-        # 验证备份文件确实是升级前的 v1 快照
-        bak_conn = sqlite3.connect(str(v1_bak))
-        try:
-            assert bak_conn.execute("PRAGMA user_version").fetchone()[0] == 1
-            bak_tables = {
-                r[0]
-                for r in bak_conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                ).fetchall()
-            }
-            assert "skill_records" in bak_tables
-            assert "skill_evolutions" not in bak_tables
-        finally:
-            bak_conn.close()
-
-        # 升级后 PRAGMA 与新表齐全
-        assert store._conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
-        assert store._conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
-        assert store._conn.execute("PRAGMA user_version").fetchone()[0] == SKILL_SCHEMA_VERSION
-        tables = {
-            r[0]
-            for r in store._conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
-        }
-        assert {"skill_records", "skill_evolutions", "skill_eval_judgments", "task_quality_scores", "skill_eval_runs"} <= tables
-
-        # 既有记录无损保留
-        rec = store.get("legacy__v0")
-        assert rec is not None
-        assert rec.name == "legacy-skill"
-        assert rec.total_selections == 8
-        assert rec.total_completions == 5
-        assert rec.allowed_tools == ("web_search",)
-    finally:
-        store.close()
-
-
-# ── 2. 演化版本重启保留 + 在线退化回滚（GitRatchet） ──────────────────────
+# ── 1. 演化版本重启保留 + 在线退化回滚（GitRatchet） ──────────────────────
 
 
 class _FakeEvolveLLM:
@@ -175,10 +63,10 @@ def test_evolved_version_survives_restart_and_rolls_back_on_online_degradation(
         "# Demo Skill\n\n## 步骤\n1. 初步检查。\n",
         encoding="utf-8",
     )
-    db_path = tmp_path / "skills.db"
+    cooldown_file = tmp_path / "skills.cooldown.json"
     cfg = SkillConfig(
         enabled=True,
-        db_path=str(db_path),
+        cooldown_path=str(cooldown_file),
         skill_dirs=(str(skills_dir),),
         include_builtin=False,
         evolve_enabled=True,
@@ -186,9 +74,10 @@ def test_evolved_version_survives_restart_and_rolls_back_on_online_degradation(
         evolve_min_selections=5,
         evolve_cooldown_turns=10,
     )
+    shared_store = InMemorySkillStore()
 
     # Phase A: 启动、执行手动演化并晋升为 v1
-    mgr1 = SkillManager(cfg)
+    mgr1 = SkillManager(cfg, store=shared_store)
     mgr1.load_startup(llm=None)
     v0 = mgr1.store.get_active("demo-skill")
     assert v0 is not None
@@ -208,14 +97,13 @@ def test_evolved_version_survives_restart_and_rolls_back_on_online_degradation(
     assert v1.lineage.generation == 1
     assert Path(v1.path).is_file()
     # 冷却锚点已在 manual evolve 后落盘
-    cooldown_file = db_path.with_suffix(".cooldown.json")
     assert cooldown_file.is_file()
     cooldown_data = json.loads(cooldown_file.read_text(encoding="utf-8"))
     assert "demo-skill" in cooldown_data
     mgr1.store.close()
 
     # Phase B: 模拟重启 — 重新构造 SkillManager 并 load_startup()
-    mgr2 = SkillManager(cfg)
+    mgr2 = SkillManager(cfg, store=shared_store)
     mgr2.load_startup(llm=None)
     active_after_restart = mgr2.store.get_active("demo-skill")
     assert active_after_restart is not None
@@ -252,20 +140,20 @@ def test_evolved_version_survives_restart_and_rolls_back_on_online_degradation(
     mgr2.store.close()
 
     # Phase D: 再次重启后回滚结果依然持久保留
-    mgr3 = SkillManager(cfg)
+    mgr3 = SkillManager(cfg, store=shared_store)
     mgr3.load_startup(llm=None)
     assert mgr3.store.get_active("demo-skill").skill_id == v0.skill_id
     mgr3.store.close()
 
 
-# ── 3. EvolutionManager 异常隔离与 staging 清理 ──────────────────────────
+# ── 2. EvolutionManager 异常隔离与 staging 清理 ──────────────────────────
 
 
 def test_evolution_manager_isolates_trigger_and_eval_errors_and_cleans_staging(
     tmp_path: Path,
 ) -> None:
     """单个 trigger 或 candidate 评估抛异常时：隔离错误、清理 staging，不影响其余 skill 演化。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = InMemorySkillStore()
     try:
         s1_md = tmp_path / "s1" / "SKILL.md"
         s2_md = tmp_path / "s2" / "SKILL.md"
@@ -374,13 +262,13 @@ def test_post_run_worker_serial_order_fault_tolerance_and_shutdown_safety(tmp_pa
     (tmp_path / "skills").mkdir()
     cfg = SkillConfig(
         enabled=True,
-        db_path=str(tmp_path / "skills.db"),
+        cooldown_path=str(tmp_path / "skills.cooldown.json"),
         skill_dirs=(str(tmp_path / "skills"),),
         include_builtin=False,
         evolve_enabled=True,
         eval_config=SkillEvalConfig(enabled=True, skip_no_skill=False),
     )
-    mgr = SkillManager(cfg)
+    mgr = SkillManager(cfg, store=InMemorySkillStore())
     try:
         evo = _FlakyEvo()
         mgr.set_evolution_manager(evo)
@@ -474,7 +362,7 @@ def test_evolution_persistence_failure_marks_rejected_emits_rejected_and_cleans_
             self.events.append((event_type, payload))
 
     # Case 1: promote_candidate 成功落盘后 create_version 抛错 -> 必须回滚孤儿目录并标记 reject
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = InMemorySkillStore()
     try:
         store.register(baseline)
         journal1 = _Journal()
@@ -485,12 +373,12 @@ def test_evolution_persistence_failure_marks_rejected_emits_rejected_and_cleans_
         )
 
         class _FailingCreateVersionStore:
-            def __init__(self, inner: SQLiteSkillStore) -> None:
+            def __init__(self, inner: InMemorySkillStore) -> None:
                 self._inner = inner
                 self.recorded: list = []
 
             def create_version(self, *args, **kwargs):
-                raise RuntimeError("sqlite disk full")
+                raise RuntimeError("pg disk full")
 
             def record_evolution(self, rec) -> None:
                 self.recorded.append(rec)

@@ -54,10 +54,9 @@ class _DummySelector:
 
 
 @pytest.fixture
-def dag(tmp_path):
-    """每个测试用独立 db 文件（tmp_path fixture 隔离）."""
-    db_path = str(tmp_path / "test_multiagent.db")
-    return VersionDAG(db_path=db_path)
+def dag(pg_pool):
+    """每个测试使用独立 PostgreSQL Schema 隔离."""
+    return VersionDAG(pool=pg_pool)
 
 
 # ── commit + get_active ───────────────────────────────────────────────────────
@@ -205,13 +204,13 @@ def test_hash_exists_empty_db_returns_false(dag):
 # ── 持久化跨 session ─────────────────────────────────────────────────────────
 
 
-def test_persistence_across_sessions(dag, tmp_path):
-    """进程重启后 get_active 返上次 commit 的 is_active 模板（SQLite 持久化）."""
+def test_persistence_across_sessions(dag, pg_pool):
+    """进程重启后 get_active 返上次 commit 的 is_active 模板（PostgreSQL 持久化）."""
     t1 = _make_template(version="v1", skeleton="persistent")
     dag.commit(t1, _FakeEvalResult(), decision="accept")
 
     # 新建 VersionDAG 实例（模拟进程重启）
-    dag2 = VersionDAG(db_path=dag._db_path)
+    dag2 = VersionDAG(pool=pg_pool)
     active = dag2.get_active(ContextSummaryTemplate)
     assert active is not None
     assert active.version == "v1"

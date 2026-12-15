@@ -1,39 +1,58 @@
 """PG 持久 checkpointer — AsyncPostgresSaver + 连接池工厂。
 
-替换进程内 InMemorySaver 单例的持久化形态（checkpointer.py 的 TODO 落实）：
-- ENGRAM_CHECKPOINT_DSN 配置时，网关 lifespan 先异步建 saver（建表一次），
-  预装进 checkpointer 单例槽位，bootstrap 里的 make_lead_agent 拿到的就是它
+统一读取 ``ENGRAM_PG_DSN``：
+- 网关 lifespan 异步建 ``AsyncPostgresSaver``（幂等建表），预装进 checkpointer 单例槽位，
+  bootstrap 里的 ``make_lead_agent`` 拿到的就是它；
 - 进程重启后同一 DSN 读回同一会话状态；多 uvicorn worker 各持独立池、
-  共享同一 PG 会话表——水平扩展从架构上成立
-
-DSN 未配置（本地 CLI / 测试）时 get_checkpointer 仍回退 InMemorySaver，
-行为不变。
+  共享同一 PG 会话表——水平扩展从架构上成立。
 """
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Any, cast
 
 from langgraph.types import Checkpointer
+
+from engram.backend.agents.runtime.pg_pool import (
+    PG_DSN_ENV,
+    _POOL_CLOSE_TIMEOUT,
+    _resolve_pool_timeouts,
+    pg_dsn_from_env as pg_dsn_from_env,
+    require_pg_dsn,
+)
+
+__all__ = [
+    "PG_DSN_ENV",
+    "close_pg_checkpointer",
+    "create_pg_checkpointer",
+    "pg_dsn_from_env",
+]
 
 if TYPE_CHECKING:
     from psycopg import AsyncConnection
     from psycopg_pool import AsyncConnectionPool
 
-_ENV_KEYS = ("ENGRAM_CHECKPOINT_DSN", "ENGRAM_PG_DSN")
+_ENV_KEYS = (PG_DSN_ENV,)
 
 
-def pg_dsn_from_env() -> str | None:
-    """读 PG DSN 环境变量；两个名字等价，ENGRAM_CHECKPOINT_DSN 优先。"""
-    for key in _ENV_KEYS:
-        value = os.environ.get(key, "").strip()
-        if value:
-            return value
-    return None
+async def _close_async_pool_quietly(pool: Any) -> None:
+    """Best-effort fast async pool close (tolerates test doubles without timeout kwarg)."""
+    try:
+        await pool.close(timeout=_POOL_CLOSE_TIMEOUT)
+    except TypeError:
+        try:
+            await pool.close()
+        except Exception:
+            pass
+    except Exception:
+        pass
 
 
-async def create_pg_checkpointer(dsn: str | None = None) -> Checkpointer:
+async def create_pg_checkpointer(
+    dsn: str | None = None,
+    *,
+    connect_timeout: float | None = None,
+) -> Checkpointer:
     """建 AsyncPostgresSaver（独立连接池 + 建表）。必须在事件循环内调用。
 
     pool 参数照抄官方 AsyncConnection.connect 形态：
@@ -49,14 +68,16 @@ async def create_pg_checkpointer(dsn: str | None = None) -> Checkpointer:
 
     assert_loop_compatible_for_pg()
 
-    from psycopg_pool import AsyncConnectionPool
+    import psycopg
+    from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
     from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
-    effective = (dsn or pg_dsn_from_env() or "").strip()
-    if not effective:
-        raise ValueError("no postgres DSN configured (set ENGRAM_CHECKPOINT_DSN)")
+    effective = require_pg_dsn(dsn)
+    open_timeout, conn_kwargs = _resolve_pool_timeouts(effective, connect_timeout)
+    conn_kwargs["autocommit"] = True
+    conn_kwargs["row_factory"] = _dict_row()
 
     # E2E 缺陷 I（前向兼容）：checkpoint 里冻结的 Engram 状态 dataclass
     # （AgentError 等）默认按"未注册类型"反序列化——LangGraph 未来严格
@@ -78,12 +99,23 @@ async def create_pg_checkpointer(dsn: str | None = None) -> Checkpointer:
             min_size=1,
             max_size=5,
             open=False,
-            kwargs={"autocommit": True, "row_factory": _dict_row()},
+            timeout=open_timeout,
+            kwargs=conn_kwargs,
         ),
     )
-    await pool.open()
-    saver = AsyncPostgresSaver(pool, serde=serde)
-    await saver.setup()  # 幂等建表（checkpoints / checkpoint_writes / …）
+    try:
+        await pool.open(wait=True, timeout=open_timeout)
+        saver = AsyncPostgresSaver(pool, serde=serde)
+        await saver.setup()  # 幂等建表（checkpoints / checkpoint_writes / …）
+    except BaseException as exc:
+        await _close_async_pool_quietly(pool)
+        if isinstance(exc, (PoolTimeout, psycopg.OperationalError)):
+            raise RuntimeError(
+                f"Failed to connect to PostgreSQL ({PG_DSN_ENV}): {exc}. "
+                "Start Postgres with `docker compose up -d postgres` or verify "
+                f"{PG_DSN_ENV}."
+            ) from exc
+        raise
     return saver
 
 

@@ -1,6 +1,6 @@
 # 流事件语义（Gateway-First SSE 消费契约）
 
-本文档固化 Engram 流式执行的 SSE 事件语义——Gateway FastAPI 执行面（`POST /sessions/{session_id}/chat`、`POST /sessions/{session_id}/research`、`GET /runs/{run_id}/stream`）发出事件帧，TUI（`engram`）、传统 CLI（`engram cli`）与 `engram run` 统一通过 `AsyncGatewayClient` / `GatewayClient` 消费并映射为规范化 `StreamEvent` 序列。本文是事件语义的**唯一权威来源**。后端契约测试（`engram/backend/tests/v1/unit/gateway/test_event_semantics.py`）从本文 §4 的 `sse` 示例代码块提取样例帧做机器校验——修改事件语义时必须同步更新本文并保证测试通过。
+本文档固化 Engram 流式执行的 SSE 事件语义——Gateway FastAPI 执行面（`POST /sessions/{session_id}/chat`、`POST /sessions/{session_id}/research`、`GET /runs/{run_id}/stream`）发出事件帧，TUI（`engram`）与 `engram run` 统一通过 `AsyncGatewayClient` / `GatewayClient` 消费并映射为规范化 `StreamEvent` 序列。本文是事件语义的**唯一权威来源**。后端契约测试（`engram/backend/tests/v1/unit/gateway/test_event_semantics.py`）从本文 §4 的 `sse` 示例代码块提取样例帧做机器校验——修改事件语义时必须同步更新本文并保证测试通过。
 
 ## 1. 传输与帧格式
 

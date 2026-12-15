@@ -202,6 +202,9 @@ def _build_env_content(
             # MODEL 留空=运行时默认（显式空行，模板三字段成组口径）
             overrides[f"{prefix}_MODEL"] = ""
 
+    # 统一 PostgreSQL 持久层（与 `engram init` 口径一致，避免首次启动触发 fail-fast）
+    overrides["ENGRAM_PG_DSN"] = _DEFAULT_PG_DSN
+
     # 功能开关
     overrides["ENGRAM_SKILL_ENABLED"] = "true" if skill else "false"
     overrides["ENGRAM_MCP_ENABLED"] = "true" if mcp else "false"
@@ -228,11 +231,14 @@ def _build_env_content(
     return "\n".join(result) + "\n"
 
 
+_DEFAULT_PG_DSN = "postgresql://engram:engram@localhost:5432/engram"
+
 # 最小模板（.env.example 不存在时的 fallback）
-_MINIMAL_TEMPLATE = """\
+_MINIMAL_TEMPLATE = f"""\
 # Engram .env
 DEEPSEEK_API_KEY=
 DEEPSEEK_BASE_URL=https://api.deepseek.com
+ENGRAM_PG_DSN={_DEFAULT_PG_DSN}
 ENGRAM_SKILL_ENABLED=false
 ENGRAM_MCP_ENABLED=false
 ENGRAM_SANDBOX_USE=

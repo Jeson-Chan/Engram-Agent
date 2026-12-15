@@ -11,20 +11,23 @@ import pytest
 
 from engram.backend.agents.multiagent.config import MultiAgentConfig
 from engram.backend.agents.multiagent.evolution.bootstrap import setup_l2
-from engram.backend.agents.multiagent.metrics import MultiAgentMetricsStore
+from engram.backend.agents.multiagent.metrics import (
+    InMemoryMultiAgentMetricsStore,
+    MultiAgentMetricsStore,
+)
 
 
 @pytest.fixture
-def metrics_store(tmp_path):
-    return MultiAgentMetricsStore(db_path=str(tmp_path / "test_l2_bootstrap.db"))
+def metrics_store(pg_pool):
+    return MultiAgentMetricsStore(pool=pg_pool)
 
 
 # -- config.l2.enabled=false -> None -----------------------------------------
 
 
-def test_setup_l2_disabled_returns_none(metrics_store):
+def test_setup_l2_disabled_returns_none():
     """config.l2.enabled=false -> setup_l2 returns None."""
-    result = setup_l2(MultiAgentConfig(), metrics_store)
+    result = setup_l2(MultiAgentConfig(), InMemoryMultiAgentMetricsStore())
     assert result is None
 
 
@@ -113,28 +116,28 @@ def test_setup_l2_worker_start_stop(metrics_store):
 # -- setup_multiagent integration (L2 enabled=true) -------------------------
 
 
-def test_setup_multiagent_l2_enabled_starts_daemon(tmp_path):
+def test_setup_multiagent_l2_enabled_starts_daemon(pg_pool):
     """setup_multiagent with l2.enabled=true."""
+    from dataclasses import replace
+
     from engram.backend.agents.multiagent.bootstrap import setup_multiagent
     from engram.backend.agents.multiagent.config import MultiAgentConfig
-    from dataclasses import replace
 
     config = replace(
         MultiAgentConfig(),
         enabled=True,
         specialists_use=("subagent",),  # only subagent (zero-config)
         l2=replace(MultiAgentConfig().l2, enabled=True),
-        metrics_db_path=str(tmp_path / "test_setup.db"),
     )
 
-    setup = setup_multiagent(config, agent_factory=lambda: None)
+    setup = setup_multiagent(config, agent_factory=lambda: None, pool=pg_pool)
     assert setup.l2_setup is not None
     assert setup.l2_setup.worker.is_running
     # Cleanup
     setup.l2_setup.worker.stop()
 
 
-def test_setup_multiagent_l2_disabled_no_daemon(tmp_path):
+def test_setup_multiagent_l2_disabled_no_daemon():
     """setup_multiagent with l2.enabled=false -> no daemon, L1 behavior unchanged."""
     from engram.backend.agents.multiagent.bootstrap import setup_multiagent
     from engram.backend.agents.multiagent.config import MultiAgentConfig
@@ -142,8 +145,11 @@ def test_setup_multiagent_l2_disabled_no_daemon(tmp_path):
     config = MultiAgentConfig(
         enabled=True,
         specialists_use=("subagent",),
-        metrics_db_path=str(tmp_path / "test_setup.db"),
     )
 
-    setup = setup_multiagent(config, agent_factory=lambda: None)
+    setup = setup_multiagent(
+        config,
+        agent_factory=lambda: None,
+        metrics_store=InMemoryMultiAgentMetricsStore(),
+    )
     assert setup.l2_setup is None

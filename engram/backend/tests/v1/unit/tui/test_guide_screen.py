@@ -443,7 +443,7 @@ def test_memory_tier_step_visible_venv_and_writes(tmp_path: Path, monkeypatch):
     for step in GUIDE_STEPS:
         monkeypatch.setenv(step.env_key, "orig")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "orig")
-    for extra in ("ENGRAM_REDIS_URL", "ENGRAM_MEMORY_PG_DSN"):
+    for extra in ("ENGRAM_REDIS_URL", "ENGRAM_PG_DSN"):
         monkeypatch.setenv(extra, "orig")
 
     async def check() -> None:
@@ -487,7 +487,7 @@ def test_memory_tier_step_visible_venv_and_writes(tmp_path: Path, monkeypatch):
     asyncio.run(check())
     text = env.read_text(encoding="utf-8")
     assert "ENGRAM_REDIS_URL=redis://localhost:6379/9" in text
-    assert "ENGRAM_MEMORY_PG_DSN=postgresql://engram:engram@localhost:5433/engram" in text
+    assert "ENGRAM_PG_DSN=postgresql://engram:engram@localhost:5433/engram" in text
 
 
 def test_memory_tier_skip_writes_no_keys(tmp_path: Path, monkeypatch):
@@ -507,7 +507,7 @@ def test_memory_tier_skip_writes_no_keys(tmp_path: Path, monkeypatch):
     asyncio.run(check())
     text = env.read_text(encoding="utf-8")
     assert "ENGRAM_REDIS_URL" not in text
-    assert "ENGRAM_MEMORY_PG_DSN" not in text
+    assert "ENGRAM_PG_DSN" not in text
 
 
 def test_memory_tier_unreachable_dep_warns(tmp_path: Path):

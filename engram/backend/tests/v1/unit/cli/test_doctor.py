@@ -27,7 +27,7 @@ def _probes(**overrides: bool) -> dict[str, ProbeResult]:
 def _set_all_enabled(monkeypatch) -> None:
     monkeypatch.setenv("ENGRAM_MEMORY_USE", "default")
     monkeypatch.setenv("ENGRAM_REDIS_URL", "redis://localhost:6379/0")
-    monkeypatch.setenv("ENGRAM_MEMORY_PG_DSN", "postgresql://engram:engram@localhost:5432/engram")
+    monkeypatch.setenv("ENGRAM_PG_DSN", "postgresql://engram:engram@localhost:5432/engram")
     monkeypatch.setenv("ENGRAM_MEMORY_PHASE2_ENABLED", "true")
     monkeypatch.setenv("ENGRAM_SKILL_ENABLED", "true")
     monkeypatch.setenv("ENGRAM_MULTIAGENT_ENABLED", "true")
@@ -63,18 +63,18 @@ def test_mcp_enabled_but_config_missing_is_broken(monkeypatch, tmp_path: Path):
     assert conn.state == "fail"
 
 
-def test_no_redis_marks_hot_tier_off_with_reason(monkeypatch, tmp_path: Path):
+def test_no_redis_marks_hot_tier_off_and_missing_pg_is_broken(monkeypatch, tmp_path: Path):
     monkeypatch.delenv("ENGRAM_REDIS_URL", raising=False)
-    monkeypatch.delenv("ENGRAM_MEMORY_PG_DSN", raising=False)
+    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
     monkeypatch.setenv("ENGRAM_MEMORY_USE", "default")
     report = doctor.build_report(tmp_path, probes=_probes(redis=False, pg=False))
     hot = next(c for c in report.capabilities if c.key == "memory_hot")
-    cold = next(c for c in report.capabilities if c.key == "memory_cold")
+    pg = next(c for c in report.capabilities if c.key == "postgres")
     llm = next(c for c in report.capabilities if c.key == "llm")
     assert hot.state == "off" and "未配置" in hot.detail
-    assert cold.state == "off" and "未配置" in cold.detail
+    assert pg.state == "broken" and "ENGRAM_PG_DSN" in pg.detail
     assert llm.state == "on"
-    assert report.has_broken is False
+    assert report.has_broken is True
 
 
 def test_phase2_without_memory_is_broken(monkeypatch, tmp_path: Path):
@@ -116,19 +116,18 @@ def test_run_doctor_json_and_exit_code(monkeypatch, tmp_path: Path, capsys):
 
 
 def test_doctor_tier_purpose_copy(monkeypatch, tmp_path: Path):
-    """web-config-surface：热层/冷层 off 文案精简为一句（保留环境变量名 + 结论）。"""
+    """热层 off 文案精简为一句；核心 Postgres 缺失时明确指向 ENGRAM_PG_DSN。"""
     monkeypatch.delenv("ENGRAM_REDIS_URL", raising=False)
-    monkeypatch.delenv("ENGRAM_MEMORY_PG_DSN", raising=False)
+    monkeypatch.delenv("ENGRAM_PG_DSN", raising=False)
     monkeypatch.setenv("ENGRAM_MEMORY_USE", "default")
     report = doctor.build_report(tmp_path, probes=_probes(redis=False, pg=False))
     hot = next(c for c in report.capabilities if c.key == "memory_hot")
-    cold = next(c for c in report.capabilities if c.key == "memory_cold")
+    pg = next(c for c in report.capabilities if c.key == "postgres")
     assert "ENGRAM_REDIS_URL" in hot.detail
     assert "功能不受影响" in hot.detail
-    assert "ENGRAM_MEMORY_PG_DSN" in cold.detail
-    assert "功能不受影响" in cold.detail
-    # 精简：单句（无分号/句号分隔的第二句）
-    assert "；" not in hot.detail and "；" not in cold.detail
+    assert "ENGRAM_PG_DSN" in pg.detail
+    assert pg.state == "broken"
+    assert "；" not in hot.detail
 
 
 def test_tui_capability_lines_show_deployment(monkeypatch, tmp_path: Path):

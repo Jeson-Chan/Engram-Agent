@@ -109,7 +109,6 @@ class MultiAgentConfig:
     subagent_tool_groups: tuple[str, ...] = ("core",)
     subagent_max_steps: int = 20
     subagent_timeout_seconds: int = 300
-    metrics_db_path: str = ".engram/multiagent.db"
     metrics_health_threshold: float = 0.4
     metrics_min_invoked: int = 5
     # Pi specialist 配置（决策 2 + 决策 3 + 决策 5）
@@ -129,7 +128,6 @@ class MultiAgentConfig:
 STARTUP_ONLY_FIELDS = frozenset({
     "enabled",
     "specialists_use",
-    "metrics_db_path",
     "l2.enabled",
     "l3.enabled",
 })
@@ -177,7 +175,6 @@ def load_multiagent_config() -> MultiAgentConfig:
         subagent_tool_groups=_env_tuple("ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS", ("core",)),
         subagent_max_steps=_env_int("ENGRAM_MULTIAGENT_SUBAGENT_MAX_STEPS", 20),
         subagent_timeout_seconds=_env_int("ENGRAM_MULTIAGENT_SUBAGENT_TIMEOUT", 300),
-        metrics_db_path=os.getenv("ENGRAM_MULTIAGENT_DB_PATH", ".engram/multiagent.db"),
         metrics_health_threshold=_env_float("ENGRAM_MULTIAGENT_HEALTH_THRESHOLD", 0.4),
         metrics_min_invoked=_env_int("ENGRAM_MULTIAGENT_MIN_INVOKED", 5),
         # Pi specialist 配置（决策 2 + 决策 3 + 决策 5）

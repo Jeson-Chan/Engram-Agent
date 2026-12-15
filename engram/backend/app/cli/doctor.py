@@ -171,21 +171,21 @@ def build_report(
             (redis_probe.fix if redis_probe is not None else "") or "启动 Redis",
         ))
 
-    pg_dsn = _env("ENGRAM_MEMORY_PG_DSN")
+    pg_dsn = _env("ENGRAM_PG_DSN")
     pg_probe = _probe(probe_results, "pg")
     if not pg_dsn:
-        # web-config-surface：off 说明精简为一句
         capabilities.append(Capability(
-            "memory_cold", "记忆冷层（Postgres）", "off",
-            "未配置 ENGRAM_MEMORY_PG_DSN——默认单层存储，功能不受影响",
+            "postgres", "核心存储（Postgres）", "broken",
+            "未配置 ENGRAM_PG_DSN（核心必选基础设施）",
+            "运行 engram init 或设置 ENGRAM_PG_DSN=postgresql://engram:engram@localhost:5432/engram",
         ))
     elif pg_probe is not None and pg_probe.available:
-        capabilities.append(Capability("memory_cold", "记忆冷层（Postgres）", "on", pg_probe.detail))
+        capabilities.append(Capability("postgres", "核心存储（Postgres）", "on", pg_probe.detail))
     else:
         capabilities.append(Capability(
-            "memory_cold", "记忆冷层（Postgres）", "broken",
+            "postgres", "核心存储（Postgres）", "broken",
             pg_probe.detail if pg_probe is not None else "Postgres 探测未执行",
-            (pg_probe.fix if pg_probe is not None else "") or "启动 Postgres",
+            (pg_probe.fix if pg_probe is not None else "") or "启动 Postgres（docker compose up -d postgres）",
         ))
 
     phase2 = _env_true("ENGRAM_MEMORY_PHASE2_ENABLED")
@@ -340,10 +340,16 @@ def build_report(
             "ok" if tavily_result is not None and tavily_result.available else "fail",
             tavily_result.detail if tavily_result is not None else "探测未执行",
         ))
-    connectivity.append(_connectivity_probe(
-        probe_results, "pg", "Postgres", configured=bool(pg_dsn),
-        unconfigured_detail="未配置（Markdown 记忆）",
-    ))
+    if not pg_dsn:
+        connectivity.append(Connectivity(
+            "pg", "Postgres", "fail", "未配置 ENGRAM_PG_DSN（核心必选基础设施）",
+        ))
+    else:
+        connectivity.append(Connectivity(
+            "pg", "Postgres",
+            "ok" if pg_probe is not None and pg_probe.available else "fail",
+            pg_probe.detail if pg_probe is not None else "探测未执行",
+        ))
     connectivity.append(_connectivity_probe(
         probe_results, "redis", "Redis", configured=bool(redis_url),
         unconfigured_detail="未配置（Markdown 记忆）",

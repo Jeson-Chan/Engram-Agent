@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
-import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -23,7 +23,10 @@ from engram.backend.agents.multiagent.exceptions import (
     SubagentSpawnDepthError,
     SubagentTimeoutError,
 )
-from engram.backend.agents.multiagent.metrics import MultiAgentMetricsStore
+from engram.backend.agents.multiagent.metrics import (
+    InMemoryMultiAgentMetricsStore,
+    MultiAgentMetricsStore,
+)
 from engram.backend.agents.multiagent.middleware import OrchestrationMiddleware
 from engram.backend.agents.multiagent.redaction import REDACTED, redact_secrets
 from engram.backend.agents.multiagent.runtimes.claude_code_runtime import (
@@ -550,9 +553,31 @@ class TestScenario7ZeroCredentialLeakage:
         _assert_zero_secret_leak(tool_msg_content)
         assert REDACTED in tool_msg_content
 
-        # 4. MultiAgentMetricsStore 持久化日志（SQLite）脱敏
-        db_path = tmp_path / "multiagent_sec.db"
-        store = MultiAgentMetricsStore(str(db_path))
+        # 4. MultiAgentMetricsStore 持久化日志（PostgreSQL SQL 参数）与 InMemoryMultiAgentMetricsStore 脱敏
+        recorded_sql: list[tuple[str, object]] = []
+
+        class _FakeCursor:
+            def fetchone(self):
+                return None
+
+            def fetchall(self):
+                return []
+
+        class _FakeConn:
+            @contextmanager
+            def transaction(self):
+                yield
+
+            def execute(self, sql: str, params=None):
+                recorded_sql.append((sql, params))
+                return _FakeCursor()
+
+        class _FakePool:
+            @contextmanager
+            def connection(self):
+                yield _FakeConn()
+
+        store = MultiAgentMetricsStore(pool=_FakePool())  # type: ignore[arg-type]
         store.record_judgment(
             run_id="run-sec-1",
             specialist_name="codex",
@@ -573,20 +598,46 @@ class TestScenario7ZeroCredentialLeakage:
             )
         )
 
-        # 直接扫描 SQLite 落盘内容，确认零明文凭据落盘
-        conn = sqlite3.connect(str(db_path))
-        try:
-            judgment_rows = conn.execute(
-                "SELECT gap_analysis FROM specialist_judgments"
-            ).fetchall()
-            decision_rows = conn.execute(
-                "SELECT goal, success_criteria, lesson_text FROM specialist_decision_log"
-            ).fetchall()
-        finally:
-            conn.close()
-
-        persisted_dump = json.dumps(
-            {"judgments": judgment_rows, "decisions": decision_rows}
-        )
+        # 直接扫描即将写入 PostgreSQL 的全部 SQL 参数，确认零明文凭据落盘
+        write_params = [
+            params
+            for sql, params in recorded_sql
+            if "INSERT INTO specialist_judgments" in sql
+            or "INSERT INTO specialist_decision_log" in sql
+        ]
+        assert len(write_params) == 2
+        persisted_dump = json.dumps(write_params, default=str)
         _assert_zero_secret_leak(persisted_dump)
         assert REDACTED in persisted_dump
+
+        mem_store = InMemoryMultiAgentMetricsStore()
+        mem_store.record_judgment(
+            run_id="run-sec-2",
+            specialist_name="codex",
+            success=False,
+            gap_analysis=secret_text,
+        )
+        mem_store.save_decision_log(
+            DecisionLogRecord(
+                log_id="log-sec-2",
+                specialist_name="codex",
+                task_id="task-sec-2",
+                goal=f"connect {secret_text}",
+                success_criteria=f"verify {_SECRET_OPENAI}",
+                failure_category=None,
+                success_criteria_met=0,
+                lesson_text=f"avoid leaking Bearer {_SECRET_BEARER}",
+                timestamp="2026-12-04T00:00:00Z",
+            )
+        )
+        mem_logs = mem_store.get_decision_logs("codex", None, 10)
+        mem_dump = json.dumps(
+            {
+                "judgments": mem_store._judgments,
+                "decisions": [
+                    (r.goal, r.success_criteria, r.lesson_text) for r in mem_logs
+                ],
+            }
+        )
+        _assert_zero_secret_leak(mem_dump)
+        assert REDACTED in mem_dump

@@ -385,7 +385,7 @@ def test_settings_strict_diff_save_command_lists_and_gateway_put_config(
     _clear_pi_env(monkeypatch)
     # Simulate Docker container env vars present in process environment
     monkeypatch.setenv("ENGRAM_REDIS_URL", "redis://redis:6379/0")
-    monkeypatch.setenv("ENGRAM_MEMORY_PG_DSN", "postgresql://engram:engram@postgres:5432/engram")
+    monkeypatch.setenv("ENGRAM_PG_DSN", "postgresql://engram:engram@postgres:5432/engram")
     monkeypatch.delenv("ENGRAM_SANDBOX_ALLOWED_COMMANDS", raising=False)
     monkeypatch.delenv("ENGRAM_SANDBOX_BLOCKED_COMMANDS", raising=False)
     monkeypatch.delenv("ENGRAM_MEMORY_PHASE2_TURNS", raising=False)
@@ -471,6 +471,6 @@ def test_settings_strict_diff_save_command_lists_and_gateway_put_config(
         assert saved["ENGRAM_SANDBOX_BLOCKED_COMMANDS"] == "rm,wget"
         # Container env vars were NOT written into host .env
         assert "ENGRAM_REDIS_URL" not in saved
-        assert "ENGRAM_MEMORY_PG_DSN" not in saved
+        assert "ENGRAM_PG_DSN" not in saved
 
     asyncio.run(check())

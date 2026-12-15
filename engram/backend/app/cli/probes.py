@@ -104,11 +104,10 @@ def probe_redis(url: str | None = None, timeout: float = 1.5) -> ProbeResult:
 
 
 def probe_pg(dsn: str | None = None, timeout: float = 1.5) -> ProbeResult:
-    """Postgres 可达性（默认探测 compose 暴露的 localhost:5432）。"""
+    """Postgres 可达性（优先探测 ENGRAM_PG_DSN，缺省探测 localhost:5432）。"""
     raw_candidates = [
         dsn,
-        os.environ.get("ENGRAM_MEMORY_PG_DSN", ""),
-        os.environ.get("ENGRAM_CHECKPOINT_DSN", ""),
+        os.environ.get("ENGRAM_PG_DSN", ""),
         _DEFAULT_PG_DSN,
     ]
     seen_dsns: set[str] = set()
@@ -134,7 +133,7 @@ def probe_pg(dsn: str | None = None, timeout: float = 1.5) -> ProbeResult:
         except Exception as exc:  # noqa: BLE001
             last_error = f"{label} {exc.__class__.__name__}"
     detail = f"Postgres 不可达（{last_error}）" if last_error else "Postgres 不可达"
-    return ProbeResult("pg", False, detail, "启动 Postgres 或使用 Markdown 记忆")
+    return ProbeResult("pg", False, detail, "启动 Postgres（docker compose up -d postgres）或运行 engram init")
 
 
 def probe_mcp_config(project_root: Path) -> ProbeResult:

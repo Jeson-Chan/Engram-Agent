@@ -27,13 +27,10 @@
 | `DEEPSEEK_BASE_URL` | https://api.deepseek.com | `engram/backend/agents/config/provider_profile.py` | deepseek API 端点 |
 | `DEEPSEEK_ENABLED` | true | `engram/backend/agents/config/provider_config.py` | 单独禁用 deepseek（false=禁用） |
 | `DEEPSEEK_MODEL` | deepseek-v4-flash | `engram/backend/agents/config/provider_profile.py` | deepseek 默认模型 |
-| `ENGRAM_CHECKPOINT_DSN` | （空） | `engram/backend/agents/runtime/pg_checkpointer.py`<br>`engram/backend/agents/runtime/run_store.py`<br>`engram/backend/app/bootstrap.py`<br>`engram/backend/app/cli/probes.py` | LangGraph 会话状态持久层 DSN（compose 注入） |
-| `ENGRAM_CHECKPOINT_SQLITE_PATH` | （空） | `engram/backend/agents/runtime/sqlite_checkpointer.py`<br>`engram/backend/app/bootstrap.py`<br>`engram/backend/app/gateway/main.py` | LangGraph 会话状态 SQLite 落盘路径（未配 PG DSN 时默认 .engram/checkpoints.db） |
 | `ENGRAM_CONSOLIDATION_CLAIM_MIN_IDLE_MS` | — | `engram/backend/agents/memory/consolidation_worker.py` | 记忆巩固 Redis Stream 孤儿消息认领最小空闲毫秒数（默认 30000） |
 | `ENGRAM_CONSOLIDATION_MAX_RETRIES` | — | `engram/backend/agents/memory/consolidation_worker.py` | 记忆巩固单条消息最大重试次数（超限转入失败审计流，默认 3） |
 | `ENGRAM_DOCKER` | （空） | `engram/backend/agents/config/loader.py`<br>`engram/backend/agents/multiagent/installer/pi_installer.py`<br>`engram/backend/app/cli/probes.py`<br>`engram/backend/app/gateway/auth.py`<br>`engram/backend/app/tui/env_schema.py` | 容器运行环境标记（1=强制按非回环 Fail-closed 鉴权与容器探测） |
 | `ENGRAM_GATEWAY_AUTH_TOKEN` | （空） | `engram/backend/app/bootstrap.py`<br>`engram/backend/app/client/gateway_supervisor.py`<br>`engram/backend/app/gateway/auth.py`<br>`engram/backend/app/gateway/entry.py` | 网关 Bearer 鉴权 Token（非回环/容器 Fail-closed 必填；本机托管自动生成） |
-| `ENGRAM_GATEWAY_DB` | （空） | `engram/backend/agents/runtime/run_store.py`<br>`engram/backend/app/gateway/main.py`<br>`engram/backend/app/gateway/session_store.py` | 网关会话库路径（SQLite） |
 | `ENGRAM_GATEWAY_HOST` | （空） | `engram/backend/app/bootstrap.py`<br>`engram/backend/app/gateway/__main__.py`<br>`engram/backend/app/gateway/auth.py`<br>`engram/backend/app/gateway/entry.py` | 网关监听地址（本机默认 127.0.0.1；非回环自动强制鉴权） |
 | `ENGRAM_GATEWAY_INSTANCE_ID` | （空） | `engram/backend/app/gateway/entry.py` | 网关实例 ID（健康探针与托管复用校验用，默认自动生成） |
 | `ENGRAM_GATEWAY_PORT` | （空） | `engram/backend/app/bootstrap.py`<br>`engram/backend/app/gateway/__main__.py`<br>`engram/backend/app/gateway/entry.py` | 网关监听端口（默认 8000） |
@@ -51,7 +48,6 @@
 | `ENGRAM_MEMORY_ENABLE_RECALL` | true | `engram/backend/agents/config/loader.py` | 记忆召回开关（before_model） |
 | `ENGRAM_MEMORY_HOT_MAX_ENTRIES` | 50 | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/gateway/config_api.py` | 热层（Redis）最大记忆条目数，超出时降温至冷层（默认 50） |
 | `ENGRAM_MEMORY_HOT_MIN_STRENGTH` | 0.35 | `engram/backend/agents/config/loader.py` | 热层（Redis）最低记忆强度阈值，低于时降温至冷层（默认 0.35） |
-| `ENGRAM_MEMORY_PG_DSN` | （空） | `engram/backend/agents/memory/strategies/default/strategy.py`<br>`engram/backend/app/bootstrap.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/cli/probes.py`<br>`engram/backend/app/demo/seed.py`<br>`engram/backend/app/tui/guide_screen.py`<br>`engram/backend/app/tui/settings_screen.py` | 记忆冷层 Postgres DSN（compose 注入） |
 | `ENGRAM_MEMORY_PHASE2_ENABLED` | false | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/bootstrap.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/tui/settings_screen.py` | L5 自动沉淀（Phase 2） |
 | `ENGRAM_MEMORY_PHASE2_TURNS` | 3 | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/bootstrap.py`<br>`engram/backend/app/gateway/config_api.py`<br>`engram/backend/app/tui/settings_screen.py` | 自动沉淀触发轮数 |
 | `ENGRAM_MEMORY_STORAGE_PATH` | .engram/memory | `engram/backend/agents/config/loader.py` | 记忆 Markdown 持久化根目录 |
@@ -59,7 +55,6 @@
 | `ENGRAM_MEMORY_TTL_SECONDS` | 86400 / （空） | `engram/backend/agents/config/loader.py`<br>`engram/backend/agents/memory/adapters/redis_store.py`<br>`engram/backend/app/gateway/config_api.py` | 热层 TTL 覆盖（秒，0=永久，默认 86400） |
 | `ENGRAM_MEMORY_USE` | （空） | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/bootstrap.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/tui/settings_screen.py` | 记忆主 Provider（空=禁用；default=Markdown+BM25） |
 | `ENGRAM_MULTIAGENT_AUTO_APPROVE` | True | `engram/backend/agents/multiagent/config.py` | specialist 调用自动批准（默认 true） |
-| `ENGRAM_MULTIAGENT_DB_PATH` | .engram/multiagent.db | `engram/backend/agents/multiagent/config.py` | MultiAgent 指标与决策 SQLite 路径（默认 .engram/multiagent.db） |
 | `ENGRAM_MULTIAGENT_ENABLED` | True | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/tui/settings_screen.py` | MultiAgent 总开关（默认 true） |
 | `ENGRAM_MULTIAGENT_HEALTH_THRESHOLD` | 0.4 | `engram/backend/agents/multiagent/config.py` | MultiAgent 健康度退化阈值（默认 0.4） |
 | `ENGRAM_MULTIAGENT_L2_COOLDOWN` | 3600.0 | `engram/backend/agents/multiagent/config.py` | L2 演化冷却时间秒数（默认 3600.0） |
@@ -82,10 +77,9 @@
 | `ENGRAM_MULTIAGENT_SUBAGENT_TIMEOUT` | 300 | `engram/backend/agents/multiagent/config.py` | Subagent 单次调用超时秒数（默认 300） |
 | `ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS` | — | `engram/backend/agents/multiagent/config.py`<br>`engram/backend/app/tui/settings_screen.py` | Subagent 允许的工具权限组（逗号分隔，默认 core） |
 | `ENGRAM_MULTIAGENT_TIMEOUT` | 600 | `engram/backend/agents/multiagent/config.py` | Specialist 单次调用超时秒数（默认 600） |
-| `ENGRAM_PG_DSN` | — | `engram/backend/agents/runtime/pg_checkpointer.py`<br>`engram/backend/agents/runtime/run_store.py` | 网关 Postgres DSN |
+| `ENGRAM_PG_DSN` | （空） | `engram/backend/agents/memory/strategies/default/strategy.py`<br>`engram/backend/agents/runtime/pg_pool.py`<br>`engram/backend/app/bootstrap.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/cli/probes.py`<br>`engram/backend/app/demo/seed.py`<br>`engram/backend/app/tui/guide_screen.py`<br>`engram/backend/app/tui/settings_screen.py` | 统一 PostgreSQL 连接串（Checkpoints / Sessions / Runs / Memory / Skills / MultiAgent，必填） |
 | `ENGRAM_PROVIDER` | （空） | `engram/backend/app/gateway/execution_api.py`<br>`engram/backend/app/gateway/views.py` | 默认 LLM Provider 覆盖（请求仅传 model 时使用） |
 | `ENGRAM_REDIS_URL` | （空） | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/bootstrap.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/cli/probes.py`<br>`engram/backend/app/demo/seed.py`<br>`engram/backend/app/gateway/config_api.py`<br>`engram/backend/app/tui/guide_screen.py`<br>`engram/backend/app/tui/settings_screen.py` | 记忆热层 Redis URL（compose 注入） |
-| `ENGRAM_RUNS_PG_DSN` | （空） | `engram/backend/agents/runtime/run_store.py`<br>`engram/backend/app/bootstrap.py`<br>`engram/backend/app/demo/seed.py`<br>`engram/backend/app/gateway/main.py` | Run 记录 Postgres DSN |
 | `ENGRAM_SANDBOX_ALLOWED_COMMANDS` | — | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/tui/settings_screen.py` | Local 沙箱额外放行命令列表（逗号分隔，追加至内置白名单） |
 | `ENGRAM_SANDBOX_ALLOW_HOST_BASH` | true | `engram/backend/agents/config/loader.py`<br>`engram/backend/app/cli/doctor.py` | Local 沙箱是否允许宿主机 bash |
 | `ENGRAM_SANDBOX_BIND_HOST` | 127.0.0.1 | `engram/backend/agents/sandbox/docker/local_container_backend.py` | Docker 沙箱端口映射宿主机绑定地址（默认 127.0.0.1） |
@@ -107,7 +101,6 @@
 | `ENGRAM_SANDBOX_WSL_USER` | — | `engram/backend/agents/config/loader.py` | WSL 执行用户 |
 | `ENGRAM_SEARCH_HARD_LIMIT` | 20 | `engram/backend/agents/leader/factory.py` | 搜索硬上限（强制收尾） |
 | `ENGRAM_SEARCH_SOFT_LIMIT` | 12 | `engram/backend/agents/leader/factory.py` | 搜索软上限（注入停止提醒） |
-| `ENGRAM_SKILL_DB_PATH` | .engram/skills.db | `engram/backend/agents/skill/config.py` | Skill SQLite 路径 |
 | `ENGRAM_SKILL_DIRS` | （空） | `engram/backend/agents/skill/config.py` | Skill 扫描目录（逗号分隔） |
 | `ENGRAM_SKILL_ENABLED` | false | `engram/backend/agents/skill/config.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/tui/settings_screen.py` | Skill 模块总开关 |
 | `ENGRAM_SKILL_EVAL_ASYNC` | true | `engram/backend/agents/skill/config.py` | L3 Skill 评估是否异步执行（默认 true） |

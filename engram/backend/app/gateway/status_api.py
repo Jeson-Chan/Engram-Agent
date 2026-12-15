@@ -115,13 +115,13 @@ def mount_status_routes(app: FastAPI) -> None:
     def list_runs(session_id: str) -> list[dict]:
         """会话运行历史（thread_id 维度，TUI Ctrl+O 时间线数据源）。
 
-        只读 PGRunStore 投影；未配 PG（ENGRAM_RUNS_PG_DSN / checkpoint DSN）
+        只读 PGRunStore 投影；未配 PG（ENGRAM_PG_DSN）
         时 503，session 不存在时 404。
         """
         store = getattr(app.state, "run_store", None)
         if store is None:
             raise HTTPException(
-                status_code=503, detail="run history requires PG (ENGRAM_RUNS_PG_DSN)"
+                status_code=503, detail="run history requires PG (ENGRAM_PG_DSN)"
             )
         record = app.state.session_registry.get(session_id)
         if record is None:

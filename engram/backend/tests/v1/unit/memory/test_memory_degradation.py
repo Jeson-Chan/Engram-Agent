@@ -34,7 +34,7 @@ class TestBuildDefaultProviderDegradation:
     def test_both_unreachable_degrades_to_markdown_with_warnings_and_journal(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        monkeypatch.setenv("ENGRAM_MEMORY_PG_DSN", "postgresql://u:p@127.0.0.1:59999/db")
+        monkeypatch.setenv("ENGRAM_PG_DSN", "postgresql://u:p@127.0.0.1:59999/db")
         monkeypatch.setenv("ENGRAM_MEMORY_CONNECT_TIMEOUT", "0.2")
         set_memory_config(
             replace(
@@ -67,7 +67,7 @@ class TestBuildDefaultProviderDegradation:
     ) -> None:
         import fakeredis
 
-        monkeypatch.setenv("ENGRAM_MEMORY_PG_DSN", "postgresql://u:p@127.0.0.1:59999/db")
+        monkeypatch.setenv("ENGRAM_PG_DSN", "postgresql://u:p@127.0.0.1:59999/db")
         set_memory_config(
             replace(
                 get_memory_config(),
@@ -92,7 +92,7 @@ class TestBuildDefaultProviderDegradation:
     def test_only_redis_unreachable_keeps_pg_tier(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        monkeypatch.setenv("ENGRAM_MEMORY_PG_DSN", "postgresql://u:p@localhost:5432/db")
+        monkeypatch.setenv("ENGRAM_PG_DSN", "postgresql://u:p@localhost:5432/db")
         set_memory_config(
             replace(
                 get_memory_config(),
@@ -129,7 +129,7 @@ class TestBootstrapAndTuiDegradation:
 
         monkeypatch.setenv("ENGRAM_MEMORY_USE", "default")
         monkeypatch.setenv("ENGRAM_MEMORY_STORAGE_PATH", str(tmp_path / "mem"))
-        monkeypatch.setenv("ENGRAM_MEMORY_PG_DSN", "postgresql://u:p@127.0.0.1:59999/db")
+        monkeypatch.setenv("ENGRAM_PG_DSN", "postgresql://u:p@127.0.0.1:59999/db")
         monkeypatch.setenv("ENGRAM_REDIS_URL", "redis://127.0.0.1:59998/0")
         monkeypatch.setenv("ENGRAM_MEMORY_CONNECT_TIMEOUT", "0.2")
         monkeypatch.setenv("ENGRAM_MCP_ENABLED", "false")

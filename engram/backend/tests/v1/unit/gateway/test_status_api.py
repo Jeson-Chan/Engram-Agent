@@ -46,7 +46,17 @@ def _make_runtime(logs_root: Path, records: dict | None = None):
 
 
 def _client(runtime):
-    app = create_app(runtime_factory=lambda: runtime)
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from engram.backend.agents.runtime.run_store import InMemoryRunStore
+    from engram.backend.app.gateway.session_store import InMemorySessionStore
+
+    app = create_app(
+        runtime_factory=lambda: runtime,
+        checkpointer_override=InMemorySaver(),
+        session_store_override=InMemorySessionStore(),
+        run_store_override=InMemoryRunStore(),
+    )
     return TestClient(app), app
 
 

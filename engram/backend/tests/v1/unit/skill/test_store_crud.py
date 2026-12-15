@@ -1,4 +1,4 @@
-"""SQLiteSkillStore CRUD + version DAG 测试（B2）。
+"""PGSkillStore CRUD + version DAG 测试（B2）。
 
 覆盖 spec Scenario:
 - register 幂等（同 id 二次不覆盖）
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from engram.backend.agents.skill.store import SQLiteSkillStore
+from engram.backend.agents.skill.store import PGSkillStore
 from engram.backend.agents.skill.types import SkillLineage, SkillRecord
 
 
@@ -38,9 +38,9 @@ def _make_record(
 
 # ── register 幂等 ──────────────────────────────────────────
 
-def test_register_idempotent_same_id_not_overwrite(tmp_path):
+def test_register_idempotent_same_id_not_overwrite(pg_pool):
     """同 skill_id 二次 register 不覆盖、不报错。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record(description="original")
     store.register(rec)
 
@@ -56,9 +56,9 @@ def test_register_idempotent_same_id_not_overwrite(tmp_path):
 
 # ── get 还原 allowed_tools + lineage ───────────────────────
 
-def test_get_restores_allowed_tools_tuple(tmp_path):
+def test_get_restores_allowed_tools_tuple(pg_pool):
     """get 还原 allowed_tools 为 tuple。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record(allowed_tools=("web_search", "browse_page"))
     store.register(rec)
 
@@ -69,9 +69,9 @@ def test_get_restores_allowed_tools_tuple(tmp_path):
     store.close()
 
 
-def test_get_restores_lineage_parents(tmp_path):
+def test_get_restores_lineage_parents(pg_pool):
     """get 从 skill_lineage_parents 表还原 parent_skill_ids。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     parent = _make_record(skill_id="sv__imp_p1", content_hash="hash_p")
     store.register(parent)
 
@@ -96,9 +96,9 @@ def test_get_restores_lineage_parents(tmp_path):
 
 # ── get_active / list_active ───────────────────────────────
 
-def test_get_active_returns_active_version(tmp_path):
+def test_get_active_returns_active_version(pg_pool):
     """get_active 返回 is_active=1 的版本。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record()
     store.register(rec)
 
@@ -108,9 +108,9 @@ def test_get_active_returns_active_version(tmp_path):
     store.close()
 
 
-def test_list_active_returns_all_active(tmp_path):
+def test_list_active_returns_all_active(pg_pool):
     """list_active 返回所有 is_active=1 的 skill。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     store.register(_make_record(skill_id="a__imp_1", name="alpha"))
     store.register(_make_record(skill_id="b__imp_2", name="beta"))
 
@@ -123,9 +123,9 @@ def test_list_active_returns_all_active(tmp_path):
 
 # ── create_version 切 active ───────────────────────────────
 
-def test_create_version_switches_active(tmp_path):
+def test_create_version_switches_active(pg_pool):
     """create_version: 新 node is_active=1，旧 node is_active=0，lineage_parents 含 (new, parent)。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     v1 = _make_record(skill_id="sv__imp_v1", content_hash="h1")
     store.register(v1)
 
@@ -157,9 +157,9 @@ def test_create_version_switches_active(tmp_path):
 
 # ── rollback 切指针不删除 ───────────────────────────────────
 
-def test_rollback_switches_pointer_no_delete(tmp_path):
+def test_rollback_switches_pointer_no_delete(pg_pool):
     """rollback: 激活旧 node，新 node deactive，新 node 行仍在。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     v1 = _make_record(skill_id="sv__imp_v1", content_hash="h1")
     store.register(v1)
 
@@ -190,9 +190,9 @@ def test_rollback_switches_pointer_no_delete(tmp_path):
 
 # ── get_versions 按 generation 升序 ─────────────────────────
 
-def test_get_versions_ordered_by_generation(tmp_path):
+def test_get_versions_ordered_by_generation(pg_pool):
     """get_versions 返回所有版本，ORDER BY generation ASC。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     v1 = _make_record(skill_id="sv__imp_v1", content_hash="h1")
     store.register(v1)
 
@@ -224,9 +224,9 @@ def test_get_versions_ordered_by_generation(tmp_path):
 
 # ── create_version 重复 skill_id 抛 ValueError ──────────────
 
-def test_create_version_duplicate_skill_id_raises(tmp_path):
+def test_create_version_duplicate_skill_id_raises(pg_pool):
     """同 skill_id 二次 create_version 抛 ValueError（保护 is_active 单指针不变量）。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     v1 = _make_record(skill_id="sv__imp_v1", content_hash="h1")
     store.register(v1)
 
@@ -247,11 +247,9 @@ def test_create_version_duplicate_skill_id_raises(tmp_path):
 
 # ── discover 同步文件变更 ───────────────────────────────────
 
-def test_discover_updates_changed_file(tmp_path):
+def test_discover_updates_changed_file(tmp_path, pg_pool):
     """discover: skill_id 已存在时 UPDATE path/content_hash/description。"""
-
-
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
 
     skill_dir = tmp_path / "skills" / "my-skill"
     skill_dir.mkdir(parents=True)
@@ -292,13 +290,13 @@ def test_discover_updates_changed_file(tmp_path):
 # ── set_enabled 持久 enable/disable ──────────────────────
 
 
-def test_discover_does_not_reset_runtime_enabled(tmp_path):
+def test_discover_does_not_reset_runtime_enabled(tmp_path, pg_pool):
     """discover 同步文件变更时不得把运行时禁用态写回 frontmatter 默认。
 
     2026-11-23 修复回归：此前每次网关启动 discover→_upsert_record 的 UPDATE
     分支带 enabled=frontmatter 默认值，运行时禁用态重启即丢失。
     """
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     skill_dir = tmp_path / "skills" / "my-skill"
     skill_dir.mkdir(parents=True)
     smd = skill_dir / "SKILL.md"
@@ -321,26 +319,24 @@ def test_discover_does_not_reset_runtime_enabled(tmp_path):
     store.close()
 
 
-def test_set_enabled_persists(tmp_path):
-    """set_enabled 持久 SQLite，跨实例生效。"""
-    db = tmp_path / "skills.db"
-    store = SQLiteSkillStore(db)
+def test_set_enabled_persists(pg_isolated_dsn):
+    """set_enabled 持久 PostgreSQL，跨实例生效。"""
+    store = PGSkillStore(pg_isolated_dsn)
     rec = _make_record()
     store.register(rec)
-    assert store.get(rec.skill_id).enabled is True  # 默认 enabled
+    assert store.get(rec.skill_id).enabled is True
 
     assert store.set_enabled(rec.skill_id, False) is True
     assert store.get(rec.skill_id).enabled is False
     store.close()
 
-    # 跨实例（重启）仍禁用
-    store2 = SQLiteSkillStore(db)
+    store2 = PGSkillStore(pg_isolated_dsn)
     assert store2.get(rec.skill_id).enabled is False
     store2.close()
 
 
-def test_set_enabled_re_enable(tmp_path):
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+def test_set_enabled_re_enable(pg_pool):
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record()
     store.register(rec)
     store.set_enabled(rec.skill_id, False)
@@ -350,15 +346,15 @@ def test_set_enabled_re_enable(tmp_path):
     store.close()
 
 
-def test_set_enabled_nonexistent_returns_false(tmp_path):
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+def test_set_enabled_nonexistent_returns_false(pg_pool):
+    store = PGSkillStore(pool=pg_pool)
     assert store.set_enabled("nonexistent__id", True) is False
     store.close()
 
 
-def test_set_enabled_filtered_from_list_active(tmp_path):
+def test_set_enabled_filtered_from_list_active(pg_pool):
     """disabled skill 不在 list_active（selector 据此过滤）。"""
-    store = SQLiteSkillStore(tmp_path / "skills.db")
+    store = PGSkillStore(pool=pg_pool)
     rec = _make_record()
     store.register(rec)
     assert len(store.list_active()) == 1
@@ -367,3 +363,78 @@ def test_set_enabled_filtered_from_list_active(tmp_path):
     # 但 get_active/get 的 enabled=False
     assert store.get(rec.skill_id).enabled is False
     store.close()
+
+
+def test_get_and_get_active_close_cursor_before_row_to_record() -> None:
+    """get() 与 get_active() 必须先退出 dict_row cursor 上下文再调用 _row_to_record。"""
+    from contextlib import contextmanager
+
+    sample_row = {
+        "skill_id": "sv__imp_a1b2c3d4",
+        "name": "source-verification",
+        "path": "/skills/sv/SKILL.md",
+        "content_hash": "hash_aaaa",
+        "is_active": 1,
+        "generation": 1,
+        "origin": "IMPORTED",
+        "created_by": "test",
+        "description": "verify sources",
+        "allowed_tools": '["web_search"]',
+        "enabled": 1,
+        "total_selections": 0,
+        "total_applied": 0,
+        "total_completions": 0,
+        "total_fallbacks": 0,
+        "created_at": "2026-01-01T00:00:00Z",
+        "last_updated": "2026-01-01T00:00:00Z",
+    }
+
+    class _FakeCursor:
+        def __init__(self, conn: "_FakeConn") -> None:
+            self._conn = conn
+
+        def __enter__(self) -> "_FakeCursor":
+            self._conn.open_cursors += 1
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> None:
+            self._conn.open_cursors -= 1
+
+        def execute(self, _sql: str, _params: tuple = ()):
+            return self
+
+        def fetchone(self):
+            return dict(sample_row)
+
+    class _FakeParentResult:
+        def fetchall(self):
+            return [("parent__0",)]
+
+    class _FakeConn:
+        def __init__(self) -> None:
+            self.open_cursors = 0
+
+        def cursor(self, **_kwargs) -> _FakeCursor:
+            return _FakeCursor(self)
+
+        def execute(self, _sql: str, _params: tuple = ()) -> _FakeParentResult:
+            assert self.open_cursors == 0, "nested execute while dict_row cursor still open"
+            return _FakeParentResult()
+
+    class _FakePool:
+        @contextmanager
+        def connection(self):
+            yield _FakeConn()
+
+    store = PGSkillStore.__new__(PGSkillStore)
+    store._pool = _FakePool()
+    store._owns_pool = False
+
+    rec_by_id = store.get("sv__imp_a1b2c3d4")
+    assert rec_by_id is not None
+    assert rec_by_id.lineage.parent_skill_ids == ("parent__0",)
+
+    rec_active = store.get_active("source-verification")
+    assert rec_active is not None
+    assert rec_active.lineage.parent_skill_ids == ("parent__0",)
+

@@ -204,8 +204,7 @@ def test_probe_pg_deduplicates_candidate_dsns(monkeypatch):
         raise OSError("refused")
 
     dup_dsn = "postgresql://u:p@db.internal:5432/engram"
-    monkeypatch.setenv("ENGRAM_MEMORY_PG_DSN", dup_dsn)
-    monkeypatch.setenv("ENGRAM_CHECKPOINT_DSN", f"  {dup_dsn}  ")
+    monkeypatch.setenv("ENGRAM_PG_DSN", f"  {dup_dsn}  ")
     monkeypatch.setattr(psycopg, "connect", _fail_connect)
 
     result = probes.probe_pg(dsn=dup_dsn)

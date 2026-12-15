@@ -203,7 +203,7 @@ class SettingsScreen(ModalScreen[bool]):
                 "TAVILY_API_KEY",
                 "ENGRAM_MEMORY_PHASE2_TURNS",
                 "ENGRAM_REDIS_URL",
-                "ENGRAM_MEMORY_PG_DSN",
+                "ENGRAM_PG_DSN",
                 "ENGRAM_MULTIAGENT_MAX_CONCURRENT",
                 "ENGRAM_MULTIAGENT_SUBAGENT_TOOL_GROUPS",
                 "ENGRAM_MULTIAGENT_PI_API_KEY",
@@ -484,12 +484,12 @@ class SettingsScreen(ModalScreen[bool]):
 
                     yield Static(t("settings.pg_dsn"), classes="field-label")
                     pg_input = Input(
-                        value=self._drafts.get("ENGRAM_MEMORY_PG_DSN", ""),
+                        value=self._drafts.get("ENGRAM_PG_DSN", ""),
                         placeholder=DEFAULT_PG_DSN,
-                        id="input-ENGRAM_MEMORY_PG_DSN",
+                        id="input-ENGRAM_PG_DSN",
                         classes="field-input",
                     )
-                    self._fields["ENGRAM_MEMORY_PG_DSN"] = pg_input
+                    self._fields["ENGRAM_PG_DSN"] = pg_input
                     yield pg_input
 
                 # 5. 多 Agent 并行研究
@@ -1013,7 +1013,7 @@ class SettingsScreen(ModalScreen[bool]):
         if not self._env_path.exists():
             # Creating a brand-new .env: persist non-empty non-container initial selections/inputs
             skip_docker = (
-                {"ENGRAM_REDIS_URL", "ENGRAM_MEMORY_PG_DSN", "ENGRAM_SANDBOX_LOCAL_PROFILE"}
+                {"ENGRAM_REDIS_URL", "ENGRAM_PG_DSN", "ENGRAM_SANDBOX_LOCAL_PROFILE"}
                 if is_docker_env()
                 else set()
             )
