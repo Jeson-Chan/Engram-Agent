@@ -90,28 +90,31 @@ pip install -e ".[providers]"
 engram init
 ```
 
+Follow the prompts to enter your API key and accept the auto-generated 256-bit `ENGRAM_GATEWAY_AUTH_TOKEN` (or enter a custom one). `engram init` writes `.env` with your keys, gateway auth token, and default `ENGRAM_PG_DSN`.
+
 Or copy `.env.example` manually:
 
 ```bash
 cp .env.example .env
 ```
 
-Edit `.env` — fill in at least one API key and uncomment `ENGRAM_PG_DSN`:
+Edit `.env` — fill in at least one API key, set a strong `ENGRAM_GATEWAY_AUTH_TOKEN`, and uncomment `ENGRAM_PG_DSN`:
 
 ```env
 DEEPSEEK_API_KEY=sk-your-key-here
+ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token
 ENGRAM_PG_DSN=postgresql://engram:engram@localhost:5432/engram
 ```
 
-### 5. Start PostgreSQL & Verify
+### 5. Start Full Stack & Verify
 
 ```bash
-docker compose up -d postgres
+docker compose up -d
 engram doctor
 engram
 ```
 
-You should see the Engram Industrial Stencil logo and welcome screen.
+You should see the Engram Industrial Stencil logo and welcome screen (or launch the containerized TUI directly via `docker compose run --rm agent`).
 
 ---
 
@@ -820,22 +823,24 @@ Engram ships with a `Dockerfile` + `docker-compose.yml` for one-command deployme
 ### Quick Start
 
 ```bash
-# 1. Copy config or run `engram init`
-cp .env.example .env
-# Edit .env — fill in DEEPSEEK_API_KEY=sk-xxx and ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token
+# 1. Initialize .env (auto-generates ENGRAM_GATEWAY_AUTH_TOKEN and writes API keys + ENGRAM_PG_DSN)
+engram init
 
 # 2. Start Gateway + Postgres + Redis + Consolidation Worker
 docker compose up -d
 
-# 3. Connect from host TUI/CLI (fail-closed Bearer auth uses ENGRAM_GATEWAY_AUTH_TOKEN)
-engram --gateway-url http://127.0.0.1:8000
+# 3. Verify connectivity and gateway token configuration
+engram doctor
 
-# 4. Or run an interactive agent container directly
+# 4. Launch from host TUI/CLI (automatically reads ENGRAM_GATEWAY_AUTH_TOKEN from .env)
+engram
+
+# 5. Or run an interactive agent container directly
 docker compose run --rm agent
 docker compose run --rm agent run "Analyze AI agent trends 2026"
 ```
 
-> **Token consistency note:** `gateway` binds `0.0.0.0:8000` inside the container under fail-closed auth; if `ENGRAM_GATEWAY_AUTH_TOKEN` is empty, every endpoint except `GET /health` returns `401`. In PowerShell, `$env:ENGRAM_GATEWAY_AUTH_TOKEN` only applies to that terminal and its child processes. To connect from another terminal on the host, put the exact same `ENGRAM_GATEWAY_AUTH_TOKEN=...` in the project-root `.env`. After changing the token, run `docker compose up -d --force-recreate gateway`.
+> **Token consistency note:** `gateway` binds `0.0.0.0:8000` inside the container under fail-closed auth; if `ENGRAM_GATEWAY_AUTH_TOKEN` is empty, every endpoint except `GET /health` returns `401`. `engram init` automatically generates and persists this token in root `.env` so host terminals and containers share the same credential. After changing the token in `.env`, run `docker compose up -d --force-recreate gateway`.
 
 ### What's Inside the Image (`Dockerfile`)
 

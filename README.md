@@ -26,11 +26,11 @@ A terminal research assistant that remembers your work. Ask questions, run multi
 - **Long-term memory that actually sticks**: Remembers your preferences, project context, and key takeaways automatically or whenever you ask, with easy browsing and editing. Come back days later and it still remembers.
 - **Focused full-screen workspace**: Opens cleanly to start a fresh chat or resume any past conversation in one step. Watch live progress as it works, steer or stop a run mid-way, and switch between English and Chinese anytime.
 - **On-demand specialized capabilities**: Keeps everyday chat fast and uncluttered, while bringing in specialized workflows and external tools on demand for deeper research—without unnecessary detours.
-- **Unified PostgreSQL persistence**: Stores sessions, checkpoints, run history, long-term memory, skills, and multi-agent metrics in a single PostgreSQL database (`ENGRAM_PG_DSN`). Start PostgreSQL locally with `docker compose up -d postgres` (or point to your own instance), and upgrade to the full containerized stack with optional Redis hot caching whenever needed.
+- **Unified PostgreSQL persistence**: Stores sessions, checkpoints, run history, long-term memory, skills, and multi-agent metrics in a single PostgreSQL database (`ENGRAM_PG_DSN`), paired with Redis hot-tier caching and a background consolidation worker via `docker compose up -d`.
 
-## 3-Minute Quick Start
+## Quick Start (Full Docker Stack)
 
-You need **Python 3.12+**, **PostgreSQL** (via `docker compose up -d postgres` or a local instance), and a **DeepSeek API key** (any OpenAI-compatible endpoint works too).
+You need **Docker Desktop / Docker Engine** (with Compose), **Python 3.12+**, and an **LLM API key** (DeepSeek by default; OpenAI, Qwen, Anthropic, Gemini, Zhipu, or any OpenAI-compatible endpoint works too).
 
 ### 1. Install
 
@@ -45,41 +45,35 @@ pip install -e .
 > - For optional LLM providers, install `pip install -e ".[anthropic,gemini,ollama]"` (or `pip install -e ".[providers]"`).
 > - For Docker container sandbox support, install `pip install -e ".[docker]"`.
 
-### 2. Configure
+### 2. Initialize Configuration
 
 ```bash
 engram init
 ```
 
-Follow the prompts to save your API key and default `ENGRAM_PG_DSN` (`postgresql://engram:engram@localhost:5432/engram`) into `.env`.
+Follow the prompts to enter your API key (and optional Tavily search key) and press Enter to accept an automatically generated 256-bit `ENGRAM_GATEWAY_AUTH_TOKEN` (or enter a custom one). `engram init` writes `.env` with your keys, gateway token, and default `ENGRAM_PG_DSN` (`postgresql://engram:engram@localhost:5432/engram`).
 
-### 3. Start PostgreSQL
-
-```bash
-docker compose up -d postgres
-```
-
-> Or use your own local PostgreSQL instance and update `ENGRAM_PG_DSN` in `.env` to match.
-
-### 4. Check Connectivity
+### 3. Start Background Services & Verify
 
 ```bash
+docker compose up -d
 engram doctor
 ```
 
-Run `engram doctor` at any time to check your local setup, PostgreSQL connectivity, capability switches, and LLM configuration.
+`docker compose up -d` starts the FastAPI gateway (`8000`), PostgreSQL, Redis, and the background memory consolidation worker. `engram doctor` verifies LLM reachability, database/cache connectivity, and `ENGRAM_GATEWAY_AUTH_TOKEN` status.
 
-### 5. Run
+### 4. Start Using Engram
 
 ```bash
-# Launch the full-screen terminal UI (also runs setup if .env is missing)
+# Host TUI (automatically reads .env token and connects to the container gateway at 127.0.0.1:8000)
 engram
 
 # Or run a single research task directly
 engram run "Compare popular Python async web frameworks"
-```
 
-In local mode, the CLI automatically starts and cleans up a local loopback gateway process for you, so you only need one terminal window.
+# Or launch the TUI directly inside the container
+docker compose run --rm agent
+```
 
 ### Common Shortcuts (TUI)
 
@@ -117,77 +111,12 @@ In local mode, the CLI automatically starts and cleans up a local loopback gatew
 
 ---
 
-## Run with Docker
-
-To run the full stack with Postgres and Redis, create your `.env` with `engram init`, set an auth token, and start Docker Compose:
-
-**Linux / macOS (Bash)**:
-
-```bash
-export ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token
-docker compose up -d
-```
-
-**Windows (PowerShell)**:
-
-```powershell
-$env:ENGRAM_GATEWAY_AUTH_TOKEN = "replace-with-strong-token"
-docker compose up -d
-```
-
-Compose starts the FastAPI gateway (port `8000`), Postgres, Redis, and the background memory consolidation worker. Connect with either option:
-
-```bash
-# Connect from your host terminal
-engram --gateway-url http://127.0.0.1:8000
-
-# Or run the TUI directly inside the container
-docker compose run --rm agent
-```
-
----
-
 ## Important Notes
 
-- **Keep auth tokens identical**: In PowerShell, `$env:ENGRAM_GATEWAY_AUTH_TOKEN` only applies to the current terminal. When connecting from another terminal, put the same `ENGRAM_GATEWAY_AUTH_TOKEN` in root `.env` and run `docker compose up -d --force-recreate gateway` after changing it.
+- **Unified token management in `.env`**: Both host CLI/TUI and Docker containers read `ENGRAM_GATEWAY_AUTH_TOKEN` from root `.env` (auto-generated by `engram init`). If you edit the token in `.env`, recreate the gateway container with `docker compose up -d --force-recreate gateway`.
 - **Container sandbox defaults to `LocalSandboxProvider` (`container` profile)**: Docker Compose runs `LocalSandboxProvider` (`ENGRAM_SANDBOX_LOCAL_PROFILE=container`, mounting the project under `/mnt/engram/project`) without needing `docker.sock`. Use `docker compose --profile sandbox-sidecar up -d` with `ENGRAM_SANDBOX_URL=http://sandbox:8080` and `DockerSandboxProvider` when you need sidecar container isolation.
-- **Database DSNs in local vs. Docker mode**: Local mode reads `ENGRAM_PG_DSN` from `.env` (written automatically by `engram init`). Docker Compose automatically overrides `ENGRAM_PG_DSN` and `ENGRAM_REDIS_URL` with internal container service addresses.
 - **Applying Docker updates**: After editing `.env`, `docker compose up -d` is usually enough; run `docker compose up -d --build` only when image or code contents change.
 - **Local settings stay local**: `Ctrl+B` and `/guide` in the TUI only edit your local `.env` and never modify a remote gateway.
-
----
-
-## Advanced Usage & Security
-
-<details>
-<summary>Remote gateway and manual server startup</summary>
-
-1. **Connect to a remote gateway** (no local `.env` required):
-
-```bash
-export ENGRAM_GATEWAY_AUTH_TOKEN=your-secret-token
-engram --gateway-url https://gateway.example.com:8000
-```
-
-2. **Start the FastAPI gateway manually** (Swagger docs available at `http://127.0.0.1:8000/docs`):
-
-```bash
-python -m engram.backend.app.gateway --port 8000
-```
-
-See the [Usage Guide](docs/usage.md) for full CLI flags, Gateway HTTP API reference, MCP tool setup, and runtime knobs.
-
-</details>
-
-<details>
-<summary>Security boundaries and limitations</summary>
-
-- **Fail-closed authentication**: Non-loopback bindings and containers require `Authorization: Bearer <token>` on every endpoint except `GET /health` (returning `401` when missing or mismatched).
-- **Local sandbox allowlist**: `LocalSandboxProvider` uses `LocalSecurityGuard` to restrict allowed commands and workspace paths. Use `DockerSandboxProvider` when you need full container isolation.
-- **MCP credential redaction**: Sensitive keys in MCP server configs, audit logs, and tool errors are masked automatically before writing to disk or returning to the model.
-- **Built-in web search**: DuckDuckGo search requires outbound internet access; on restricted networks it returns empty results and the agent falls back to local tools and memory.
-
-</details>
 
 ---
 

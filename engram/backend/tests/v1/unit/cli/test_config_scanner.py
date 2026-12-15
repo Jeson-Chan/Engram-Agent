@@ -93,7 +93,7 @@ def test_env_example_is_minimal():
         "ENGRAM_GATEWAY_URL",
         "ENGRAM_GATEWAY_AUTH_TOKEN",
     }
-    # 未注释键：默认 provider 三字段 + 权力授予开关（行为不变）
+    # 未注释键：默认 provider 三字段 + 权力授予开关 + Gateway 访问令牌
     active = {
         line.split("=", 1)[0].strip()
         for line in text.splitlines()
@@ -105,6 +105,7 @@ def test_env_example_is_minimal():
         "DEEPSEEK_MODEL",
         "ENGRAM_MCP_ENABLED",
         "ENGRAM_SANDBOX_USE",
+        "ENGRAM_GATEWAY_AUTH_TOKEN",
     }
 
 

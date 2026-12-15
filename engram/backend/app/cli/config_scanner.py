@@ -91,7 +91,7 @@ _PURPOSES: dict[str, str] = {
     "ENGRAM_REDIS_URL": "记忆热层 Redis URL（compose 注入）",
     "ENGRAM_PG_DSN": "统一 PostgreSQL 连接串（Checkpoints / Sessions / Runs / Memory / Skills / MultiAgent，必填）",
     "ENGRAM_GATEWAY_URL": "网关执行面地址（本地默认 http://127.0.0.1:8000 并自动托管；设为远端 URL 时连接远端网关）",
-    "ENGRAM_GATEWAY_AUTH_TOKEN": "网关 Bearer 鉴权 Token（非回环/容器 Fail-closed 必填；本机托管自动生成）",
+    "ENGRAM_GATEWAY_AUTH_TOKEN": "网关 Bearer 鉴权 Token（非回环/容器 Fail-closed 必填；engram init 自动生成并写入 .env，本机托管自动生成）",
     "ENGRAM_GATEWAY_HOST": "网关监听地址（本机默认 127.0.0.1；非回环自动强制鉴权）",
     "ENGRAM_GATEWAY_PORT": "网关监听端口（默认 8000）",
     "ENGRAM_GATEWAY_INSTANCE_ID": "网关实例 ID（健康探针与托管复用校验用，默认自动生成）",

@@ -33,6 +33,7 @@ def _set_all_enabled(monkeypatch) -> None:
     monkeypatch.setenv("ENGRAM_MULTIAGENT_ENABLED", "true")
     monkeypatch.setenv("ENGRAM_MCP_ENABLED", "true")
     monkeypatch.setenv("ENGRAM_SANDBOX_USE", DOCKER_SANDBOX)
+    monkeypatch.setenv("ENGRAM_GATEWAY_AUTH_TOKEN", "tok-doctor-test")
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-test")
 
 
@@ -42,6 +43,7 @@ def test_all_healthy_has_no_broken(monkeypatch, tmp_path: Path):
     assert report.has_broken is False
     states = {cap.key: cap.state for cap in report.capabilities}
     assert states["llm"] == "on"
+    assert states["gateway_auth"] == "on"
     assert states["mcp"] == "on"
     assert states["sandbox"] == "on"
     assert all(item.state in ("ok", "skipped") for item in report.connectivity)
@@ -197,3 +199,32 @@ def test_docker_sandbox_in_container_without_cli_auto_falls_back(monkeypatch, tm
     assert sandbox.state == "on"
     assert "LocalSandboxProvider" in sandbox.detail
     assert docker_conn.state == "skipped"
+
+
+def test_gateway_auth_token_on_never_leaks_and_missing_is_broken(monkeypatch, tmp_path: Path):
+    secret = "tok-super-secret-value-12345"
+    monkeypatch.setenv("ENGRAM_GATEWAY_AUTH_TOKEN", secret)
+    report_on = doctor.build_report(tmp_path, probes=_probes())
+    auth_on = next(c for c in report_on.capabilities if c.key == "gateway_auth")
+    assert auth_on.state == "on"
+    assert auth_on.detail == "已配置"
+    assert secret not in json.dumps(report_on.to_dict(), ensure_ascii=False)
+
+    monkeypatch.delenv("ENGRAM_GATEWAY_AUTH_TOKEN", raising=False)
+    report_broken = doctor.build_report(tmp_path, probes=_probes())
+    auth_broken = next(c for c in report_broken.capabilities if c.key == "gateway_auth")
+    assert auth_broken.state == "broken"
+    assert "engram init --force" in auth_broken.fix
+    assert "ENGRAM_GATEWAY_AUTH_TOKEN" in auth_broken.fix
+    assert report_broken.has_broken is True
+
+
+def test_postgres_broken_fix_points_to_full_compose_stack(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("ENGRAM_PG_DSN", "postgresql://engram:engram@localhost:5432/engram")
+    probes = _probes(pg=False)
+    probes["pg"] = ProbeResult("pg", False, "Postgres 不可达", "")
+    report = doctor.build_report(tmp_path, probes=probes)
+    pg = next(c for c in report.capabilities if c.key == "postgres")
+    assert pg.state == "broken"
+    assert "docker compose up -d" in pg.fix
+    assert "docker compose up -d postgres" not in pg.fix

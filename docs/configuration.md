@@ -30,7 +30,7 @@
 | `ENGRAM_CONSOLIDATION_CLAIM_MIN_IDLE_MS` | — | `engram/backend/agents/memory/consolidation_worker.py` | 记忆巩固 Redis Stream 孤儿消息认领最小空闲毫秒数（默认 30000） |
 | `ENGRAM_CONSOLIDATION_MAX_RETRIES` | — | `engram/backend/agents/memory/consolidation_worker.py` | 记忆巩固单条消息最大重试次数（超限转入失败审计流，默认 3） |
 | `ENGRAM_DOCKER` | （空） | `engram/backend/agents/config/loader.py`<br>`engram/backend/agents/multiagent/installer/pi_installer.py`<br>`engram/backend/app/cli/probes.py`<br>`engram/backend/app/gateway/auth.py`<br>`engram/backend/app/tui/env_schema.py` | 容器运行环境标记（1=强制按非回环 Fail-closed 鉴权与容器探测） |
-| `ENGRAM_GATEWAY_AUTH_TOKEN` | （空） | `engram/backend/app/bootstrap.py`<br>`engram/backend/app/client/gateway_supervisor.py`<br>`engram/backend/app/gateway/auth.py`<br>`engram/backend/app/gateway/entry.py` | 网关 Bearer 鉴权 Token（非回环/容器 Fail-closed 必填；本机托管自动生成） |
+| `ENGRAM_GATEWAY_AUTH_TOKEN` | （空） | `engram/backend/app/bootstrap.py`<br>`engram/backend/app/cli/doctor.py`<br>`engram/backend/app/client/gateway_supervisor.py`<br>`engram/backend/app/gateway/auth.py`<br>`engram/backend/app/gateway/entry.py` | 网关 Bearer 鉴权 Token（非回环/容器 Fail-closed 必填；engram init 自动生成并写入 .env，本机托管自动生成） |
 | `ENGRAM_GATEWAY_HOST` | （空） | `engram/backend/app/bootstrap.py`<br>`engram/backend/app/gateway/__main__.py`<br>`engram/backend/app/gateway/auth.py`<br>`engram/backend/app/gateway/entry.py` | 网关监听地址（本机默认 127.0.0.1；非回环自动强制鉴权） |
 | `ENGRAM_GATEWAY_INSTANCE_ID` | （空） | `engram/backend/app/gateway/entry.py` | 网关实例 ID（健康探针与托管复用校验用，默认自动生成） |
 | `ENGRAM_GATEWAY_PORT` | （空） | `engram/backend/app/bootstrap.py`<br>`engram/backend/app/gateway/__main__.py`<br>`engram/backend/app/gateway/entry.py` | 网关监听端口（默认 8000） |

@@ -133,7 +133,7 @@ def probe_pg(dsn: str | None = None, timeout: float = 1.5) -> ProbeResult:
         except Exception as exc:  # noqa: BLE001
             last_error = f"{label} {exc.__class__.__name__}"
     detail = f"Postgres 不可达（{last_error}）" if last_error else "Postgres 不可达"
-    return ProbeResult("pg", False, detail, "启动 Postgres（docker compose up -d postgres）或运行 engram init")
+    return ProbeResult("pg", False, detail, "启动完整服务（docker compose up -d）或运行 engram init")
 
 
 def probe_mcp_config(project_root: Path) -> ProbeResult:

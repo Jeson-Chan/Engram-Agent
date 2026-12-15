@@ -90,28 +90,31 @@ pip install -e ".[providers]"
 engram init
 ```
 
+按提示填入 LLM API Key，并在 Gateway 访问令牌步骤回车采用自动生成的 256-bit `ENGRAM_GATEWAY_AUTH_TOKEN`（或输入自定义令牌）。`engram init` 会将密钥、网关令牌和默认 `ENGRAM_PG_DSN` 显式写入 `.env`。
+
 或手动复制 `.env.example`：
 
 ```bash
 cp .env.example .env
 ```
 
-编辑 `.env`，至少填入一个 API Key 并取消注释 `ENGRAM_PG_DSN`：
+编辑 `.env`，至少填入一个 API Key、设置强随机 `ENGRAM_GATEWAY_AUTH_TOKEN` 并取消注释 `ENGRAM_PG_DSN`：
 
 ```env
 DEEPSEEK_API_KEY=sk-your-key-here
+ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token
 ENGRAM_PG_DSN=postgresql://engram:engram@localhost:5432/engram
 ```
 
-### 5. 启动 PostgreSQL 并验证安装
+### 5. 启动完整服务并验证安装
 
 ```bash
-docker compose up -d postgres
+docker compose up -d
 engram doctor
 engram
 ```
 
-看到 Engram Industrial Stencil Logo 与欢迎页即安装成功。
+看到 Engram Industrial Stencil Logo 与欢迎页即安装成功（也可通过 `docker compose run --rm agent` 直接进入容器内 TUI）。
 
 ---
 
@@ -821,22 +824,24 @@ Engram 提供 `Dockerfile` + `docker-compose.yml`，一键部署。
 ### 快速启动
 
 ```bash
-# 1. 复制配置或运行 `engram init`
-cp .env.example .env
-# 编辑 .env — 填入 DEEPSEEK_API_KEY=sk-xxx 与 ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token
+# 1. 初始化 .env（自动生成 ENGRAM_GATEWAY_AUTH_TOKEN 并写入 API Key 与 ENGRAM_PG_DSN）
+engram init
 
 # 2. 启动 Gateway + Postgres + Redis + 巩固 worker
 docker compose up -d
 
-# 3. 宿主机 TUI/CLI 连接容器网关（使用 ENGRAM_GATEWAY_AUTH_TOKEN 进行 Bearer 鉴权）
-engram --gateway-url http://127.0.0.1:8000
+# 3. 校验连通性与网关 Token 配置
+engram doctor
 
-# 4. 或直接启动交互式 agent 容器
+# 4. 宿主机直接启动 TUI/CLI（自动读取 .env 中的 ENGRAM_GATEWAY_AUTH_TOKEN 并连接容器网关）
+engram
+
+# 5. 或直接启动交互式 agent 容器
 docker compose run --rm agent
 docker compose run --rm agent run "分析 2026 年 AI agent 趋势"
 ```
 
-> **Token 一致性说明：** `gateway` 服务在容器内绑定 `0.0.0.0:8000` 并遵循 Fail-closed 鉴权；若未设置 `ENGRAM_GATEWAY_AUTH_TOKEN`，除 `GET /health` 外所有请求均返回 `401`。在 PowerShell 中，`$env:ENGRAM_GATEWAY_AUTH_TOKEN` 仅对当前终端及子进程生效；若需从其他宿主机终端连接，请将相同的 `ENGRAM_GATEWAY_AUTH_TOKEN=...` 写入项目根目录 `.env`。变更 Token 后请执行 `docker compose up -d --force-recreate gateway`。
+> **Token 一致性说明：** `gateway` 服务在容器内绑定 `0.0.0.0:8000` 并遵循 Fail-closed 鉴权；若未设置 `ENGRAM_GATEWAY_AUTH_TOKEN`，除 `GET /health` 外所有请求均返回 `401`。`engram init` 会自动生成强随机令牌并写入根目录 `.env`，确保宿主机与各容器共用同一凭证。变更 `.env` 中的 Token 后请执行 `docker compose up -d --force-recreate gateway`。
 
 ### 镜像内容（`Dockerfile`）
 

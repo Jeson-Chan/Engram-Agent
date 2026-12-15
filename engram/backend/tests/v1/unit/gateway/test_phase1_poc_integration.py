@@ -256,6 +256,29 @@ class TestAuthBoundary:
 
         asyncio.run(_check_scope())
 
+    def test_compose_build_images_unique_and_health_dependencies(self):
+        """防回归：所有 build 服务镜像标签互不重复，worker 依赖 pg+redis 健康，gateway 有 start_period。"""
+        import yaml
+
+        compose_path = Path(__file__).resolve().parents[6] / "docker-compose.yml"
+        compose = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+        services = compose["services"]
+
+        build_images = [
+            svc["image"]
+            for svc in services.values()
+            if "build" in svc
+        ]
+        assert len(build_images) == 3
+        assert len(set(build_images)) == len(build_images)
+
+        worker_deps = services["consolidation-worker"]["depends_on"]
+        assert worker_deps["postgres"]["condition"] == "service_healthy"
+        assert worker_deps["redis"]["condition"] == "service_healthy"
+
+        gw_healthcheck = services["gateway"]["healthcheck"]
+        assert gw_healthcheck.get("start_period") == "20s"
+
 
 # ---------------------------------------------------------------------------
 # 2. RunStore 契约：缺失 DSN 报错 & PG 故障绝不静默降级

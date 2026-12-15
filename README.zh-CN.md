@@ -26,11 +26,11 @@
 - **真正记得住的长期记忆**：对话里提到的个人偏好、项目背景和重要结论，既能自动沉淀，也能随时让它记住或手动增删，隔天重新打开也能记住。
 - **专注的全屏工作区**：每次打开都能直接开新对话或一键续接历史记录。查资料时实时看到进度，支持中途插话纠偏、随时中断，也支持中英文即时切换。
 - **按需启用专业能力**：日常问答保持轻快流畅，遇到深度研究或专业任务时才调用对应技能与外部工具，减少多余步骤和干扰。
-- **统一 PostgreSQL 持久化**：会话、检查点、运行记录、长期记忆、Skill 与多 Agent 指标统一持久化到单个 PostgreSQL 数据库（`ENGRAM_PG_DSN`）。本地只需 `docker compose up -d postgres`（或连接已有本机实例），也可一键切换至带 Redis 热缓存的完整容器版。
+- **统一 PostgreSQL 持久化与分层记忆**：会话、检查点、运行记录、长期记忆、Skill 与多 Agent 指标统一持久化到单个 PostgreSQL（`ENGRAM_PG_DSN`），配合 Redis 热层缓存与后台巩固 Worker，一条 `docker compose up -d` 即可拉起完整服务。
 
-## 3 分钟快速上手
+## 快速上手（Docker 完整版）
 
-准备条件需要：**Python 3.12+**、**PostgreSQL**（可用 `docker compose up -d postgres` 或本机实例）和一个 **DeepSeek API Key**（其他 OpenAI 兼容接口也可以）。
+前置条件：**Docker Desktop / Docker Engine**（含 Compose）、**Python 3.12+**，以及至少一个 **LLM API Key**（默认 DeepSeek，也支持 OpenAI、通义千问、Anthropic、Gemini、智谱及自定义 OpenAI 兼容端点）。
 
 ### 1. 安装
 
@@ -51,35 +51,29 @@ pip install -e .
 engram init
 ```
 
-按提示填入 API Key（和可选的搜索 Key），它会在当前目录生成 `.env` 并写入默认的 `ENGRAM_PG_DSN`（`postgresql://engram:engram@localhost:5432/engram`）。
+按提示填入 LLM API Key（及可选的 Tavily 搜索 Key），并在 Gateway 访问令牌步骤直接回车采用自动生成的 256-bit 强随机 `ENGRAM_GATEWAY_AUTH_TOKEN`（或输入自定义令牌）。它会在项目根目录生成包含密钥、网关令牌与默认 `ENGRAM_PG_DSN`（`postgresql://engram:engram@localhost:5432/engram`）的 `.env`。
 
-### 3. 启动 PostgreSQL
-
-```bash
-docker compose up -d postgres
-```
-
-> 也可使用已有的本机 PostgreSQL 实例，并相应修改 `.env` 中的 `ENGRAM_PG_DSN`。
-
-### 4. 检查连通性
+### 3. 一键启动完整版后台服务并自检
 
 ```bash
+docker compose up -d
 engram doctor
 ```
 
-随时运行 `engram doctor` 检查本地环境、PostgreSQL 连通性、能力开关与模型配置。
+`docker compose up -d` 会一并启动 Gateway（`8000`）、PostgreSQL、Redis 与后台记忆巩固 Worker；`engram doctor` 用于校验 LLM、数据库、Redis 与 `ENGRAM_GATEWAY_AUTH_TOKEN` 状态。
 
-### 5. 开始使用
+### 4. 开始使用
 
 ```bash
-# 打开全屏终端界面（首次启动没有 .env 时也会引导配置）
+# 宿主机直接进入全屏界面（自动读取 .env 令牌并复用 127.0.0.1:8000 容器网关）
 engram
 
-# 或者直接跑一次问题
+# 或直接运行单次研究任务
 engram run "帮我对比 Python 主流异步 Web 框架"
-```
 
-本地模式下客户端会自动拉起并在退出时回收本机后台网关，只开一个终端窗口就能用。
+# 或直接进入容器内全屏界面
+docker compose run --rm agent
+```
 
 ### 常用快捷键（全屏界面）
 
@@ -117,77 +111,12 @@ engram run "帮我对比 Python 主流异步 Web 框架"
 
 ---
 
-## Docker 一键启动完整版
-
-完整版拥有多端持久化以及冷热层记忆等功能，可以先通过 `engram init` 配好 `.env`，再设置一个访问令牌并启动容器：
-
-**Linux / macOS (Bash)**：
-
-```bash
-export ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token
-docker compose up -d
-```
-
-**Windows (PowerShell)**：
-
-```powershell
-$env:ENGRAM_GATEWAY_AUTH_TOKEN = "replace-with-strong-token"
-docker compose up -d
-```
-
-容器启动后会拉起 `8000` 端口的 Gateway、Postgres 与 Redis，以及后台记忆整理服务。接下来可以通过下面任一方式接入：
-
-```bash
-# 方式一：宿主机终端直接连容器里的网关
-engram --gateway-url http://127.0.0.1:8000
-
-# 方式二：直接用容器里的终端界面
-docker compose run --rm agent
-```
-
----
-
 ## 注意事项
 
-- **Token 必须一致**：PowerShell 用 `$env:ENGRAM_GATEWAY_AUTH_TOKEN` 设置的令牌仅对当前窗口有效。跨终端连接容器网关时，请将相同的 `ENGRAM_GATEWAY_AUTH_TOKEN` 写入根目录 `.env`，修改后执行 `docker compose up -d --force-recreate gateway`。
-- **容器默认使用 `LocalSandboxProvider`（`container` 档位）**：Docker Compose 默认在容器内启用 `LocalSandboxProvider`（`ENGRAM_SANDBOX_LOCAL_PROFILE=container`，并将宿主机工作区映射至 `/mnt/engram/project`），无需挂载 `docker.sock`。如需容器隔离，可使用 `docker compose --profile sandbox-sidecar up -d` 配合 `ENGRAM_SANDBOX_URL=http://sandbox:8080` 与 `DockerSandboxProvider`。
-- **本地与 Docker 模式的数据库地址**：本地模式使用 `.env` 中的 `ENGRAM_PG_DSN`（由 `engram init` 自动写入）；Docker Compose 启动时会自动将 `ENGRAM_PG_DSN` / `ENGRAM_REDIS_URL` 覆写为容器内服务地址。
-- **配置更新方式**：修改 `.env` 后通常执行 `docker compose up -d` 即可生效。只有镜像或代码变动，才需要 `docker compose up -d --build`。
+- **`.env` 统一管理令牌**：宿主机 CLI/TUI 与 Docker 容器均直接读取根目录 `.env` 中的 `ENGRAM_GATEWAY_AUTH_TOKEN`（由 `engram init` 自动生成）。若后续修改了令牌，请执行 `docker compose up -d --force-recreate gateway` 使容器网关生效。
+- **容器默认使用 `LocalSandboxProvider`（`container` 档位）**：Docker Compose 默认在容器内启用 `LocalSandboxProvider`（`ENGRAM_SANDBOX_LOCAL_PROFILE=container`，并将宿主机工作区映射至 `/mnt/engram/project`），无需挂载 `docker.sock`。如需独立容器隔离，可使用 `docker compose --profile sandbox-sidecar up -d` 配合 `ENGRAM_SANDBOX_URL=http://sandbox:8080` 与 `DockerSandboxProvider`。
+- **配置更新与重建**：修改 `.env` 后通常执行 `docker compose up -d` 即可；仅在代码或镜像内容变动时才需要执行 `docker compose up -d --build`。
 - **本机设置不改远端**：界面里的 `Ctrl+B` 与 `/guide` 仅修改本机 `.env`，不会影响远端已部署的网关。
-
----
-
-## 进阶用法与安全说明
-
-<details>
-<summary>连接远端网关与手动启动服务</summary>
-
-1. **连接远端已经部署好的网关**（不需要在本地建 `.env`）：
-
-```bash
-export ENGRAM_GATEWAY_AUTH_TOKEN=your-secret-token
-engram --gateway-url https://gateway.example.com:8000
-```
-
-2. **本机独立启动 FastAPI 网关**（启动后可访问 `http://127.0.0.1:8000/docs` 查看接口文档）：
-
-```bash
-python -m engram.backend.app.gateway --port 8000
-```
-
-更完整的客户端命令、Gateway HTTP API 文档、MCP 工具配置和运行参数说明见 [使用手册（中文）](docs/usage.zh-CN.md)。
-
-</details>
-
-<details>
-<summary>安全策略与已知限制</summary>
-
-- **非回环地址强制鉴权**：容器环境或监听非回环地址时，除 `GET /health` 外所有接口都会校验 `Authorization: Bearer <token>`，未配置或令牌不匹配一律返回 `401`。
-- **本地沙箱命令白名单**：默认本地沙箱通过 `LocalSecurityGuard` 限制可执行命令与工作区路径，拦截任意解释器执行和越权访问。需要完整隔离 shell 时建议切换 `DockerSandboxProvider`。
-- **MCP 凭据脱敏**：MCP 配置落盘（`.engram/mcp_servers.yaml`）、日志记录和返回给模型的错误详情都会自动隐藏敏感密钥字段。
-- **内置联网搜索**：默认内置搜索依赖网络可达性，在受限离线环境下会自动回退，仅依靠本地工具与已有记忆作答。
-
-</details>
 
 ---
 

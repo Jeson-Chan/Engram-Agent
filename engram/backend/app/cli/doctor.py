@@ -185,7 +185,19 @@ def build_report(
         capabilities.append(Capability(
             "postgres", "核心存储（Postgres）", "broken",
             pg_probe.detail if pg_probe is not None else "Postgres 探测未执行",
-            (pg_probe.fix if pg_probe is not None else "") or "启动 Postgres（docker compose up -d postgres）",
+            (pg_probe.fix if pg_probe is not None else "") or "启动完整服务（docker compose up -d）",
+        ))
+
+    gateway_token = _env("ENGRAM_GATEWAY_AUTH_TOKEN")
+    if gateway_token:
+        capabilities.append(Capability(
+            "gateway_auth", "网关鉴权（Token）", "on", "已配置",
+        ))
+    else:
+        capabilities.append(Capability(
+            "gateway_auth", "网关鉴权（Token）", "broken",
+            "未配置 ENGRAM_GATEWAY_AUTH_TOKEN",
+            "运行 engram init --force 自动生成，或在 .env 中设置 ENGRAM_GATEWAY_AUTH_TOKEN",
         ))
 
     phase2 = _env_true("ENGRAM_MEMORY_PHASE2_ENABLED")

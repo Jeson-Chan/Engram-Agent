@@ -63,9 +63,15 @@ def _env(tmp_path: Path) -> str:
 
 def test_init_writes_explicit_config(tmp_path: Path):
     probes = _probes()
-    # provider=1(deepseek) → key(必填) → model(回车=默认) → tavily → MCP=yes → sandbox=yes → Docker 模式(回车)
-    answers = ["1", "sk-test", "", "tvly-key", "y", "y", ""]
-    assert _run(tmp_path, answers, probes) == 0
+    # provider=1(deepseek) → key(必填) → model(回车=默认) → tavily → gateway_token(回车=自动生成) → MCP=yes → sandbox=yes → Docker 模式(回车)
+    answers = ["1", "sk-test", "", "tvly-key", "", "y", "y", ""]
+    console = _console()
+    assert init_cmd.run_init(
+        tmp_path,
+        input_fn=_input_from(answers),
+        console=console,
+        probes=probes,
+    ) == 0
 
     content = _env(tmp_path)
     assert "DEEPSEEK_API_KEY=sk-test" in content
@@ -73,6 +79,11 @@ def test_init_writes_explicit_config(tmp_path: Path):
     assert "DEEPSEEK_BASE_URL=https://api.deepseek.com" in content
     assert "DEEPSEEK_MODEL=\n" in content or content.rstrip().endswith("DEEPSEEK_MODEL=")
     assert "TAVILY_API_KEY=tvly-key" in content
+    token_line = next(
+        line for line in content.splitlines()
+        if line.startswith("ENGRAM_GATEWAY_AUTH_TOKEN=")
+    )
+    assert len(token_line.split("=", 1)[1].strip()) >= 32
     assert "ENGRAM_MCP_ENABLED=true" in content
     assert f"ENGRAM_SANDBOX_USE={init_cmd.DOCKER_SANDBOX}" in content
     # 探测结论显式写入
@@ -82,15 +93,26 @@ def test_init_writes_explicit_config(tmp_path: Path):
     assert "ENGRAM_SKILL_ENABLED=true" in content
     assert "ENGRAM_MULTIAGENT_ENABLED=true" in content
     assert "ENGRAM_SANDBOX_ALLOW_HOST_BASH" not in content
+    output = console.file.getvalue()
+    assert "docker compose up -d && engram doctor && engram" in output
+
+
+def test_init_custom_gateway_auth_token(tmp_path: Path):
+    probes = _probes()
+    # provider=1 → key → model → tavily → custom gateway_token → MCP no → sandbox no
+    answers = ["1", "sk-test", "", "", "my-custom-gateway-token", "n", "n"]
+    assert _run(tmp_path, answers, probes) == 0
+    content = _env(tmp_path)
+    assert "ENGRAM_GATEWAY_AUTH_TOKEN=my-custom-gateway-token" in content
 
 
 def test_init_custom_provider_three_fields(tmp_path: Path):
     """custom：三字段全必填（空值重问），.env 三键全显式。"""
     probes = _probes()
-    # provider=7(custom) → key 空(重问) → key → base_url 空(重问) → base_url → model → tavily → MCP no → sandbox no
+    # provider=7(custom) → key 空(重问) → key → base_url 空(重问) → base_url → model → tavily → gateway_token → MCP no → sandbox no
     answers = [
         "7", "", "sk-relay", "", "https://relay.example.com/v1", "some-model",
-        "", "n", "n",
+        "", "", "n", "n",
     ]
     assert _run(tmp_path, answers, probes) == 0
     content = _env(tmp_path)
@@ -102,8 +124,8 @@ def test_init_custom_provider_three_fields(tmp_path: Path):
 def test_init_custom_provider_model_required(tmp_path: Path):
     """custom 的 Model ID 空值重问，不接受空。"""
     probes = _probes()
-    # provider=7 → key → base_url → model 空(重问) → model → tavily → MCP no → sandbox no
-    answers = ["7", "k", "https://r.example.com/v1", "", "m", "", "n", "n"]
+    # provider=7 → key → base_url → model 空(重问) → model → tavily → gateway_token → MCP no → sandbox no
+    answers = ["7", "k", "https://r.example.com/v1", "", "m", "", "", "n", "n"]
     assert _run(tmp_path, answers, probes) == 0
     content = _env(tmp_path)
     assert "CUSTOM_MODEL=m" in content
@@ -112,8 +134,8 @@ def test_init_custom_provider_model_required(tmp_path: Path):
 def test_init_noncustom_empty_key_reasks(tmp_path: Path):
     """非 custom API Key 必填：空值触发重问，后续输入生效。"""
     probes = _probes()
-    # provider=1 → key 空(重问) → key → model → tavily → MCP no → sandbox no
-    answers = ["1", "", "sk-test", "", "", "n", "n"]
+    # provider=1 → key 空(重问) → key → model → tavily → gateway_token → MCP no → sandbox no
+    answers = ["1", "", "sk-test", "", "", "", "n", "n"]
     assert _run(tmp_path, answers, probes) == 0
     content = _env(tmp_path)
     assert "DEEPSEEK_API_KEY=sk-test" in content
@@ -122,8 +144,8 @@ def test_init_noncustom_empty_key_reasks(tmp_path: Path):
 def test_permission_boundary_deps_present_but_not_consented(tmp_path: Path):
     # 所有依赖都可用，但用户对 MCP/沙箱都回答 no
     probes = _probes(docker=True, node=True, mcp=True)
-    # 默认 provider → key → model(空=默认) → tavily → MCP no → sandbox no
-    answers = ["", "sk-k", "", "", "n", "n"]
+    # 默认 provider → key → model(空=默认) → tavily → gateway_token → MCP no → sandbox no
+    answers = ["", "sk-k", "", "", "", "n", "n"]
     assert _run(tmp_path, answers, probes) == 0
 
     content = _env(tmp_path)
@@ -135,8 +157,8 @@ def test_permission_boundary_deps_present_but_not_consented(tmp_path: Path):
 
 def test_permission_boundary_consent_enables(tmp_path: Path):
     probes = _probes(docker=True, node=True, mcp=True)
-    # 默认 provider → key → model → tavily → MCP yes → sandbox yes → Local 沙箱
-    answers = ["", "sk-k", "", "", "y", "y", "1"]
+    # 默认 provider → key → model → tavily → gateway_token → MCP yes → sandbox yes → Local 沙箱
+    answers = ["", "sk-k", "", "", "", "y", "y", "1"]
     assert _run(tmp_path, answers, probes) == 0
     content = _env(tmp_path)
     assert "ENGRAM_MCP_ENABLED=true" in content
@@ -146,8 +168,8 @@ def test_permission_boundary_consent_enables(tmp_path: Path):
 
 def test_no_docker_degrades_to_lightweight(tmp_path: Path):
     probes = _probes(docker=False, pg=False, redis=False, node=False)
-    # 默认 provider → key → model → tavily → MCP no → sandbox yes → 确认 local
-    answers = ["", "sk-test", "", "", "n", "y", "y"]
+    # 默认 provider → key → model → tavily → gateway_token → MCP no → sandbox yes → 确认 local
+    answers = ["", "sk-test", "", "", "", "n", "y", "y"]
     assert _run(tmp_path, answers, probes) == 0
     content = _env(tmp_path)
     assert f"ENGRAM_SANDBOX_USE={init_cmd.LOCAL_SANDBOX}" in content
@@ -179,7 +201,7 @@ def test_existing_env_is_not_rewritten(tmp_path: Path, monkeypatch):
 def test_force_backs_up_and_regenerates(tmp_path: Path):
     env_path = tmp_path / ".env"
     env_path.write_text("OLD=1\n", encoding="utf-8")
-    answers = ["", "sk-new", "", "", "n", "n"]
+    answers = ["", "sk-new", "", "", "", "n", "n"]
     assert _run(tmp_path, answers, _probes(), force=True) == 0
     assert (tmp_path / ".env.bak").read_text(encoding="utf-8") == "OLD=1\n"
     assert "DEEPSEEK_API_KEY=sk-new" in _env(tmp_path)

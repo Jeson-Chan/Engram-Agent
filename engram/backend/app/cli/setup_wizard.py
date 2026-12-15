@@ -171,6 +171,7 @@ def _build_env_content(
     skill: bool,
     mcp: bool,
     sandbox: str,
+    gateway_auth_token: str | None = None,
 ) -> str:
     """从模板 .env.example 读取，填充用户输入的值，生成 .env 内容。"""
     template_path = project_root / ".env.example"
@@ -204,6 +205,14 @@ def _build_env_content(
 
     # 统一 PostgreSQL 持久层（与 `engram init` 口径一致，避免首次启动触发 fail-fast）
     overrides["ENGRAM_PG_DSN"] = _DEFAULT_PG_DSN
+
+    # Gateway 访问令牌（未传或为空时自动生成 256-bit 随机令牌）
+    resolved_token = (gateway_auth_token or "").strip()
+    if not resolved_token:
+        from engram.backend.app.gateway.auth import generate_auth_token
+
+        resolved_token = generate_auth_token()
+    overrides["ENGRAM_GATEWAY_AUTH_TOKEN"] = resolved_token
 
     # 功能开关
     overrides["ENGRAM_SKILL_ENABLED"] = "true" if skill else "false"
@@ -239,6 +248,7 @@ _MINIMAL_TEMPLATE = f"""\
 DEEPSEEK_API_KEY=
 DEEPSEEK_BASE_URL=https://api.deepseek.com
 ENGRAM_PG_DSN={_DEFAULT_PG_DSN}
+ENGRAM_GATEWAY_AUTH_TOKEN=
 ENGRAM_SKILL_ENABLED=false
 ENGRAM_MCP_ENABLED=false
 ENGRAM_SANDBOX_USE=

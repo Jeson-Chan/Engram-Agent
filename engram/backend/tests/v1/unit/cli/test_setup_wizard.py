@@ -33,6 +33,8 @@ def test_build_env_content_with_repo_template_emits_active_pg_dsn(tmp_path: Path
     active = _active_env_lines(content)
     assert active["DEEPSEEK_API_KEY"] == ["sk-wizard"]
     assert active["ENGRAM_PG_DSN"] == ["postgresql://engram:engram@localhost:5432/engram"]
+    assert len(active["ENGRAM_GATEWAY_AUTH_TOKEN"]) == 1
+    assert len(active["ENGRAM_GATEWAY_AUTH_TOKEN"][0]) >= 32
     assert active["ENGRAM_SKILL_ENABLED"] == ["true"]
     assert active["ENGRAM_MCP_ENABLED"] == ["false"]
 
@@ -49,12 +51,28 @@ def test_build_env_content_minimal_template_emits_active_pg_dsn_once(tmp_path: P
     active = _active_env_lines(content)
     assert active["DEEPSEEK_API_KEY"] == ["sk-min"]
     assert active["ENGRAM_PG_DSN"] == ["postgresql://engram:engram@localhost:5432/engram"]
+    assert len(active["ENGRAM_GATEWAY_AUTH_TOKEN"]) == 1
+    assert len(active["ENGRAM_GATEWAY_AUTH_TOKEN"][0]) >= 32
+
+
+def test_build_env_content_accepts_explicit_gateway_auth_token(tmp_path: Path) -> None:
+    content = setup_wizard._build_env_content(
+        tmp_path,
+        configs={"deepseek": {"api_key": "sk-tok", "base_url": "", "model": ""}},
+        skill=False,
+        mcp=False,
+        sandbox="",
+        gateway_auth_token="explicit-wizard-token",
+    )
+    active = _active_env_lines(content)
+    assert active["ENGRAM_GATEWAY_AUTH_TOKEN"] == ["explicit-wizard-token"]
 
 
 def test_minimal_template_contains_default_pg_dsn() -> None:
-    """_MINIMAL_TEMPLATE 自身即包含未注释的默认 ENGRAM_PG_DSN。"""
+    """_MINIMAL_TEMPLATE 自身即包含未注释的默认 ENGRAM_PG_DSN 与 ENGRAM_GATEWAY_AUTH_TOKEN。"""
     active = _active_env_lines(setup_wizard._MINIMAL_TEMPLATE)
     assert active["ENGRAM_PG_DSN"] == ["postgresql://engram:engram@localhost:5432/engram"]
+    assert "ENGRAM_GATEWAY_AUTH_TOKEN" in active
 
 
 def test_ensure_config_interactive_writes_active_pg_dsn(tmp_path: Path, monkeypatch) -> None:
@@ -88,3 +106,5 @@ def test_ensure_config_interactive_writes_active_pg_dsn(tmp_path: Path, monkeypa
     active = _active_env_lines(env_file.read_text(encoding="utf-8"))
     assert active["DEEPSEEK_API_KEY"] == ["sk-first-run"]
     assert active["ENGRAM_PG_DSN"] == ["postgresql://engram:engram@localhost:5432/engram"]
+    assert len(active["ENGRAM_GATEWAY_AUTH_TOKEN"]) == 1
+    assert len(active["ENGRAM_GATEWAY_AUTH_TOKEN"][0]) >= 32
