@@ -22,15 +22,15 @@
 
 ## 能做什么
 
-- **研究复杂问题，生成可读报告**：面对需要多方查证的问题，它会自动拆解思路、多轮检索核对，最终整理成结构清晰、带重点摘要的研究报告，不用自己反复开网页拼凑。
-- **真正记得住的长期记忆**：对话里提到的个人偏好、项目背景和重要结论，既能自动沉淀，也能随时让它记住或手动增删，隔天重新打开也能记住。
-- **专注的全屏工作区**：每次打开都能直接开新对话或一键续接历史记录。查资料时实时看到进度，支持中途插话纠偏、随时中断，也支持中英文即时切换。
-- **按需启用专业能力**：日常问答保持轻快流畅，遇到深度研究或专业任务时才调用对应技能与外部工具，减少多余步骤和干扰。
-- **统一 PostgreSQL 持久化与分层记忆**：会话、检查点、运行记录、长期记忆、Skill 与多 Agent 指标统一持久化到单个 PostgreSQL（`ENGRAM_PG_DSN`），配合 Redis 热层缓存与后台巩固 Worker，一条 `docker compose up -d` 即可拉起完整服务。
+- **复杂问题研究**：多轮检索核对信源，整理成结构清晰的研究报告。
+- **长期记忆**：自动沉淀偏好、背景与结论，重启后仍能续接记忆。
+- **全屏终端界面**：实时展示进度，支持随时插话、中断与中英文切换。
+- **按需扩展能力**：日常问答保持轻快，深度任务按需调用技能与外部工具。
+- **持久同步**：会话、记录与记忆集中保存，重开或切换终端都不丢失。
 
-## 快速上手（Docker 完整版）
+## 快速上手
 
-前置条件：**Docker Desktop / Docker Engine**（含 Compose）、**Python 3.12+**，以及至少一个 **LLM API Key**（默认 DeepSeek，也支持 OpenAI、通义千问、Anthropic、Gemini、智谱及自定义 OpenAI 兼容端点）。
+准备条件：**Docker Desktop / Docker Engine**（含 Compose）、**Python 3.12+**、**LLM API Key**（默认 DeepSeek，也支持 OpenAI、通义千问、Anthropic、Gemini、智谱及自定义 OpenAI 兼容端点）。
 
 ### 1. 安装
 
@@ -51,27 +51,23 @@ pip install -e .
 engram init
 ```
 
-按提示填入 LLM API Key（及可选的 Tavily 搜索 Key），并在 Gateway 访问令牌步骤直接回车采用自动生成的 256-bit 强随机 `ENGRAM_GATEWAY_AUTH_TOKEN`（或输入自定义令牌）。它会在项目根目录生成包含密钥、网关令牌与默认 `ENGRAM_PG_DSN`（`postgresql://engram:engram@localhost:5432/engram`）的 `.env`。
-
-### 3. 一键启动完整版后台服务并自检
+### 3. 启动服务并自检
 
 ```bash
 docker compose up -d
 engram doctor
 ```
 
-`docker compose up -d` 会一并启动 Gateway（`8000`）、PostgreSQL、Redis 与后台记忆巩固 Worker；`engram doctor` 用于校验 LLM、数据库、Redis 与 `ENGRAM_GATEWAY_AUTH_TOKEN` 状态。
-
 ### 4. 开始使用
 
 ```bash
-# 宿主机直接进入全屏界面（自动读取 .env 令牌并复用 127.0.0.1:8000 容器网关）
-engram
+# 宿主机全屏界面（连接容器网关）
+engram --gateway-url http://127.0.0.1:8000
 
-# 或直接运行单次研究任务
-engram run "帮我对比 Python 主流异步 Web 框架"
+# 或单次研究任务
+engram run "帮我对比 Python 主流异步 Web 框架" --gateway-url http://127.0.0.1:8000
 
-# 或直接进入容器内全屏界面
+# 或容器内全屏界面
 docker compose run --rm agent
 ```
 

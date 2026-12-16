@@ -301,7 +301,7 @@ def run_init(
     console.print(f"\n[green]✓ 已生成 {env_path}[/green]")
     if probe_results.get("docker") and probe_results["docker"].available:
         console.print(
-            "[bold]下一步:[/bold] docker compose up -d && engram doctor && engram"
+            "[bold]下一步:[/bold] docker compose up -d && engram doctor && engram --gateway-url http://127.0.0.1:8000"
             " [dim]（或 docker compose run --rm agent）[/dim]"
         )
     else:

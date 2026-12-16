@@ -34,10 +34,10 @@
 | 项目 | 要求 |
 |------|------|
 | Python | 3.12+ |
-| PostgreSQL | 必选持久层（通过 `docker compose up -d postgres` 启动或使用匹配 `ENGRAM_PG_DSN` 的本机实例） |
+| PostgreSQL | 必选持久层（通过 `docker compose up -d` 启动或使用匹配 `ENGRAM_PG_DSN` 的本机实例） |
 | 操作系统 | Windows / Linux / macOS |
 | LLM API Key | 至少配置一个 Provider（DeepSeek / OpenAI / Qwen / Anthropic / Gemini / Zhipu 或自定义 OpenAI 兼容端点） |
-| Docker | 推荐用于启动本地 PostgreSQL（`docker compose up -d postgres`）；`DockerSandboxProvider` 或完整 Compose 部署必选 |
+| Docker | 推荐用于启动完整服务（`docker compose up -d`）；`DockerSandboxProvider` 或 Compose 部署必选 |
 | Node.js | 推荐 Node.js 24（用于 MCP stdio server 与 `@earendil-works/pi-coding-agent` Pi specialist） |
 
 ---
@@ -106,12 +106,12 @@ ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token
 ENGRAM_PG_DSN=postgresql://engram:engram@localhost:5432/engram
 ```
 
-### 5. 启动完整服务并验证安装
+### 5. 启动服务并验证安装
 
 ```bash
 docker compose up -d
 engram doctor
-engram
+engram --gateway-url http://127.0.0.1:8000
 ```
 
 看到 Engram Industrial Stencil Logo 与欢迎页即安装成功（也可通过 `docker compose run --rm agent` 直接进入容器内 TUI）。
@@ -341,7 +341,6 @@ engram run "问题" --gateway-url http://127.0.0.1:8000
 | `--gateway-url <url>` | 目标网关地址（默认读取 `ENGRAM_GATEWAY_URL` 或 `http://127.0.0.1:8000`） |
 | `init [--force]` | 探测本机环境并写入 `.env`（`--force` 先备份为 `.env.bak` 再生成） |
 | `doctor [--json]` | 运行能力三态矩阵与连通性检查（`--json` 输出 JSON） |
-| `cli` | 启动传统滚动 CLI 模式 |
 | `run <question>` | 单次研究子命令 |
 | `--expert` / `--no-expert` | 为 `engram run` 启用或关闭深度研究模式（`run` 默认启用 `--expert`） |
 | `--thread-id <id>` | 指定 `engram run` 使用的 Thread ID（默认 `default-thread`） |
@@ -353,7 +352,7 @@ engram run "问题" --gateway-url http://127.0.0.1:8000
 
 ## 命令参考
 
-在 TUI 或 CLI 输入 `/` 可触发逐命令联机补全与非插入式 Usage 提示（如 `<n>`、`[topic]` 参数引导或无参命令用法提示，仅展示不自动写入输入框）。
+在 TUI 输入 `/` 可触发逐命令联机补全与非插入式 Usage 提示（如 `<n>`、`[topic]` 参数引导或无参命令用法提示，仅展示不自动写入输入框）。
 
 ### 基础命令
 
@@ -364,7 +363,7 @@ engram run "问题" --gateway-url http://127.0.0.1:8000
 | `/lang [zh\|en]` | 实时热切换界面语言（中文 `zh` / 英文 `en`） |
 | `/expand` | TUI 本地命令：打开/切换 `Ctrl+E` ExpandDrawer（`Report` / `Thought` / `Tools` / `Memory`） |
 | `/clear` | TUI 本地命令：清空对话区显示 |
-| `/exit` / `/quit` | TUI 本地命令：退出 Engram（TUI 与 CLI 均可用 `Ctrl+C` 退出） |
+| `/exit` / `/quit` | TUI 本地命令：退出 Engram（也可用 `Ctrl+C` 退出） |
 
 ### 模式与预算
 
@@ -833,8 +832,8 @@ docker compose up -d
 # 3. 校验连通性与网关 Token 配置
 engram doctor
 
-# 4. 宿主机直接启动 TUI/CLI（自动读取 .env 中的 ENGRAM_GATEWAY_AUTH_TOKEN 并连接容器网关）
-engram
+# 4. 宿主机直接启动 TUI（显式连接容器网关；自动读取 .env 中的 ENGRAM_GATEWAY_AUTH_TOKEN）
+engram --gateway-url http://127.0.0.1:8000
 
 # 5. 或直接启动交互式 agent 容器
 docker compose run --rm agent

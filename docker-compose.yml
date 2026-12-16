@@ -4,7 +4,7 @@
 #   1. engram init                             # 交互配置密钥、授权开关并自动生成 ENGRAM_GATEWAY_AUTH_TOKEN 写入 .env
 #   2. docker compose up -d                    # 启动完整后台服务：Gateway(8000) + postgres + redis + 巩固 worker
 #   3. engram doctor                           # 校验 LLM / Postgres / Redis / Gateway Token 状态
-#   4. engram                                  # 宿主机 TUI 自动读取 .env 令牌并复用 127.0.0.1:8000 容器网关
+#   4. engram --gateway-url http://127.0.0.1:8000  # 宿主机 TUI 连接容器网关（自动读取 .env 令牌）
 #      docker compose run --rm agent           # 或直接在容器内启动 TUI 交互
 #      docker compose run --rm agent run "问题" # 或容器内单次研究
 #

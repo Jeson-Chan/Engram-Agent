@@ -34,10 +34,10 @@
 | Item | Requirement |
 |------|-------------|
 | Python | 3.12+ |
-| PostgreSQL | Required persistence layer (`docker compose up -d postgres` or a local PostgreSQL instance matching `ENGRAM_PG_DSN`) |
+| PostgreSQL | Required persistence layer (`docker compose up -d` or a local PostgreSQL instance matching `ENGRAM_PG_DSN`) |
 | OS | Windows / Linux / macOS |
 | LLM API Key | At least one configured provider (e.g. DeepSeek, OpenAI, Qwen, Anthropic, Gemini, Zhipu, or Custom OpenAI-compatible) |
-| Docker | Recommended for local PostgreSQL (`docker compose up -d postgres`); required for `DockerSandboxProvider` or full Compose deployment |
+| Docker | Recommended for full-stack startup (`docker compose up -d`); required for `DockerSandboxProvider` or Compose deployment |
 | Node.js | Node.js 24 recommended (for MCP stdio servers and `@earendil-works/pi-coding-agent` Pi specialist) |
 
 ---
@@ -106,12 +106,12 @@ ENGRAM_GATEWAY_AUTH_TOKEN=replace-with-strong-token
 ENGRAM_PG_DSN=postgresql://engram:engram@localhost:5432/engram
 ```
 
-### 5. Start Full Stack & Verify
+### 5. Start Services & Verify
 
 ```bash
 docker compose up -d
 engram doctor
-engram
+engram --gateway-url http://127.0.0.1:8000
 ```
 
 You should see the Engram Industrial Stencil logo and welcome screen (or launch the containerized TUI directly via `docker compose run --rm agent`).
@@ -340,7 +340,6 @@ engram run "question" --gateway-url http://127.0.0.1:8000
 | `--gateway-url <url>` | Target gateway URL (defaults to `ENGRAM_GATEWAY_URL` or `http://127.0.0.1:8000`) |
 | `init [--force]` | Probe host and write `.env` (`--force` backs up `.env` to `.env.bak` first) |
 | `doctor [--json]` | Run capability matrix + connectivity probe (`--json` outputs structured JSON) |
-| `cli` | Launch traditional scrolling CLI mode |
 | `run <question>` | Single research subcommand |
 | `--expert` / `--no-expert` | Enable/disable deep research mode for `engram run` (`--expert` is default for `run`) |
 | `--thread-id <id>` | Thread ID for `engram run` (default `default-thread`) |
@@ -352,7 +351,7 @@ engram run "question" --gateway-url http://127.0.0.1:8000
 
 ## Commands
 
-Type `/` in TUI or CLI for per-command inline completion and non-insertable Usage hints (such as `<n>` or `[topic]` parameter guides that display without inserting placeholder text).
+Type `/` in the TUI for per-command inline completion and non-insertable Usage hints (such as `<n>` or `[topic]` parameter guides that display without inserting placeholder text).
 
 ### Basic
 
@@ -363,7 +362,7 @@ Type `/` in TUI or CLI for per-command inline completion and non-insertable Usag
 | `/lang [zh\|en]` | Hot-switch UI language between Chinese (`zh`) and English (`en`) |
 | `/expand` | TUI local command: toggle/open the `Ctrl+E` ExpandDrawer (`Report` / `Thought` / `Tools` / `Memory`) |
 | `/clear` | TUI local command: clear conversation log |
-| `/exit` / `/quit` | TUI local command: exit Engram (use `Ctrl+C` in both TUI and CLI) |
+| `/exit` / `/quit` | TUI local command: exit Engram (or press `Ctrl+C`) |
 
 ### Mode & Budget
 
@@ -832,8 +831,8 @@ docker compose up -d
 # 3. Verify connectivity and gateway token configuration
 engram doctor
 
-# 4. Launch from host TUI/CLI (automatically reads ENGRAM_GATEWAY_AUTH_TOKEN from .env)
-engram
+# 4. Launch from host TUI (connect to container gateway; reads ENGRAM_GATEWAY_AUTH_TOKEN from .env)
+engram --gateway-url http://127.0.0.1:8000
 
 # 5. Or run an interactive agent container directly
 docker compose run --rm agent

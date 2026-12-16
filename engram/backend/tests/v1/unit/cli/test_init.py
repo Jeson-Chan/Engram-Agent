@@ -94,7 +94,7 @@ def test_init_writes_explicit_config(tmp_path: Path):
     assert "ENGRAM_MULTIAGENT_ENABLED=true" in content
     assert "ENGRAM_SANDBOX_ALLOW_HOST_BASH" not in content
     output = console.file.getvalue()
-    assert "docker compose up -d && engram doctor && engram" in output
+    assert "docker compose up -d && engram doctor && engram --gateway-url http://127.0.0.1:8000" in output
 
 
 def test_init_custom_gateway_auth_token(tmp_path: Path):

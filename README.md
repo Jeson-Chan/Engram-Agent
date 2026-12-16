@@ -22,13 +22,13 @@ A terminal research assistant that remembers your work. Ask questions, run multi
 
 ## What It Does
 
-- **Research complex topics, get clear reports**: Breaks down complex questions, gathers and cross-checks sources across multiple steps, and turns findings into well-structured reports with concise summaries—no manual tab juggling.
-- **Long-term memory that actually sticks**: Remembers your preferences, project context, and key takeaways automatically or whenever you ask, with easy browsing and editing. Come back days later and it still remembers.
-- **Focused full-screen workspace**: Opens cleanly to start a fresh chat or resume any past conversation in one step. Watch live progress as it works, steer or stop a run mid-way, and switch between English and Chinese anytime.
-- **On-demand specialized capabilities**: Keeps everyday chat fast and uncluttered, while bringing in specialized workflows and external tools on demand for deeper research—without unnecessary detours.
-- **Unified PostgreSQL persistence**: Stores sessions, checkpoints, run history, long-term memory, skills, and multi-agent metrics in a single PostgreSQL database (`ENGRAM_PG_DSN`), paired with Redis hot-tier caching and a background consolidation worker via `docker compose up -d`.
+- **Multi-step research**: Cross-checks sources across turns and compiles clear reports.
+- **Long-term memory**: Remembers preferences, context, and takeaways across restarts.
+- **Full-screen workspace**: Shows live progress and supports mid-run steering, interruption, and bilingual switching.
+- **On-demand capabilities**: Keeps quick chats fast while loading specialized skills and tools when needed.
+- **Persistent sessions**: Saves conversations, runs, and memories centrally so you can resume anytime.
 
-## Quick Start (Full Docker Stack)
+## Quick Start
 
 You need **Docker Desktop / Docker Engine** (with Compose), **Python 3.12+**, and an **LLM API key** (DeepSeek by default; OpenAI, Qwen, Anthropic, Gemini, Zhipu, or any OpenAI-compatible endpoint works too).
 
@@ -51,27 +51,23 @@ pip install -e .
 engram init
 ```
 
-Follow the prompts to enter your API key (and optional Tavily search key) and press Enter to accept an automatically generated 256-bit `ENGRAM_GATEWAY_AUTH_TOKEN` (or enter a custom one). `engram init` writes `.env` with your keys, gateway token, and default `ENGRAM_PG_DSN` (`postgresql://engram:engram@localhost:5432/engram`).
-
-### 3. Start Background Services & Verify
+### 3. Start Services & Verify
 
 ```bash
 docker compose up -d
 engram doctor
 ```
 
-`docker compose up -d` starts the FastAPI gateway (`8000`), PostgreSQL, Redis, and the background memory consolidation worker. `engram doctor` verifies LLM reachability, database/cache connectivity, and `ENGRAM_GATEWAY_AUTH_TOKEN` status.
-
 ### 4. Start Using Engram
 
 ```bash
-# Host TUI (automatically reads .env token and connects to the container gateway at 127.0.0.1:8000)
-engram
+# Host TUI (connect to container gateway)
+engram --gateway-url http://127.0.0.1:8000
 
-# Or run a single research task directly
-engram run "Compare popular Python async web frameworks"
+# Or run a single research task
+engram run "Compare popular Python async web frameworks" --gateway-url http://127.0.0.1:8000
 
-# Or launch the TUI directly inside the container
+# Or launch the TUI inside the container
 docker compose run --rm agent
 ```
 
